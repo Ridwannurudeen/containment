@@ -663,7 +663,6 @@ describe("submission-truth facts match the engine and sample", () => {
       "docs/release/judge-guide-final.md",
       "docs/release/demo-script.md",
       "docs/release/shot-list.md",
-      "docs/release/readme-proposed-changes.md",
       "docs/release/devpost-draft.md",
     ]) {
       assert.ok(readRepo(file).includes(copy.step4Preview), `${file} quotes the built step-4 sentence`);
@@ -677,6 +676,58 @@ describe("submission-truth facts match the engine and sample", () => {
       assert.ok(text.includes("Statuses in this workflow (Done-category first):"), `${file} names the status-list lead`);
       assert.ok(text.includes(copy.step4Preview), `${file} quotes the step-4 sentence`);
     }
+  });
+
+  test("the proposed README replacement carries the complete structure and canonical truths", () => {
+    const file = "docs/release/readme-proposed-changes.md";
+    const text = readRepo(file);
+    const lines = text.split(/\r?\n/);
+    assert.equal(lines[0], "# Proposed README for Containment");
+    assert.ok(text.includes("````markdown\n# Containment\n"), "the proposal wraps the README in a four-backtick block");
+    assert.ok(text.trimEnd().endsWith("````"), "the proposal closes the four-backtick block");
+    for (const heading of [
+      "# Containment",
+      "## The problem: a corrected calibration after a lot was approved",
+      "## How it works",
+      "## Judge quickstart",
+      "## Evidence",
+      "## Permissions and scopes",
+      "## Privacy, terms and support",
+      "## Repository layout",
+      "## Verify a checkout",
+      "## Pending live proof",
+      "## License",
+    ]) {
+      assert.ok(text.includes(`\n${heading}\n`), `the proposed README carries heading: ${heading}`);
+    }
+    for (const truth of [
+      "151 eligible cross-lot exchanges",
+      "| Same individual verdicts | 97 |",
+      "| Same flagged IDs, different verdicts | 2 |",
+      "| Different flagged IDs, same customers | 36 |",
+      "| Different shipped customers | 16 |",
+      "| Total | 151 |",
+      "In total, 52 exchanges (36 + 16) change which measurements require review",
+      "302 of 302 runs completed",
+      "305 sequences",
+      "2,354 tests in 26 suites",
+      "1,748 across the 79 default files",
+      "1,749 across 80 files",
+      "`docs/release/judge-guide-final.md`",
+      "pending live proof",
+    ]) {
+      assert.ok(text.includes(truth), `the proposed README carries: ${truth}`);
+    }
+    assert.equal(text.includes("](scripts/verify-site.md)"), false, "the proposal does not point at the retired site guide");
+    assert.equal(text.includes("stop the shipment"), false, "the proposal uses the block the release wording");
+    assert.equal(text.includes("who must be told"), false, "the proposal does not claim mandatory contact");
+    assert.equal(/[\u2013\u2014]/.test(text), false, "the proposal has no em or en dashes");
+    const checked = checkJson(["--files", file, "--draft"]);
+    assert.equal(checked.status, 0);
+    assert.deepEqual(
+      checked.report.findings.filter((finding) => finding.severity === "error"),
+      [],
+    );
   });
 
   test("judge-guide-final is marker-free and its owner checklist maps every dropped marker to a checklist row", () => {
@@ -907,15 +958,17 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.equal(final.includes("choose **Review containment** > **Draft notice**"), false);
     assert.equal(final.includes("choose **Withdraw draft** on GP-26Q2"), false);
     assert.equal(final.includes("Choose **Step change**, **Post as the app** under **Summary comment**, **Mass chain v3 (recommended)** in the **Sample** picker"), false);
+    // The Fix 1 wording checks are relocated to the current guide wording shared by both the final guide and the complete proposed README replacement.
     for (const text of [
-      "After publishing all incoming validators manually on a mass-v3 site, rerun **Run guided setup** while GP-26Q4 is held and unapproved: it records the release status IDs and verifies the refusal.",
-      "For an installation that already recorded the IDs, run **Verify on held sample lot** instead. Then run **Self-test**",
-      "The person running setup also needs Browse in the selected space, access to all mapped sample items and Transition on **GP-26Q4** for the chosen release transition.",
-      "The person running **Configure** and workflow setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on **GP-26Q4** for the chosen release transition.",
-      "Click **Run sample look-back** and **Open failed calibration <KEY>**, then open **Look-back**.",
       "Create a fresh blank team-managed software project first",
-    ])
-      assert.ok(readme.includes(text), `readme-proposed-changes carries Fix 1 wording: ${text}`);
+      "The person running setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on GP-26Q4 for the chosen release transition.",
+      "Publish the workflow, then rerun **Run guided setup** to record the release status IDs and verify the held sample lot. Then run **Self-test**.",
+      "**Manual workflow setup**",
+      "**Verify on held sample lot**",
+    ]) {
+      assert.ok(final.includes(text), `judge-guide-final carries the current guide wording: ${text}`);
+      assert.ok(readme.includes(text), `readme-proposed-changes carries the current guide wording: ${text}`);
+    }
     assert.ok(recording.includes("click **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**"));
     assert.ok(demo.includes("Choose **Review containment** in the Investigation toolbar (an in-panel link, `forge/ui/src/App.tsx:1284`); it scrolls to **Lots and customers**"));
   });
@@ -1672,14 +1725,14 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     });
   });
 
-  test("the unquoted replacement column of readme-proposed-changes is checked", () => {
+  test("the proposed README replacement text is checked for figures and claims", () => {
     const file = "docs/release/readme-proposed-changes.md";
     const text = readRepo(file);
     tempRepo((directory) => {
       const wrongFigure = corrupt(
         text,
-        "The recommended v3 baseline is 49/8/8",
-        "The recommended v3 baseline is 49/7/9",
+        "49 still conform, 8 now fail and 8 indeterminate, with 16 results requiring review.",
+        "49 still conform, 7 now fail and 9 indeterminate, with 16 results requiring review.",
       );
       copyDoc(directory, file, wrongFigure.text);
       const figure = checkJson(["--root", directory, "--files", file, "--draft"]);
@@ -1694,13 +1747,15 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         !figure.report.suppressed.some(
           (entry) => entry.line === wrongFigure.line && entry.rule === "stale-figure",
         ),
-        "the replacement column is not suppressed",
+        "the proposed README text is not suppressed",
       );
 
+      const tools =
+        "The native Rovo agent **Containment look-back** and the Atlassian MCP server expose four read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`.";
       const wrongClaim = corrupt(
         text,
-        "Native Rovo supplies four read-only actions.",
-        "Native Rovo supplies four read-only actions and is GDPR compliant; Jira enforces release.",
+        tools,
+        `${tools} The tools are GDPR compliant and the release gate is live-verified.`,
       );
       copyDoc(directory, file, wrongClaim.text);
       const claim = checkJson(["--root", directory, "--files", file, "--draft"]);
@@ -1991,24 +2046,26 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     });
   });
 
-  test("the quoted marker covers readme-proposed-changes' statements to replace, and removing it restores the errors", () => {
-    const file = "docs/release/readme-proposed-changes.md";
-    const text = readRepo(file);
+  test("the quoted marker suppresses a separate historical statements-to-replace fixture, and removing it restores the errors", () => {
+    const file = "docs/release/historical-statements-fixture.md";
     const marker = "<!-- submission-truth: quoted -->";
-    const tableRows = [
-      lineOf(text, "| `README.md:5,7"),
-      lineOf(text, "| `README.md:70"),
-      lineOf(text, "| `scripts/verify-site.md:43,45,47` |"),
+    const rows = [
+      "| `README.md:5,7` | Assignment, @mention and workflow invocation with automatic posting, the connector/endpoint/remote declaration and remote service as a release component. | Native Rovo supplies four read-only actions. |",
+      "| `README.md:70` | Old sample values, 52/3/2 totals, customer names and lot 2292. | The recommended v3 baseline is 49/8/8 with shipped B and C and unshipped GP-26Q4. |",
+      "| `scripts/verify-site.md:43,45,47` | Default `Released`, a manual first hold on lot 2292, and assigned-task fitness, bench and remote comment behavior. | Configure starts at `Done`. |",
     ];
+    const fixture = [
+      "# Historical statements to replace (test fixture)",
+      "",
+      `| File and lines | Statement to replace ${marker} | Native replacement |`,
+      "| --- | --- | --- |",
+      ...rows,
+      "",
+    ].join("\n");
+    const fixtureLine = (row: string) => rows.indexOf(row) + 5;
     tempRepo((directory) => {
-      copyDoc(directory, file);
-      const marked = checkJson([
-        "--root",
-        directory,
-        "--files",
-        file,
-        "--draft",
-      ]);
+      copyDoc(directory, file, fixture);
+      const marked = checkJson(["--root", directory, "--files", file, "--draft"]);
       assert.equal(marked.status, 0);
       assert.deepEqual(
         marked.report.findings.filter(
@@ -2016,10 +2073,10 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         ),
         [],
       );
-      for (const line of tableRows) {
+      for (const row of rows) {
         assert.ok(
-          marked.report.suppressed.some((entry) => entry.line === line),
-          `${file}:${line} is suppressed`,
+          marked.report.suppressed.some((entry) => entry.line === fixtureLine(row)),
+          `${file}:${fixtureLine(row)} is suppressed`,
         );
       }
       assert.ok(
@@ -2028,31 +2085,25 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         ),
       );
 
-      copyDoc(directory, file, text.replace(` ${marker}`, ""));
-      const unmarked = checkJson([
-        "--root",
-        directory,
-        "--files",
-        file,
-        "--draft",
-      ]);
+      copyDoc(directory, file, fixture.replace(` ${marker}`, ""));
+      const unmarked = checkJson(["--root", directory, "--files", file, "--draft"]);
       assert.equal(unmarked.status, 1);
       assert.deepEqual(unmarked.report.suppressed, []);
       findFinding(unmarked.report, {
         file,
-        line: tableRows[0],
+        line: fixtureLine(rows[0]),
         rule: "retired-claim",
         severity: "error",
       });
       findFinding(unmarked.report, {
         file,
-        line: tableRows[1],
+        line: fixtureLine(rows[1]),
         rule: "stale-figure",
         severity: "error",
       });
       findFinding(unmarked.report, {
         file,
-        line: tableRows[2],
+        line: fixtureLine(rows[2]),
         rule: "stale-figure",
         severity: "error",
       });

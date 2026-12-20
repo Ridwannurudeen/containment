@@ -2,6 +2,8 @@
 
 This file is the proposed replacement `README.md` for the owner to apply. `README.md` and `scripts/verify-site.md` are owner-maintained and were not edited. Paste the Markdown block below as the complete `README.md`. Every product claim comes from `docs/release/claims-ledger.md`; items that still need a receipt on the judged build are marked "pending live proof". Internal `asfound-*` identifiers stay unchanged, and bracketed fields are owner placeholders.
 
+Owner note (not part of the README): the release-protection statements below are qualified. Offline tests cover only the scripted orders (the correction saved before the guarded transition, and one pre-approval refusal). A correction saved concurrently with a guarded transition can still let the lot enter Done; the guard then returns it to Held or flags it as described under "How it works". Until `README.md` and `scripts/verify-site.md` are replaced, `node scripts/check-submission.mjs` reports errors in those two files only.
+
 ````markdown
 # Containment
 
@@ -18,7 +20,7 @@ In the fictional mass-v3 sample (71 measurements, 65 in scope, saved Step policy
 - The second-person approval recorded for GP-26Q4 covered the earlier evidence, so it no longer covers the correction.
 - The unsent Customer B notice draft is obsolete; it can be withdrawn, and Jira keeps the draft text, human edits and history.
 
-Because approval no longer covers the evidence on screen, the Jira workflow validator blocks the release on a guarded transition. After a second person repairs the hold and approves the corrected evidence, the same transition succeeds. These figures come from `docs/numbers.md` and are recomputed by `forge/test/numbers.test.ts`.
+In the offline rehearsal, saving the correction before starting the guarded transition caused the validator to block the release. The simulated transition succeeded after renewed approval. Repairing the hold and renewing approval follow the rules under "Two people decide": a real human hold needs two distinct authorized people. These figures come from `docs/numbers.md` and are recomputed by `forge/test/numbers.test.ts`. The offline rehearsal covers the correction-first order only: a correction saved while a transition is in progress can still let the lot enter Done, as described under "How it works".
 
 ## How it works
 
@@ -26,15 +28,15 @@ Containment runs natively on Forge and Jira. The manifest (`forge/manifest.yml`)
 
 - **Look-back and Lab.** On a failed Calibration, the **Look-back** panel shows the look-back counts, affected lots and customers, and actions for customer notice drafts. The project page **Lab** shows the underlying records and lets an authorized user review or correct them, including CSV import of a two-row corrected export. On a lot, expand the **Containment** panel marked **Lot** for **Hold**, **Repair hold**, **Approve release** and **Clear stale hold** per source as applicable. Only the failed Calibration has a Look-back panel.
 - **Forge SQL.** Forge SQL stores settings, records, measurements, evidence, holds, approvals and correction records. Approval is tied to the evidence hash and revision, so a correction that changes evidence makes an earlier approval stale.
-- **Jira workflow validator.** The **Containment release gate** (`asfound-release-gate`) is installed on transitions into each configured release status. When a flagged lot lacks a current second-person approval, the validator blocks the release and the lot keeps its status. Offline tests in `forge/test/validator.test.ts` and `forge/test/containment.test.ts` cover this path; the actual transition refusal and release on the judged Jira build are pending live proof.
-- **Two people decide.** An authorized person holds a lot or repairs a hold, and a different authorized person approves release of the current evidence. In the fictional sample the hold is attributed to the fictional sample technician, so one reviewer can rehearse the whole sequence. One person cannot approve their own hold.
-- **Customer notice drafts.** Containment prepares customer notice drafts in Jira for people to review and send. A draft names the lot, not the customer; customer names stay in protected Forge SQL. Withdrawing an obsolete draft keeps the Jira draft and its edits. An authorized person decides on customer contact; the app prepares drafts only.
+- **Jira workflow validator.** The **Containment release gate** (`asfound-release-gate`) is installed during workflow setup on transitions into each configured release status. Protection depends on that workflow setup and attachment to the transition. On a configured release transition that runs the validator, Containment checks current second-person approval under the Lab lease. If a later Lab operation acquires that lease before the final SQL check, Containment refuses the transition. A correction can still be saved after the final SQL read, including while its reply is in flight, or after the validator replies; in that window a concurrent correction can still let the lot enter Done. When Jira delivers the issue update event and the committed release status is visible, the guard returns the lot to Held, settles the pending row and refuses a repeat release on the stale approval. If it cannot verify approval or move the lot back, it can flag the lot with `asfound-release-unapproved` and leave a Jira comment. That recovery needs a recognized event and a visible committed release status, and a lost event can leave no row to reconcile. Offline tests in `forge/test/validator.test.ts` and `forge/test/containment.test.ts` cover the scripted refusal paths; the actual transition refusal and release, and the guard recovery, on the judged Jira build are pending live proof.
+- **Two people decide.** An authorized person holds a lot or repairs a hold, and a different authorized person approves release of the current evidence. A real human hold needs two distinct authorized people; one person cannot approve their own hold. In the fictional sample the hold is attributed to the fictional sample technician, so on the designated solo exchange (1 of the 151 exchange pairs, 2 of the 302 lifecycle runs) one reviewer can rehearse the whole sequence. On the other 150 exchange pairs the repaired hold becomes a human hold and the same person's approval is refused.
+- **Customer notice drafts.** Containment prepares customer notice drafts in Jira for people to review and send. Newly generated Jira notice text names the lot and shows a fixed placeholder where the customer name is held in protected Forge SQL; drafts created by earlier versions may name the customer and the app does not rewrite them. Withdrawing an obsolete draft keeps the Jira draft and its edits. An authorized person decides on customer contact; the app prepares drafts only.
 - **Optional native Rovo and Atlassian MCP.** The native Rovo agent **Containment look-back** and the Atlassian MCP server expose four read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`. They read evidence the asking person can access in Jira and save and post nothing. Live Rovo answers and MCP enablement on the judged build are pending live proof.
 - **Optional Teamwork Graph.** With a ready sample in Jira records mode, the app can ask Teamwork Graph for dated onset candidates the user can access and re-reads every candidate under that person's Jira access. Direct Jira links remain the fallback. A live Graph candidate and consent are pending live proof.
 
 ## Judge quickstart
 
-The quickstart for judges and reviewers is [docs/release/judge-guide-final.md](docs/release/judge-guide-final.md). It walks through the fictional mass-v3 sample in an isolated Jira software space, from installation and guided setup to the stale-approval refusal, draft withdrawal, hold repair, renewed approval and release. Installation, the Get started route and the judged-build walkthrough are pending live proof; the walkthrough duration in the guide is an estimate. The broader site guide is [scripts/verify-site.md](scripts/verify-site.md).
+The quickstart for judges and reviewers is [docs/release/judge-guide-final.md](docs/release/judge-guide-final.md). It walks through the fictional mass-v3 sample in an isolated Jira software space, from installation and guided setup to the scripted stale-approval refusal, draft withdrawal, hold repair, renewed approval and release. Create a fresh blank team-managed software project first. Install as an organization administrator while `read:graph:issue:jira` is declared. The person running setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on GP-26Q4 for the chosen release transition. If the release gate is missing from a transition, a Jira administrator adds **Containment release gate** with **Manual workflow setup**. Publish the workflow, then rerun **Run guided setup** to record the release status IDs and verify the held sample lot. Then run **Self-test**. If the IDs are already recorded, run **Verify on held sample lot** instead. Installation, the Get started route and the judged-build walkthrough are pending live proof; the walkthrough duration in the guide is an estimate.
 
 ## Evidence
 
@@ -65,7 +67,7 @@ Of the 23 BAL-01 readings from the June adjustment, there are 151 eligible cross
 
 ### 302 lifecycle runs
 
-`forge/test/lifecycle/swap-lifecycle.test.ts` (`npm run test:lifecycle` in `forge/`) drives the compiled resolvers, the workflow validator, in-memory SQL and the simulated Jira transport through both action orders for every eligible exchange: 302 runs. In the recorded run (20 December 2026 at commit `0cb23f1`), 302 of 302 runs completed. The guarded transition was refused in 302 of 302 runs while the original approval was stale and in 302 of 302 after the hold was repaired without approval. Release succeeded in 302 of 302 runs after a second person renewed approval. Customer B's notice withdrawal was accepted in 16 of 151 runs and refused in 135 of 151 runs. This is an offline simulation over one fictional cohort; it is not a live Jira result. See [docs/validation/swap-lifecycle.md](docs/validation/swap-lifecycle.md).
+`forge/test/lifecycle/swap-lifecycle.test.ts` (`npm run test:lifecycle` in `forge/`) drives the compiled resolvers, the workflow validator, in-memory SQL and the simulated Jira transport through both action orders for every eligible exchange: 302 runs. In the recorded run (20 December 2026 at commit `0cb23f1`), 302 of 302 runs completed. The guarded transition was refused in 302 of 302 runs while the original approval was stale and in 302 of 302 after the hold was repaired without approval. Release succeeded in 302 of 302 runs after a second person renewed approval. Withdrawal of Customer B's notice was accepted in 16 of 151 runs and refused in 135 of 151 runs in each action order, or 32 accepted and 270 refused across the 302 runs. On non-preset exchanges the repaired hold becomes a human hold and the same person's approval is refused (150 exchanges); the one designated solo exchange keeps the fictional fixture holder. Each run saves the correction before attempting the guarded transition, so these are scenario results for that order and not proof for a correction saved while a transition is in flight. This is an offline simulation over one fictional cohort; it is not a live Jira result. See `docs/validation/swap-lifecycle.md`.
 
 ### Recovery fuzz
 
@@ -81,7 +83,7 @@ Of the 23 BAL-01 readings from the June adjustment, there are 151 eligible cross
 | `bench-bridge`: `npm test` | 20 tests; 20 pass, 0 fail | 20 December 2026 life-matrix gate log; not rerun by the docs evidence lane; `docs/release/claims-ledger.md` |
 | `node scripts/check-notice.mjs` | exit 0; 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages; 84 retained texts | 20 December 2026 at commit `0cb23f1`; `docs/release/claims-ledger.md` |
 
-The static `test()` and `it()` call count under `forge/test` and `forge/ui/test` is 1,756 across 79 files; parameterized suites expand to the runtime count above. The release checklist records an earlier receipt of 1,441 passing Forge tests dated 17 December 2026 at lane head `039d27b`; that is a historical count, not the current one.
+Counted on 20 December 2026, the static `test()` and `it()` call count under `forge/test` and `forge/ui/test` is 1,748 across the 79 default files (1,244 backend plus 504 UI calls); the separate lifecycle file adds one call, 1,749 across 80 files. Parameterized suites expand to the runtime counts above. The release checklist records an earlier receipt of 1,441 passing Forge tests dated 17 December 2026 at lane head `039d27b`; that is a historical count, not the current one.
 
 ## Permissions and scopes
 
@@ -111,23 +113,23 @@ The manifest also sets the content style `unsafe-inline`.
 - four `action` modules, all with `actionVerb: GET`: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`
 - `jira:workflowValidator` (key `asfound-release-gate`, name **Containment release gate**)
 - `jira:issuePanel` (key `asfound-lookback`, title **Look-back**)
-- `jira:issueContext` (keys `asfound-instrument-context` labeled **Instrument** and `asfound-lot-context` labeled **Lot**, both named **Containment**)
+- `jira:issueContext` (keys `asfound-instrument-context` and `asfound-lot-context`, both titled and labeled **Containment**; **Instrument** and **Lot** are status lozenges)
 - `jira:projectPage` (key `asfound-lab`, title **Lab**)
-- `jira:adminPage` (key `asfound-lab-settings`, title **Containment**, used as Configure and Get started)
+- `jira:adminPage` (key `asfound-lab-settings`, title **Containment**, Configure and Get started)
 - SQL module `lab-notebook` (MySQL engine)
 - triggers: `asfound-calibration-updated` (issue updated), `asfound-calibration-reconcile` (every five minutes) and `asfound-privacy-report` (hourly)
 
 ### Jira permissions for people
 
-| Role | Jira permissions |
+| Role or action | Jira permissions |
 | --- | --- |
-| Installation | An organization administrator installs and consents while `read:graph:issue:jira` is declared |
-| Configure, workflow setup and guided setup | **Administer Jira**, Browse in the selected space, access to all mapped sample items, Transition on **GP-26Q4** |
-| App role | Browse, Create, Edit, Link, Add comments, Transition in the space |
-| Judge or reviewer | Browse, access to mapped items and drafts, Create in the space, Edit in the space and on both lots and the new draft, Add comments on both lots and the draft, Link on GP-26Q2 and its draft, Transition on **GP-26Q4** |
-| Hold and approve | Edit and Add comments on the lot, Transition on **GP-26Q4**; two distinct people for a real hold, while the fictional technician marker lets one person rehearse the sample |
-| CSV import | Edit in the space and on **GP-26Q2** and **GP-26Q4** |
-| Draft notice | Create in the space plus Browse, Edit, Add comments and Link on the selected lot and the new draft |
+| Install and consent | An organization administrator installs and consents while `read:graph:issue:jira` is declared |
+| Configure and guided setup | The person running setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on GP-26Q4 for the chosen release transition. The app role needs Browse, Create, Edit, Link, Add comments and Transition in the space. |
+| Browse and review | Browse in the space and access to all mapped work items and any drafts shown in the panel |
+| Full walkthrough route | In addition to Browse and review: Create in the space, Edit in the space and on both lots and the new draft, Add comments on both lots and the draft, Link on GP-26Q2 and its draft, and Transition on **GP-26Q4** to move the lot |
+| Hold and approve GP-26Q4 | Edit and Add comments on **GP-26Q4**. **Approve release** records the second-person approval in Containment; **Transition** in Jira moves the lot. A real human hold needs two distinct authorized people; in the fictional sample walkthrough the fictional technician holds GP-26Q4, so one judge approves under that marker. |
+| Import the correction | Edit in the software space and on both mapped lot work items, **GP-26Q2** and **GP-26Q4** |
+| Draft a notice | Create in the software space plus Browse, Edit, Add comments and Link on the selected lot and the new draft |
 
 Live installation, consent and grants on the judged build are pending live proof.
 
@@ -170,14 +172,14 @@ node --test scripts/judge-rehearsal/rehearsal.test.mjs
 node scripts/check-submission.mjs
 ```
 
-`npm run test:lifecycle` runs the 302-run matrix and sits outside the default `forge` test glob. The archived `remote/` package is excluded from the native release gates. `docs/release/checklist.md` records the open live checks, and `docs/release/claims-ledger.md` maps release copy to its evidence. Until `README.md` and `scripts/verify-site.md` are replaced, `node scripts/check-submission.mjs` reports errors in those two files only.
+`npm run test:lifecycle` runs the 302-run matrix and sits outside the default `forge` test glob. The archived `remote/` package is excluded from the native release gates. `docs/release/checklist.md` records the open live checks, and `docs/release/claims-ledger.md` maps release copy to its evidence.
 
 ## Pending live proof
 
 The following are open until recorded on the judged build and are not claimed as live results here:
 
-- Installation from the distribution link, fresh and populated upgrade, and the Get started link route.
-- Actual Jira transition refusal while approval is stale, the lot status remaining unchanged, and release succeeding after renewed approval.
+- Installation from the distribution link, fresh and populated upgrade, workflow setup, validator attachment, and the Get started link route.
+- Actual Jira transition refusal while approval is stale for the scripted correction-first order, the lot status remaining unchanged, and release succeeding after renewed approval; and live confirmation of the guard returning a lot to Held or flagging it when a correction lands during or after a guarded release transition.
 - Cold first-open timing and the phone layout.
 - Native Rovo agent live answers; Atlassian MCP enablement, authorized invocation and restricted-user refusal; and the `app.rovo` schema check with a CLI that accepts the field.
 - A live Teamwork Graph onset candidate and consent while `read:graph:issue:jira` ships.
