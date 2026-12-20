@@ -125,3 +125,51 @@ GP-BAL03-06,BAL-03,2026-10-06T09:00:00.000Z,100055,GP-26Q4
 ## Numbers that moved
 
 None. Every earlier figure keeps its value; the two columns and the amendment tables are new.
+
+## Thermal sample: sterilisation temperature chain (fictional)
+
+The fictional thermal sample is offered at Create as "Sterilisation temperature chain (fictional)",
+beside mass-v3 and mass-v2. It is a separate chain in degrees Celsius through the same look-back and
+gate, with no fictional technician hold. Every figure below is recomputed from the engine by
+`forge/test/thermal-reference.test.ts` and matches the independent reference calculator run in
+[expected-thermal.md](validation/expected-thermal.md).
+
+### Thermal inputs
+
+| Input | Value |
+|---|---|
+| Sample | Sterilisation temperature chain (fictional) |
+| Failed instrument | REF-PRT |
+| Failed calibration (UTC) | 2026-10-07T09:00:00.000Z |
+| As-found error (degrees Celsius) | 0.5 |
+| Policy | Step |
+| Deviation event | EV-PRT-0902-DEV |
+| Deviation date (UTC) | 2026-09-02T09:00:00.000Z |
+
+### Thermal results
+
+| Figure | Saved Step | September 2 preview |
+|---|---:|---:|
+| Recorded readings | 25 | 25 |
+| In the look-back | 25 | 25 |
+| Still conform | 21 | 25 |
+| Now fail | 4 | 0 |
+| Indeterminate | 0 | 0 |
+| Other verdicts | 0 | 0 |
+| Require review | 4 | 0 |
+| ST-2606 requiring review | 0 | 0 |
+| ST-2607 requiring review | 0 | 0 |
+| ST-2608 requiring review | 2 | 0 |
+| ST-2609 requiring review | 1 | 0 |
+| ST-2610 requiring review | 1 | 0 |
+| Shipped customers requiring review | A, B | none |
+| Unshipped lots requiring review | ST-2610 | none |
+
+The four flagged readings are AC2-02, AC2-03, AC2-05 and AC2-08. REF-PRT reads 0.5 degrees Celsius
+high from its October recalibration, and the probes adjusted against it read high at the 121 to 124
+degrees Celsius hold band, so their recorded hold minima overstate the chamber temperature.
+Lots ST-2606, ST-2607, ST-2608 and ST-2609 are shipped; lot ST-2610 is unshipped.
+
+With the 2 September deviation saved as the onset (proposed by one person and approved by another),
+the August probe calibration reads against the July ice point (+0.006 degrees Celsius) instead of
+the October failure (+0.5 degrees Celsius), and every one of the 25 readings conforms.

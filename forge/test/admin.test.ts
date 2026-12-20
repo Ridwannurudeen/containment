@@ -635,9 +635,10 @@ describe("admin invocation boundary", () => {
       resetOperation: app.resetOperation,
     });
   });
-  test("Create passes only a listed sample choice to the service: mass-v3 and mass-v2, not thermal", async () => {
+  test("Create passes only a listed sample choice to the service: mass-v3, mass-v2 and thermal", async () => {
     const app = fixture();
-    for (const sample of ["mass-v3", "mass-v2"])
+    const listed = ["mass-v3", "mass-v2", "thermal"] as const;
+    for (const sample of listed)
       assert.equal(
         ((await app.invoke("createSample", { sample, projectId: "100" })) as { ok: boolean })
           .ok,
@@ -649,24 +650,22 @@ describe("admin invocation boundary", () => {
     );
     assert.deepEqual(
       app.calls.filter((call) => call.name === "create"),
-      [
-        ...(["mass-v3", "mass-v2"] as const).map((id) => ({
-          name: "create",
-          site: "site-a",
-          input: { sample: SAMPLES[id], request: { projectId: "100", repair: false } },
-        })),
-      ],
+      listed.map((id) => ({
+        name: "create",
+        site: "site-a",
+        input: { sample: SAMPLES[id], request: { projectId: "100", repair: false } },
+      })),
     );
     for (const payload of [
-      ...["thermal", "constructor", "__proto__", 1, null].map((sample) => ({ sample })),
-      { sample: "thermal", projectId: "100", repair: true },
+      ...["constructor", "__proto__", 1, null].map((sample) => ({ sample })),
+      { sample: "constructor", projectId: "100", repair: true },
     ]) {
       assert.deepEqual(await app.invoke("createSample", payload), {
         ok: false,
         error: "Choose a listed sample.",
       });
     }
-    assert.equal(app.calls.filter((call) => call.name === "create").length, 2);
+    assert.equal(app.calls.filter((call) => call.name === "create").length, 3);
     assert.equal(
       ((await app.invoke("createSample", { operation: app.operation })) as { ok: boolean }).ok,
       true,
@@ -723,6 +722,7 @@ describe("admin invocation boundary", () => {
     assert.deepEqual(empty.value.samples, [
       { id: "mass-v3", name: SAMPLES["mass-v3"].name },
       { id: "mass-v2", name: SAMPLES["mass-v2"].name },
+      { id: "thermal", name: SAMPLES.thermal.name },
     ]);
     assert.equal(empty.value.defaultSample, "mass-v3");
     app.thermal();

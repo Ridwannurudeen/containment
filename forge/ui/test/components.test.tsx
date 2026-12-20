@@ -5504,3 +5504,48 @@ test("loading the corrected export twice leaves later typing in the CSV contents
   fireEvent.change(contents, { target: { value: `${contents.value}\n` } });
   assert.ok(document.activeElement === contents);
 });
+
+const MASS_V3_ON_THERMAL = [
+  ["mass-v3", /mass-v3/i],
+  ["GP-26Q4", /GP-26Q4/],
+  ["14 July", /14 July/i],
+  ["Test yourself", /Test yourself/i],
+  ["Load corrected export", /Load corrected export/i],
+  ["corrected export", /corrected export/i],
+  ["exchange", /exchange/i],
+  ["census", /census/i],
+  ["walkthrough", /walkthrough/i],
+  ["guided", /guided/i],
+] as const;
+
+for (const mode of ["panel", "lab"] as const)
+  test(`a thermal ${mode} snapshot shows no mass-v3 or GP-26Q4 text`, async () => {
+    const app = fixture("thermal");
+    assert.equal(app.snapshot().report!.failure.instrumentId, "REF-PRT");
+    const view = await act(async () =>
+      render(<App mode={mode} client={app.client} />),
+    );
+    if (mode === "panel")
+      await view.findByRole("heading", { name: "Look-back: REF-PRT" });
+    else await view.findByRole("tab", { name: "Look-back" });
+    const check = (label: string) => {
+      const text = document.body.textContent ?? "";
+      assert.match(text, /REF-PRT/, `${label} shows the thermal failed instrument`);
+      assert.match(text, /ST-2608/, `${label} shows the thermal lots`);
+      for (const [name, pattern] of MASS_V3_ON_THERMAL) {
+        const found = pattern.exec(text);
+        assert.equal(
+          found,
+          null,
+          `${label} shows ${name} near "${found ? text.slice(Math.max(0, found.index - 40), found.index + 60) : ""}"`,
+        );
+      }
+    };
+    check(mode);
+    if (mode === "lab") {
+      for (const tab of ["Record edit", "CSV import"]) {
+        fireEvent.click(view.getByRole("tab", { name: tab }));
+        check(`lab ${tab}`);
+      }
+    }
+  });

@@ -1,123 +1,108 @@
-# w9-thermal-lite design note: no-go
+# w9-thermal-lite design note: phase 1 delivered, phase 2 open
 
-Lane thermal-lite (DeepSeek). Worktree `app-w3-thermal-lite`, branch `w3-thermal-lite`, base `a6dde56`.
-Recorded 2026-12-20 03:47 UTC (04:47 WAT), before the Sun 12:00 WAT gate.
+Lane thermal-lite (DeepSeek). Worktree `app-w3-thermal-lite`, branch `w3-thermal-lite`.
+Recorded 2026-12-20. The advisor chose decision B: keep thermal, and split the work into two
+phases. Phase 1 is delivered in this lane. The Configure gating is deferred to phase 2, which
+runs after lanes first-load and second-run merge. Phase 2 is open and not started.
 
-## Verdict
+## Why there are two phases
 
-**NO-GO.** The change is not label-only. One of the three kill-switch checks fails on a rendered
-thermal snapshot of Configure (the Lab settings admin page): it shows mass-v3-only surfaces and
-visible text that names mass-v3 and GP-26Q4. Per the brief, the lane stops here and does not edit
-the admin page logic or exceed the +150 gzip byte cap. Only this design note is committed; no
-production, test, numbers or facts file is changed. `OPTIONAL_SAMPLES` and `SELECTABLE_SAMPLES` are
-unchanged, so thermal stays off.
+The first design note (commit `50941e9`) recorded a no-go at the kill switch because a jsdom
+render of Configure on a thermal snapshot showed mass-v3-only surfaces and text:
 
-## Kill-switch checks
+- `#verify-gate` (`Verify on held sample lot`) stayed visible and disabled on thermal
+  (`forge/static/admin.ts:208-218`).
+- `#prepare-walkthrough` (`Run guided setup`) stayed enabled and its refusal named mass-v3
+  (`forge/static/admin.ts:897-915`).
+- `forge/static/index.html` preview help, setup rail help and rail steps named mass-v3 and
+  GP-26Q4, and the collapsed Start here guide named mass-v3 figures and Preview 14 July.
 
-### 1. No edit needed in containment.ts or the optional-setup path: confirmed
+Panel and Lab were already clean on thermal. Fixing Configure needs admin page logic and copy
+changes in `forge/static/admin.ts` and `forge/static/index.html`. Those changes are phase 2.
+Phase 1 delivers everything else in the lite spec and does not touch `admin.ts` or `index.html`.
 
-- Lite adds no fictional-technician hold. A judge holds a lot themselves through the normal hold
-  path. The fixture-holder special case in `forge/src/containment.ts` (`keepsFixtureHolder`, lines
-  1553-1572, called at line 2713) only applies while `hold.by === FIXTURE_HOLDER`, so it does not
-  trigger for a human hold on a thermal lot. No gate edit is needed for the lite journey.
-- The optional-setup path is mass-v3 only (`forge/src/service.ts:954-973`). Lite does not use
-  optional setup for thermal, so it needs no edit there.
-- Create with `payload.sample: "thermal"` is already accepted once thermal is listed: the resolver
-  accepts any id in `SELECTABLE_SAMPLES` (`forge/src/index.ts:443-445`, wired at `:1380`), and the
-  service refuses thermal only when it is not the constructor sample and not in `optional`
-  (`forge/src/service.ts:990-996`). R12 already built Create with a sample choice and Reset across
-  samples (`docs/r12-thermal.md`).
+## Phase 1: delivered
 
-### 2. Thermal render shows no mass-v3-only surface: FAILED on Configure
+### Sample label and the OPTIONAL_SAMPLES switch
 
-Probe method: jsdom render of the unmodified base tree (`a6dde56`), with fixture data built from
-`SAMPLES.thermal`. Scripts and logs are in the scratch folder named below.
+- `shared/sample-lab.ts`: `THERMAL_SAMPLE_NAME` is `"Sterilisation temperature chain (fictional)"`.
+  That is the label beside mass-v3 in the Sample lab picker, per owner decision 3.
+- `shared/sample-lab.ts`: `OPTIONAL_SAMPLES` is `["mass-v2", "thermal"]`, so
+  `SELECTABLE_SAMPLES` is `["mass-v3", "mass-v2", "thermal"]`.
+- The kill switch is the `OPTIONAL_SAMPLES` line: removing `"thermal"` turns it off for Create.
+  A site that already holds thermal still reads, runs and resets.
+- `forge/static/admin.ts` and `forge/static/index.html` are unchanged in phase 1.
 
-- **Panel: PASS.** Rendered `App` mode `panel` with the thermal snapshot; heading
-  `Look-back: REF-PRT`. Body text length 11668 chars. Zero matches for `mass-v3`, `GP-26Q4`,
-  `14 July`, `Test yourself`, `corrected export`, `exchange`, `census`, `walkthrough` or `guided`.
-  The buttons and headings show no mass-v3-only control.
-- **Lab: PASS.** Rendered `App` mode `lab` with the thermal snapshot. Body text length 11949 chars.
-  Zero matches for the same terms. Tabs are Look-back, Record edit and CSV import. There is no
-  `Load corrected export` button, no exchange look-back, and no swap atlas or census.
-- **Configure: FAIL.** Rendered the `static/admin.ts` bundle against a thermal bootstrap
-  (`id: "thermal"`, count 13, ready true, settings saved). Evidence:
-  - `#verify-gate` (`Verify on held sample lot`) is in the DOM with `hidden === false` and
-    `disabled === true`. `forge/static/admin.ts:208-217` only disables it when
-    `state.sample.id !== "mass-v3"`, and `:218` shows the release gate section whenever settings
-    exist. This is the mass-v3-only surface at `admin.ts:215` still rendering on thermal.
-  - `#prepare-walkthrough` (`Run guided setup`) is visible and enabled (`hidden === false`,
-    `disabled === false`). Clicking it shows the alert `Guided setup needs the mass-v3 sample. Use
-    Reset sample lab to remove the current sample, then run guided setup again.` and the rail reads
-    `Done | Stopped | Not started | Not started`. Source: `forge/static/admin.ts:897-915`. This is
-    the surface at `admin.ts:898-912` rendering and naming mass-v3 on thermal.
-  - Whole-page `textContent` matches `mass-v3` 3 times, `GP-26Q4` 5 times and `14 July` 2 times.
-    Visible-only text (excluding the collapsed details) still matches `mass-v3` 3 times and
-    `GP-26Q4` once:
-    - `forge/static/index.html:22-25` preview help: "See the engine's look-back for the fictional
-      mass-v3 sample without Jira or SQL writes."
-    - `forge/static/index.html:171-174` setup rail help: "Runs these steps in order with the
-      fictional mass-v3 sample ..."
-    - `forge/static/index.html:175-186` setup rail steps: "Create mass-v3 sample & fictional
-      hold", "Verify Jira refusal on held GP-26Q4".
-  - The collapsed Start here guide (`forge/static/index.html:229-303`) is also in the DOM and
-    names mass-v3 figures, GP-26Q4 and "Preview 14 July".
-  - `Preview the investigation` stays visible and runs the mass-v3 preview (`admin.ts` preview
-    rendering, starting near line 1200), so another mass-v3 surface is reachable on thermal.
+### Reference calculator for thermal
 
-Configure is therefore not sample-neutral today. Fixing it needs admin page logic and copy
-changes: hide or rewrite the preview section, setup rail and Start here guide; hide `verifyGate`
-and its help text; and hide `Run guided setup` or stop its refusal from naming mass-v3. Those are
-edits to `forge/static/admin.ts` and `forge/static/index.html`, beyond the label change this lane is
-allowed. The label-only production change would only have been two lines in
-`shared/sample-lab.ts`:
-- `:623-624`: set the thermal name constant to "Sterilisation temperature chain (fictional)".
-- `:664`: add `"thermal"` to `OPTIONAL_SAMPLES`.
+- `docs/validation/reference/sample.mjs` transcribes the thermal inputs from `sampleLabThermal()`:
+  REF-PRT certificate, April and July ice-point checks, the October failed calibration, the three
+  offset probe calibrations, the two probe series and the five lots, in degrees Celsius.
+- `docs/validation/reference/calculate.mjs` adds the thermal offset-chain assessment. Offset links
+  carry the parent error unchanged and add the child as-left error and uncertainty; checks on
+  REF-PRT bracket each probe calibration and reading with no load scaling. It also models the
+  deviation pin at the 2 September deviation.
+- `docs/validation/reference/generate.mjs` adds `--thermal-json`, `--check-thermal` and
+  `--write-thermal`. The five mass-v3 artifacts and the 151-exchange census are verified by the
+  existing modes and unchanged.
+- The committed thermal run is `docs/validation/expected-thermal.md` and
+  `docs/validation/thermal-reference.csv`.
+- Pinned thermal counts, computed by the reference and matched by the engine for every row:
+  - Saved Step: 25 recorded readings, 25 in the look-back, 21 conform, 4 fail, 0 indeterminate,
+    4 requiring review. Flagged readings: AC2-02, AC2-03, AC2-05, AC2-08. By lot: ST-2606 0,
+    ST-2607 0, ST-2608 2, ST-2609 1, ST-2610 1. Shipped customers requiring review: A and B.
+    Unshipped lots requiring review: ST-2610.
+  - September 2 deviation pinned: 25 conform, 0 fail, 0 indeterminate, 0 requiring review.
+- `docs/numbers.md` gains a thermal section with the inputs and results tables.
+- `scripts/submission-facts.json` gains only a top-level `thermal` block. Mass-v3 facts are
+  unchanged.
 
-`forge/static/admin.ts` needs no edit for the label: it imports `THERMAL_SAMPLE_NAME` from
-`shared/sample-lab.ts` (line 2) and uses it at line 292.
+### Tests added or updated
 
-### 3. Reference calculator runs on thermal: not in the committed calculator yet; feasible
+- New `forge/test/thermal-reference.test.ts`: committed thermal artifacts verify byte for byte;
+  thermal inputs match the sample lab, failure and events; the reference and the engine agree for
+  every row in both runs; the thermal counts and flagged readings are pinned; `docs/numbers.md`
+  and the `thermal` facts block match the engine and reference.
+- New `forge/test/thermal-journey.test.ts`:
+  - Create thermal through the admin resolver, look-back counts equal the reference calculator,
+    a human hold on ST-2610 (no fictional technician hold), the gate refuses the flagged unheld
+    lot and allows a clear lot, the holder cannot approve their own hold, a second account
+    approves, and the gate permits and completes the release transition.
+  - Reset switches mass-v3 to thermal and back with no orphaned mapped issues in Jira and no
+    rows left in records, measurements, checks, runs, results, containment or the event ledger.
+  - `OPTIONAL_SAMPLES` switch: with thermal on, the default service and admin resolver offer and
+    create it; with thermal off (an explicit optional list without thermal), Create refuses it,
+    bootstrap does not offer it, and an existing thermal site still reads.
+- `forge/ui/test/components.test.tsx`: a thermal snapshot rendered in Panel and in Lab (including
+  the Record edit and CSV import tabs) shows no mass-v3, GP-26Q4, 14 July, Test yourself, Load
+  corrected export, corrected export, exchange, census, walkthrough or guided text.
+- `forge/test/service.test.ts`, `forge/test/admin.test.ts` and `forge/test/admin-ui.test.ts`:
+  only the assertions that enumerate selectable samples and the thermal label are updated, and
+  the hidden-thermal service tests pass an explicit optional list without thermal.
 
-- The committed `docs/validation/reference/` calculator is mass-v3 only. `sample.mjs` transcribes
-  mass-v3 (mg, REF-100G, balances); `calculate.mjs` propagates relative links through
-  `standardNominals` and `observations[failure.instrument]`; `generate.mjs` checks the 5 mass-v3
-  artifacts, pinned by `forge/test/v3-reference.test.ts:138-140` ("Verified 5 reference
-  artifacts"). There is no unit or chain input for thermal, and the code assumes mass units.
-- A prototype run in scratch (`scripts/thermal-reference-proto.mjs`) transcribed thermal's offset
-  chain and degree Celsius unit and reproduced the engine's Step counts: 25 recorded readings,
-  21 conform, 4 fail, 0 indeterminate. Flagged: AC2-02, AC2-03, AC2-05, AC2-08, in lots ST-2608
-  (2) and ST-2609 (2); shipped customers A and B. Pinned at the 2 September deviation it gives
-  25 conform, 0 fail, 0 indeterminate. The baseline matches `STEP_COUNTS.thermal` `[21, 4, 0]`
-  (`forge/test/service.test.ts:4998`) and `docs/r12-thermal.md:89`.
-- Landing it would extend `docs/validation/reference/{sample.mjs,calculate.mjs,generate.mjs}` with
-  a thermal mode and a committed run artifact, then add the thermal blocks to `docs/numbers.md` and
-  `scripts/submission-facts.json`. That work is feasible but was not started because check 2 stops
-  the lane.
+### Hard limits held in phase 1
 
-## What was not changed
+- Zero changes to `forge/src/containment.ts` (gate path), the optional-setup path in
+  `forge/src/service.ts`, `forge/test/judge-integration.test.ts`, `forge/test/setup-chain.test.ts`,
+  `forge/static/admin.ts` and `forge/static/index.html`.
+- Mass-v3 figures untouched: 49 conform, 8 fail, 8 indeterminate, 16 requiring review, 71 of
+  71 engine reference rows.
+- UI budget: initial gzip total is 193710 bytes after phase 1, against 193725 bytes before, a
+  change of -15 bytes. The whole thermal lane cap is +150 bytes, so phase 1 leaves 165 bytes of
+  headroom for phase 2. The check budget is 195401 bytes, and the build passes 1691 bytes under.
 
-- No commit edits `forge/src/containment.ts`, `forge/src/service.ts`, `forge/static/admin.ts`,
-  `forge/static/index.html`, `shared/sample-lab.ts`, `docs/numbers.md`,
-  `scripts/submission-facts.json`, any test, manifest, scopes, README, verify-site or refusal text.
-- Mass-v3 figures are untouched: 49 conform, 8 fail, 8 indeterminate, 16 requiring review, 71 of
-  71 reference rows. There is no diff in any production or test file.
-- `OPTIONAL_SAMPLES` remains `["mass-v2"]` and `SELECTABLE_SAMPLES` remains `["mass-v3", "mass-v2"]`.
-  The kill switch that turns thermal off is already the optional list.
+## Phase 2: open, not started
 
-## Path through, if the owner wants thermal
+Phase 2 runs after lanes first-load and second-run merge. It edits `forge/static/admin.ts` and
+`forge/static/index.html` (plus Configure render tests) so that Configure on a thermal snapshot
+is sample-neutral. It must:
 
-A follow-up lane needs owner approval to edit the admin page for non-mass-v3 sites (`admin.ts` and
-`index.html` copy and gating). With that allowed, the rest of the lite spec can run as written:
-`OPTIONAL_SAMPLES` plus the label, the reference calculator thermal mode with a committed run, the
-thermal journey test and render tests, and the thermal blocks in `docs/numbers.md` and
-`scripts/submission-facts.json`. A byte measurement of that admin change was not taken because the
-brief says to stop rather than exceed the 150 B cap when the change is not label-only.
+- hide or neutralize the mass-v3-only Configure surfaces on a non-mass-v3 site: the release gate
+  section and `verifyGate` help, Preview the investigation, the setup rail, the Start here guide,
+  and Run guided setup (or its refusal text that names mass-v3);
+- keep mass-v3 Configure behavior and guided setup exactly as they are on a mass-v3 site;
+- add a Configure render test on a thermal snapshot with zero mass-v3, GP-26Q4 and 14 July text
+  and zero mass-v3-only surfaces;
+- stay inside the remaining 165 bytes of the +150 byte thermal lane cap, or stop and report.
 
-## Scratch evidence
-
-Scratch folder: `C:\Users\gudma\AppData\Local\Temp\opencode\thermal-lite-20261220-4d1372`
-
-- `logs/ui-thermal-probe.log`: Panel and Lab thermal render probe.
-- `logs/admin-thermal-probe.log`: Configure thermal render probe.
-- `scripts/thermal-reference-proto.mjs`: thermal reference prototype and its output.
+Phase 2 is left open here. Nothing in phase 1 claims Configure is clean on thermal yet.
