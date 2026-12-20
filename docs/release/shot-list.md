@@ -14,17 +14,15 @@ Sources were checked against `beac0dd` and the lane commits named in the script 
 | Loudness | Master at -14 LUFS integrated, peaks at -1 dBTP; limit the WAV to -2.2 dBTP before AAC |
 | Narration | Real owner narration in English, recorded separately: 48 kHz 24-bit WAV, about -18 dBFS average, quiet room, same mic for every line. Read to the cut, not live over the capture. No synthetic voice. |
 | Captions | English SRT built from this script and corrected against the final voiceover. Uploaded to YouTube, not burned in. The two sixteens stay separately captioned (see Captions for the two sixteens). |
-| Playback check | After the Tue 13:30 evidence lock, finish the edit and upload the cut public. The owner plays the public URL signed out and on a phone, confirms duration under 5:00, confirms English captions are selectable, and confirms the recorded beats play as captured. Result logged before the Devpost link is entered. |
-| External evidence lock | Every external evidence line cited in the film (the S50 evidence card and its narration) locks at Tue 13:30, before the edit is finished and before upload. Devpost and the verification hub may still be updated until 15:00. |
+| Playback check | Finish the edit and upload the cut public. The owner plays the public URL signed out and on a phone, confirms duration under 5:00, confirms English captions are selectable, and confirms the recorded beats play as captured. Result logged before the Devpost link is entered. |
 | Checks | `ffprobe` reports 1920x1080, `30/1`, 6,900 frames and 230.000 s for the core cut (or the planned count with inserts); `ebur128` loudness pass; decode the muxed MP4 and confirm every sound cue lands f+1 after its visual; one muted watch-through where the story reads from on-screen text alone; watch the export at normal speed once on a laptop and once on a phone; confirm captions on the public upload. |
 
 ## Planning notes for the filming plan
 
 - **Real owner narration.** The owner records the English voiceover separately from the capture, same mic for every line. No synthetic voice. Read to the cut; retakes per line.
 - **English captions.** The SRT is built from the narration in `demo-script.md` and `film-kit/copy.json`, corrected against the final voiceover, and uploaded to YouTube. The two sixteens stay separately captioned.
-- **Public YouTube playback check.** After the Tue 13:30 evidence lock, finish the edit and upload the cut public. Then, before the Devpost link is entered, the owner confirms the URL is public, plays the cut signed out in a private window and on a phone, confirms English captions are selectable, confirms the runtime is under five minutes and confirms the refusal, the two-person beat and the close play as recorded. Log URL, date and result.
-- **External evidence cited in the film locks at Tue 13:30.** The S50 card text, its source, role, scope and any quote are fixed at Tue 13:30 from completed evidence only, before the edit is finished and before upload. An independent claim requires documented independent participation (not builders or contributors). Devpost and the verification hub can still be updated until 15:00.
-- **Hard cap.** Core 230 s (6,900 frames). Optional inserts add at most 25 s (4:15, 7,650 frames). Nothing is added after the lock that pushes the cut past 4:15.
+- **Public YouTube playback check.** Finish the edit and upload the cut public. Then, before the Devpost link is entered, the owner confirms the URL is public, plays the cut signed out in a private window and on a phone, confirms English captions are selectable, confirms the runtime is under five minutes and confirms the refusal, the two-person beat and the close play as recorded. Log URL, date and result.
+- **Hard cap.** Core 230 s (6,900 frames). Optional inserts add at most 25 s (4:15, 7,650 frames). Nothing is added after the cut is locked that pushes the cut past 4:15.
 
 ## Capture settings
 
@@ -56,7 +54,7 @@ One place for every number the edit uses. No other values.
 | Fictional tag | "Fictional sample data" top-right, 48 px from the top and right edges, Segoe UI Semibold 20 px, `#172B4D` on `#FFFFFF` at 85% opacity, 6 px radius. On every frame of S01 to S04 and S07 to S52. S05 (reverse scrub) and S06 (labelled fictional reading) carry no tag. Static; never animated. Cards have the tag baked in. |
 | Question card (S04) | Background `#F4F5F7`, text `#172B4D`, one accent `#0C66E4`. Headline 64 px, line height 1.2, maximum two lines, left-aligned at x = 160 px. Cascadia Mono on the numbers. |
 | Explanatory card (S34) and chapter card (S38) | Background `#F4F5F7`, text `#172B4D`, one accent `#0C66E4`. Segoe UI Semibold, left-aligned at x = 160 px. S34: three lines at 48 px, line height 1.3, maximum two lines each. S38: 64 px headline, maximum two lines, accent hairline below. Tag baked in. |
-| Census, evidence and fold cards (S49 to S52) | Same background, ink and accent. S49: headline "151 / 52 / 16" in Cascadia Mono Bold 120 px (accent on 52 and 16), supporting lines Segoe UI Semibold 44 px, line height 1.25, left-aligned at x = 160 px. S50: headline 56 px, body 44 px, left-aligned at x = 160 px. S51: two lines 64 px, folded over 18 frames. S52: "Containment" 64 px. Tag baked in. |
+| Census and fold cards (S49, S51 and S52) | Same background, ink and accent. S49: headline "151 / 52 / 16" in Cascadia Mono Bold 120 px (accent on 52 and 16), supporting lines Segoe UI Semibold 44 px, line height 1.25, left-aligned at x = 160 px. S51: two lines 64 px, folded over 18 frames. S52: "Containment" 64 px. Tag baked in. |
 | Typeface | Segoe UI Semibold for cards, lower thirds, captions and the tag; Cascadia Mono for numbers on cards. These match the hero graphics' system stack. No Inter. |
 | Reading hold | At least 0.3 s per word (each numeral counts as one word) plus 0.5 s from the frame the text is legible. Checked on every card and lower third in the tables below. |
 | Banned | Gradients, glows, particles, lens flares, neon, text that moves while read, everything fading in at once, stock footage, customer logos, invented taglines. |
@@ -81,14 +79,11 @@ One place for every number the edit uses. No other values.
 | S28 editorial caption | "Totals unchanged. Decision changed." | 4 | 54 frames (1.8 s) | 1.7 s | Yes |
 | S34 explanatory card | "Containment is a Forge app for Jira." / "Forge SQL stores the lab evidence, holds and approvals." / "A Jira workflow validator checks the approval against the current evidence at the release transition." | 31 | 352 frames (11.73 s) | 9.8 s | Yes |
 | S38 chapter card | "Separate investigation: two people." | 4 | 67 frames (2.23 s) | 1.7 s | Yes |
-| S49 census card | "151 / 52 / 16" / "151 exchanges keep 49, 8, 8." / "52 change which readings are flagged." / "16 of 151 exchanges change which shipped customers need review. The 16 are included in the 52." | 32 | 322 frames (10.73 s) | 10.1 s | Yes |
-| S50 evidence card | "Strongest completed independent evidence" plus the locked body line (14 words by default) | 18 | 187 frames (6.23 s) | 5.9 s | Yes |
-| S51 fold card | "Same totals." / "Different customer." | 4 | 57 frames (1.90 s) after the 18-frame fold | 1.7 s | Yes |
+| S49 census card | "151 / 52 / 16" / "151 exchanges keep 49, 8, 8." / "52 change which readings are flagged." / "16 of 151 exchanges change which shipped customers need review. The 16 are included in the 52." | 32 | 382 frames (12.73 s) | 10.1 s | Yes |
+| S51 fold card | "Same totals." / "Different customer." | 4 | 192 frames (6.40 s) after the 18-frame fold | 1.7 s | Yes |
 | S52 wordmark | "Containment" | 1 | 52 frames (1.73 s) | 0.8 s | Yes |
 | O1 lower third (optional) | "Post-release escalation: separate released lot." | 6 | 360 frames (12.0 s) | 2.3 s | Yes |
 | O2 lower third (optional) | "Before approval" | 2 | 120 frames (4.0 s) | 1.1 s | Yes |
-
-If the S50 evidence card is replaced at the Tue 13:30 lock, keep the headline plus body at 18 words or fewer, or extend S50 and trim S51 and S52 by the same seconds; the cut must stay at or under 4:15.
 
 ## Capture order
 
@@ -139,8 +134,8 @@ Two recordings are deliberately separate from the canonical continuous file:
 | B11 Repair, approve, release | 2:31.0 | 2:45.0 | 14.0 | 420 | S35 to S37 |
 | B12 Separate investigation: two people | 2:45.0 | 3:05.5 | 20.5 | 615 | S38 to S43 |
 | B13 Verified native evidence: Rovo and Teamwork Graph | 3:05.5 | 3:28.0 | 22.5 | 675 | S44 to S48 |
-| B14 Close: 151, 52 and 16 | 3:28.0 | 3:50.0 | 22.0 | 660 | S49 to S52 |
-| **Total** | | | **230.0** | **6,900** | **52 shots** |
+| B14 Close: 151, 52 and 16 | 3:28.0 | 3:50.0 | 22.0 | 660 | S49, S51, S52 |
+| **Total** | | | **230.0** | **6,900** | **51 shots** |
 
 ## Shots
 
@@ -275,9 +270,8 @@ Under F5 (Rovo not verified), S44 to S46 are replaced by R3 **Test yourself** fo
 
 | Shot | In | Sec | Frames | Source | Screen and zoom | Action | On-screen text or graphic | Audio cue |
 |---|---|---:|---:|---|---|---|---|---|
-| S49 | 3:28.0 (f6240) | 11.0 | 330 | Card | Census card, static, card in over 8 frames; legible from f6248, held 322 frames (10.73 s) | Static | Headline (Cascadia Mono): "151 / 52 / 16". Line 1: "151 exchanges keep 49, 8, 8." Line 2: "52 change which readings are flagged." Line 3: "16 of 151 exchanges change which shipped customers need review. The 16 are included in the 52." | Bed returns; soft tick f+1 on cut-in |
-| S50 | 3:39.0 (f6570) | 6.5 | 195 | Card | Evidence-at-lock card, static, card in over 8 frames; legible from f6578, held 187 frames (6.23 s) | Static | Headline: "Strongest completed independent evidence". Body: locked at Tue 13:30 from the evidence table in `demo-script.md`; an independent item requires documented independent participation. The practitioner kit check was run inside the build pipeline on a kit the builders wrote, so it is not independent evidence. Default: "No independent review has finished yet. The reference calculator was written by the builders." | Bed continues |
-| S51 | 3:45.5 (f6765) | 2.5 | 75 | Card | Fold card: two columns fold over 18 frames, then hold | One move, then hold. Card text is only the two lines below; "Caught in Jira." is narration and caption only and is never shown on the card | "Same totals." / "Different customer." | Music begins to resolve |
+| S49 | 3:28.0 (f6240) | 13.0 | 390 | Card | Census card, static, card in over 8 frames; legible from f6248, held 382 frames (12.73 s) | Static | Headline (Cascadia Mono): "151 / 52 / 16". Line 1: "151 exchanges keep 49, 8, 8." Line 2: "52 change which readings are flagged." Line 3: "16 of 151 exchanges change which shipped customers need review. The 16 are included in the 52." | Bed returns; soft tick f+1 on cut-in |
+| S51 | 3:41.0 (f6630) | 7.0 | 210 | Card | Fold card: two columns fold over 18 frames, then hold; legible from f6648, held 192 frames (6.40 s) | One move, then hold. Card text is only the two lines below; "Caught in Jira." is narration and caption only and is never shown on the card | "Same totals." / "Different customer." | Music begins to resolve |
 | S52 | 3:48.0 (f6840) | 2.0 | 60 | Card | "Containment" alone | Static to the last frame (f6899) | "Containment" | Final chord rings out under the last frame |
 
 Shot totals by beat: 13.0, 10.0, 15.0, 12.5, 10.5, 20.0, 13.0, 23.0, 22.0, 12.0, 14.0, 20.5, 22.5, 22.0 = 230.0 s (6,900 frames). Shot frames are contiguous: S01 starts at f0, S52 ends at f6899, and every shot's start frame equals the previous shot's first frame plus its frame count.
@@ -345,4 +339,4 @@ Run sheet
 
 - [ ] P22. Print the capture order (R0 to R19) and the take log. Each one-shot take (R4, R6, R8, R12a, R13, R15, plus R18b and R18g on site D) is preceded by a 3 s slate and followed by a playback check of the continuous recording before the next one-shot action.
 - [ ] P23. Each live-proof item (L1 to L15) gets its take ID in the log before the cut is locked. Any take showing one of the messages in F9 (the catch path or a setup-probe refusal) is a setup problem, not proof.
-- [ ] P24. Lock film evidence at Tue 13:30 (S50 card and narration), finish the edit, upload the cut public, then complete the signed-out public YouTube playback check before submission: public URL, signed-out playback, captions on, phone playback, duration under 5:00. Log the URL, date and result.
+- [ ] P24. Finish the edit, upload the cut public, then complete the signed-out public YouTube playback check before submission: public URL, signed-out playback, captions on, phone playback, duration under 5:00. Log the URL, date and result.
