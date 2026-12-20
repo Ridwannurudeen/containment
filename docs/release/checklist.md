@@ -2,6 +2,16 @@
 
 For the release integrator and owner. Attach evidence to the exact candidate commit and Forge environment/version. Record each result with the tester, date, and receipt or sanitized evidence. Keep unfinished items open. The 28-point audit below follows §4.4 of the release plan.
 
+## Owner before paste
+
+Owner note, keep out of the submitted Devpost: the Rovo agent path is present in the current build. The lot panel wording is conditional on the esc-lot and esc-cal changes being merged into the judged build; add a lot panel sentence only after confirming the judged build renders that wording. The film includes this step only as an optional insert captured live with the exact wording.
+
+The public video, final privacy policy, end-user terms, support details and the judged installation link are confirmed before the owner explicitly approves submission.
+
+### Before entering the submission
+
+Confirm the developer-console application identifier, actual project start date, eligible-period Forge work, category explanation, Forge feedback, tool-use disclosure, survey responses, entrant eligibility and team invitations. Verify the judged installation link and configuration guide, the public YouTube demo and its playback check, final privacy policy, end-user terms and support details. Confirm ownership and distribution readiness against the [release checklist](checklist.md) before the owner explicitly approves submission.
+
 ## Freeze and rehearse in staging
 
 - [ ] Integrate the source lanes and independently review the merged diff. Recheck [data flows](../data-flows.md), [policy](../privacy-policy-draft.md), [terms](../terms-draft.md), [manifest status](manifest-truth.md) and [fixture numbers](../numbers.md) against the release build.
