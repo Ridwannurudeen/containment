@@ -441,6 +441,9 @@ test("full-access lot uses the matching source hash and current approval, even w
 test("a released lot is recognised by its stored release status id when the name differs", async () => {
   const stored = snapshot("approved", true);
   stored.report = null;
+  stored.lab = { instruments: [], calibrations: [], measurements: [] };
+  stored.records = [];
+  stored.failures = [];
   delete stored.calibrationId;
   delete stored.containment;
   stored.settings.releaseStatus = "Erledigt";
@@ -451,14 +454,14 @@ test("a released lot is recognised by its stored release status id when the name
     sources: [{
       issueId: "10000", issueKey: "LAB-1", calibrationId: SAMPLES["mass-v3"].failureId,
       hash: "c".repeat(64), readings: [], heldSource: true, approvedSource: true,
-      approval: "current",
+      approval: "current", heroCorrectionApplied: true,
     }],
   };
   const app = harness(stored);
   const view = render(<App mode="panel" client={app.client} />);
   const rail = await view.findByRole("region", { name: "Hero walkthrough" });
   const headline = rail.querySelector(".walkthrough-action")!.textContent!;
-  assert.match(headline, /^Step 7 of 7: Preview 14 July\. Next action: /);
+  assert.match(headline, /^Step 7 of 7: Preview 14 July\. Next action: Choose Open source calibration.*14 July marker/, "WE-04: localized lot shows the Step 7 route");
   assert.doesNotMatch(headline, /Complete the actual Jira release transition/);
   assert.deepEqual(states(rail), ["done", "elsewhere", "earlier", "done", "check", "elsewhere", "done", "current"]);
   view.unmount();
@@ -560,6 +563,17 @@ test("an early Jira release and a stale approval stay separate after correction"
   await app.update(blocked);
   assert.equal(states(rail)[5], "next");
   assert.doesNotMatch(rail.querySelector(".walkthrough-action")!.textContent!, /choose Withdraw draft/);
+
+  const pending = structuredClone(corrected);
+  delete pending.containment!.holds[0].obsoleteNotice;
+  pending.containment!.historicalNoticeLots = ["GP-26Q2"];
+  pending.containment!.holds[1].gate = "approved";
+  pending.containment!.holds[1].approved = true;
+  await app.update(pending);
+  assert.equal(states(rail)[5], "next");
+  assert.equal(states(rail)[6], "done");
+  assert.equal(states(rail)[7], "next");
+  assert.match(rail.querySelector(".walkthrough-action")!.textContent!, /Resume notice for GP-26Q2/);
 
   const withdrawn = structuredClone(corrected);
   delete withdrawn.containment!.holds[0].obsoleteNotice;
