@@ -82,6 +82,7 @@ function snapshot(
         approved: gate === "approved",
         maySign: gate === "awaiting-approval",
         gate,
+        released: false,
         fictionalHolder: true,
       }],
     },
@@ -422,7 +423,7 @@ test("full-access lot uses the matching source hash and current approval, even w
     sources: [{
       issueId: "10000", issueKey: "LAB-1", calibrationId: SAMPLES["mass-v3"].failureId,
       hash: "c".repeat(64), readings: [], heldSource: true, approvedSource: true,
-      approval: "current", maySign: false,
+      approval: "current", maySign: false, heroNoticeResolved: true,
     }],
   };
   const app = harness(stored);
@@ -454,7 +455,7 @@ test("a released lot is recognised by its stored release status id when the name
     sources: [{
       issueId: "10000", issueKey: "LAB-1", calibrationId: SAMPLES["mass-v3"].failureId,
       hash: "c".repeat(64), readings: [], heldSource: true, approvedSource: true,
-      approval: "current", heroCorrectionApplied: true,
+      approval: "current", heroCorrectionApplied: true, heroNoticeResolved: true,
     }],
   };
   const app = harness(stored);
@@ -479,7 +480,7 @@ test("a released lot moves the walkthrough header to step 7 and never asks for t
     sources: [{
       issueId: "10000", issueKey: "LAB-1", calibrationId: SAMPLES["mass-v3"].failureId,
       hash: "c".repeat(64), readings: [], heldSource: true, approvedSource: true,
-      approval: "current",
+      approval: "current", heroNoticeResolved: true,
     }],
   };
   const app = harness(stored);
@@ -505,12 +506,14 @@ test("a released lot moves the walkthrough header to step 7 and never asks for t
 
 test("the calibration panel moves to step 7 once the held lot is released in Jira", async () => {
   const pending = snapshot("approved", true);
+  delete pending.containment!.holds[0].noticeIssueId;
+  delete pending.containment!.holds[0].noticeIssueKey;
   pending.settings.releaseStatus = "Done";
   const app = harness(pending);
   const view = render(<App mode="panel" client={app.client} />);
   let rail = await view.findByRole("region", { name: "Hero walkthrough" });
   assert.match(rail.querySelector(".walkthrough-action")!.textContent!, /^Step 6 of 7: Re-hold, approve and release\. Next action: Complete the actual Jira release transition/);
-  assert.deepEqual(states(rail), ["done", "done", "earlier", "done", "check", "next", "done", "next"]);
+  assert.deepEqual(states(rail), ["done", "earlier", "earlier", "done", "check", "next", "done", "next"]);
   const released = structuredClone(pending);
   released.containment!.holds[1].released = true;
   await app.update(released);
@@ -519,7 +522,7 @@ test("the calibration panel moves to step 7 once the held lot is released in Jir
   assert.equal(headline, "Step 7 of 7: Preview 14 July. Next action: After the Jira release, choose the 14 July marker in Linked onset candidates, then Clear preview.");
   assert.doesNotMatch(headline, /Complete the actual Jira release transition/);
   assert.equal(rail.querySelector('[aria-current="step"]')?.getAttribute("data-step"), "preview");
-  assert.deepEqual(states(rail), ["done", "done", "earlier", "done", "check", "next", "done", "current"]);
+  assert.deepEqual(states(rail), ["done", "earlier", "earlier", "done", "check", "next", "done", "current"]);
   fireEvent.click(within(rail).getByText("Show all steps"));
   const stepSix = rail.querySelector('[data-step="reapproved"]')!.textContent!;
   assert.match(stepSix, /Done/);

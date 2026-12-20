@@ -13,7 +13,82 @@ import type { PanelData } from "./Panel.tsx";
 
 export type State = "done" | "current" | "next" | "unknown" | "earlier" | "elsewhere" | "check" | "checking";
 type Fact = boolean | undefined;
-type Step = { id: string; number: number; label: string; fact: Fact; action: string; earlier?: boolean; elsewhere?: boolean };
+type StepId = "lookback" | "drafted" | "approved" | "corrected" | "refused" | "reapproved" | "preview";
+type Step = { id: StepId; number: number; label: string; action: string };
+type Draft = "none" | "open" | "withdrawn" | "interrupted" | "unknown";
+
+export function walkthroughTable(input: {
+  mode: "panel" | "lab";
+  hasLotContext: boolean;
+  lookback: Fact;
+  released: Fact;
+  approved: Fact;
+  stale: boolean;
+  restricted: boolean;
+  corrected: Fact;
+  originalEvidence: boolean;
+  draft: Draft;
+  draftVisible: boolean;
+  obsolete: boolean;
+  mayWithdraw: boolean;
+  onset: "unpinned" | "exercise" | "applied" | "saved";
+}) {
+  const { mode, hasLotContext, lookback, released, approved, stale, restricted, corrected,
+    originalEvidence, draft, draftVisible, obsolete, mayWithdraw, onset } = input;
+  const calibrationPanel = mode === "panel" && !hasLotContext;
+  const renewed = corrected === true && approved === true;
+  const noticeSettled = draft === "none" || draft === "withdrawn";
+  const reviewNotice = draft === "interrupted" || obsolete ||
+    (corrected !== false && !noticeSettled && (released === true || (calibrationPanel && draft === "unknown")));
+  const preview = renewed && noticeSettled && onset === "unpinned" && released !== undefined
+    ? hasLotContext ? "source" : "marker"
+    : "defer";
+  const transition = released === false
+    ? approved === false ? "refusal" : renewed ? "release" : "none"
+    : "none";
+  const releasedNeedsReview = released === true && (!renewed || (reviewNotice && onset === "unpinned"));
+
+  // The first matching row selects the current step. The final row covers original
+  // evidence without approval and views that cannot confirm which readings are loaded.
+  const routes: [boolean, StepId][] = [
+    [!hasLotContext && lookback !== true, "lookback"],
+    [mode === "lab", corrected === true ? "refused" : "corrected"],
+    [reviewNotice, "refused"],
+    [released === true && preview !== "defer", "preview"],
+    [stale && draft !== "withdrawn", "refused"],
+    [corrected === true, "reapproved"],
+    [calibrationPanel && draft === "none" && corrected === false, "drafted"],
+    [approved === true, "corrected"],
+    [released === true, "reapproved"],
+    [true, "approved"],
+  ];
+  const active = routes.find(([match]) => match)![1];
+
+  // Facts for every display row and the withdrawal substep use the same inputs as routing.
+  const steps: Record<StepId, State> = {
+    lookback: lookback === true ? "done" : lookback === undefined ? "unknown" : "next",
+    drafted: draftVisible ? "done" :
+      !calibrationPanel ? "elsewhere" :
+        corrected === true ? "earlier" : corrected === false ? "next" : "unknown",
+    approved: restricted ? "unknown" : originalEvidence && approved === true ? "done" :
+      (mode !== "lab" && corrected === true) || stale ? "earlier" :
+        mode === "lab" && approved === undefined ? "elsewhere" :
+          approved === false ? "next" : "unknown",
+    corrected: corrected === true ? "done" : corrected === false ? "next" : "unknown",
+    refused: "check",
+    reapproved: renewed ? "done" : mode === "lab" && corrected === false ? "next" :
+      corrected === undefined || approved === undefined ? "unknown" : "next",
+    preview: "next",
+  };
+  const withdrawal: Record<Draft, State> = {
+    none: calibrationPanel ? "next" : "elsewhere",
+    open: mayWithdraw ? "current" : "next",
+    withdrawn: "done",
+    interrupted: "next",
+    unknown: calibrationPanel ? "unknown" : "elsewhere",
+  };
+  return { active, steps, withdrawalState: withdrawal[draft], renewed, reviewNotice, preview, transition, releasedNeedsReview };
+}
 /** A departure from the seven-step script, read from the loaded evidence alone. */
 export type Deviation =
   | "different-onset"
@@ -49,13 +124,15 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const hold = containment?.holds.find(({ lotId }) => lotId === "GP-26Q4");
   const notice = containment?.holds.find(({ lotId }) => lotId === "GP-26Q2");
   const noticePending = containment?.historicalNoticeLots?.includes("GP-26Q2");
-  const withdrawn = noticePending ? false : notice
-    ? !notice.obsoleteNotice && !notice.noticeIssueId && Boolean(notice.withdrawals?.length)
-    : undefined;
-  const released = lot
-    ? isReleaseStatus(data.settings, lot.status, lot.statusId)
-    : hold ? Boolean(hold.released) : undefined;
-  const mayWithdraw = notice?.obsoleteNotice?.mayWithdraw;
+  const draft: Draft = source ? source.heroNoticeResolved ? "none" : "unknown" :
+    noticePending ? "interrupted" : notice?.noticeUnresolved ??
+      (notice?.obsoleteNotice || notice?.noticeIssueId ? "open" :
+        notice?.withdrawals?.length ? "withdrawn" : notice ? "none" : "unknown");
+  const releaseMatches = lot && isReleaseStatus(data.settings, lot.status, lot.statusId);
+  const released: Fact = lot
+    ? releaseMatches || lot.status.trim() ? releaseMatches : undefined
+    : hold?.released;
+  const mayWithdraw = notice?.obsoleteNotice?.mayWithdraw === true;
   const gate = hold?.gate;
   const held = source?.heldSource ?? hold?.held;
   const stale = source ? source.approval === "stale" : gate === "stale";
@@ -69,9 +146,8 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const importSteps = `${editLabImport[0].toLowerCase()}${editLabImport.slice(1)}`;
   const calibration = data.lab.calibrations.find(({ id }) => id === sample.failureId) as OnsetCalibration | undefined;
   const { pair, corrected: pairCorrection } = massV3CorrectionPair(data.lab, original);
-  const corrected: Fact = calibration?.savedOnset || report?.pinnedOnset ? undefined :
+  const corrected: Fact = source?.readingsUnavailable || calibration?.savedOnset || report?.pinnedOnset ? undefined :
     pairCorrection ?? source?.heroCorrectionApplied;
-  const renewed = corrected === true && approved === true;
   const approvalAction = held === false
     ? "Under its source calibration, choose Hold. A second person then chooses Approve release."
     : source?.approval === "repair" || gate === "repair" || stale
@@ -87,6 +163,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const july = onsetDate === MASS_V3_JULY_ONSET;
   const onsetApplied = july && MASS_V3_ONSET_CORRECTIONS.every(([id, value]) => reading(id) === value);
   const exportOffered = correctedExport(data.lab) !== undefined;
+  const onset = onsetApplied ? "applied" : july && exportOffered ? "exercise" : onsetSaved ? "saved" : "unpinned";
   const heroOffered = exportOffered && !calibration?.savedOnset;
   const pairOriginal = pair.every(({ row, before }) => row?.value === before.value);
   const pairHero = pair.every(({ row, value }) => row?.value === value);
@@ -107,45 +184,51 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const newer = records.slice(heroIndex + 1).filter((record) =>
     !(july && record.changes.every(({ id }) => MASS_V3_ONSET_CORRECTIONS.some(([pairId]) => pairId === id)) &&
       changes(record, MASS_V3_ONSET_CORRECTIONS)));
+  const originalEvidence = corrected === false && edited.length === 0 && records.length === 0 &&
+    data.lab.measurements.length === original.measurements.length && original.measurements.every(({ id }) => reading(id) !== undefined);
+  const decision = walkthroughTable({
+    mode, hasLotContext: Boolean(lot), lookback: lot ? source?.hash ? true : undefined : Boolean(report),
+    released, approved, stale, restricted: source?.readingsUnavailable === true,
+    corrected, originalEvidence, draft, draftVisible: Boolean(notice?.noticeIssueId),
+    obsolete: Boolean(notice?.obsoleteNotice), mayWithdraw, onset,
+  });
+  const { active, renewed, reviewNotice, preview, transition, releasedNeedsReview } = decision;
   const releaseObserved = "GP-26Q4 already reached its Jira release status.";
-  const noticeReview = noticePending
-    ? "In the failed Calibration's Look-back, choose Resume notice for GP-26Q2."
-    : mayWithdraw
-      ? "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft."
-      : "Review B's draft and any withdrawal in the failed Calibration's Look-back.";
-  const releasedNeedsReview = released && (!renewed || noticePending || Boolean(notice?.obsoleteNotice));
-  const releasedApprovalAction = approved === undefined || approved
-    ? "Open the failed calibration to check the readings and approval."
-    : approvalAction;
-  const holdAndApproval = released
-    ? "A current hold and a second-person approval"
-    : "A current hold, a second-person approval and the release";
+  const noticeReview = source && released
+    ? "Choose Open source calibration, then open the failed Calibration's Look-back to review Customer B's notice before previewing."
+    : noticePending
+      ? "In the failed Calibration's Look-back, choose Resume notice for GP-26Q2."
+      : draft === "interrupted"
+        ? "In the failed Calibration's Look-back, choose Draft notice on GP-26Q2 to reconcile the draft."
+        : mayWithdraw
+          ? "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft."
+          : "Review B's draft and any withdrawal in the failed Calibration's Look-back.";
+  const checkApproval = "Open the failed calibration to check the readings and approval.";
+  const releasedApprovalAction = approved === undefined || approved ? checkApproval : approvalAction;
+  const holdAndApproval = released === false
+    ? "A current hold, a second-person approval and the release"
+    : "A current hold and a second-person approval";
+  const previewAction = "Then Preview 14 July: choose the 14 July marker in Linked onset candidates.";
+  const releaseAction = "Complete the actual Jira release transition, subject to Jira's other workflow rules.";
   const steps: Step[] = [
     {
       id: "lookback", number: 1, label: "Configure",
-      fact: lot ? source?.hash ? true : undefined : Boolean(report),
       action: "Use Open failed calibration and open its Look-back panel. Review the computed Look-back.",
     },
     {
       id: "drafted", number: 2, label: "Draft Customer B's notice",
-      fact: notice?.noticeIssueId ? true : notice && corrected === false ? false : undefined,
-      earlier: Boolean(notice) && corrected === true,
-      elsewhere: !notice,
       action: "In the failed Calibration's Look-back, choose Review containment, then Draft notice on GP-26Q2. Open the Jira draft and leave it unsent.",
     },
     {
       id: "approved", number: 3, label: "Approve the original hold",
-      fact: corrected === true ? undefined : approved,
-      earlier: (mode !== "lab" && corrected === true) || stale,
-      elsewhere: mode === "lab" && approved === undefined,
       action: held === false && corrected === false
         ? "If GP-26Q4 is not yet held, return to the Configure page and choose Finish optional sample setup."
         : corrected === true || stale
           ? "This view shows current evidence. Impact record keeps both Lab revisions."
-          : approvalAction,
+          : !originalEvidence && approved === true ? checkApproval : approvalAction,
     },
     {
-      id: "corrected", number: 4, label: "Correct two values", fact: corrected,
+      id: "corrected", number: 4, label: "Correct two values",
       action: corrected === true
         ? pairCorrection === true
           ? `Applied: ${reads(MASS_V3_CORRECTIONS)}. Do not import the corrected export again.`
@@ -162,42 +245,32 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     },
     {
       id: "refused", number: 5, label: released === false ? "Verify the refusal and withdraw the draft" : "Review Customer B's notice",
-      fact: undefined,
-      action: noticePending ? noticeReview : released === undefined ? checkJira : released
+      action: draft === "interrupted" ? noticeReview : released === undefined ? checkJira : released
         ? `${noticeReview}${!mayWithdraw && approved !== true ? ` ${releasedApprovalAction}` : ""}`
-        : `${refusalAction} ${noticeReview}${mayWithdraw
-        ? "" : " Then, under its source calibration, choose Repair hold, then Approve release."}`,
+        : transition !== "refusal" ? noticeReview
+          : `${refusalAction} ${noticeReview}${mayWithdraw
+          ? "" : " Then, under its source calibration, choose Repair hold, then Approve release."}`,
     },
     {
       id: "reapproved", number: 6, label: released === false || (released && renewed)
         ? "Re-hold, approve and release" : "Review current approval",
-      fact: inLab && corrected === false ? false :
-        corrected === undefined || approved === undefined ? undefined : renewed,
-      action: released === undefined ? "Open the failed calibration to check the readings and approval." : released
+      action: released === undefined ? checkApproval : released
         ? renewed
-          ? "Released in Jira. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
+          ? `Released in Jira. ${preview !== "defer" ? previewAction : noticeReview}`
           : releasedApprovalAction
-        : renewed
-          ? "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates."
+        : transition === "release"
+          ? `${releaseAction} ${preview !== "defer" ? previewAction : noticeReview}`
           : approvalAction,
     },
     {
-      id: "preview", number: 7, label: "Preview 14 July", fact: false,
-      action: releasedNeedsReview
-        ? "Review the current evidence and Customer B's notice before previewing."
-        : source
+      id: "preview", number: 7, label: "Preview 14 July",
+      action: preview === "defer"
+        ? source && reviewNotice ? noticeReview : "Review the current evidence and Customer B's notice before previewing."
+        : preview === "source"
           ? "Choose Open source calibration, then open Look-back and choose the 14 July marker in Linked onset candidates. Then Clear preview."
           : "After the Jira release, choose the 14 July marker in Linked onset candidates, then Clear preview.",
     },
   ];
-  const next = releasedNeedsReview
-    ? noticePending || notice?.obsoleteNotice || (corrected !== false && !withdrawn) ? "refused" :
-      approved === true && corrected === false ? "corrected" : "reapproved"
-    : inLab ? corrected === true ? "refused" : "corrected" :
-    released ? "preview" :
-      noticePending || (stale && !withdrawn) || mayWithdraw ? "refused" : corrected === true ? "reapproved" :
-        notice && !notice.noticeIssueId ? "drafted" : approved ? "corrected" : "approved";
-  const active = !report && !lot ? "lookback" : next;
   const current = steps.find(({ id }) => id === active)!;
   const resume = `Continue with step ${current.number}: ${current.label}.`;
   const calibrationPanel = mode === "panel" && !lot;
@@ -209,7 +282,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     ? "The release on the corrected evidence, because GP-26Q4 has a current approval."
     : "Jira's refusal on GP-26Q4 without a current approval, then a hold and a second-person approval on the corrected evidence, and the release.";
   const restore = `${calibrationPanel ? "" : "open the failed calibration, then "}choose Propose restoring the unpinned assessment. A different person then chooses Approve restoration, and the walkthrough resumes from the restored evidence.`;
-  const exercise = july && exportOffered && !onsetApplied;
+  const exercise = onset === "exercise";
   const recoveries: Recovery[] = [];
   if (onsetSaved)
     recoveries.push({
@@ -259,15 +332,14 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
       deviation: "corrected-before-approval",
       title: "Corrected before approval",
       possible: approvalNow,
-      next: `${released
+      next: `${released === undefined ? checkJira : released
         ? approved === true ? releaseObserved : releasedApprovalAction
-        : approved === true
-        ? "Complete the actual Jira release transition, subject to Jira's other workflow rules."
-        : `Try the release transition on GP-26Q4 in Jira to see the refusal. ${approvalAction}`} To show a correction making an approval stale, use a fresh sample and approve GP-26Q4 before you correct.`,
+        : transition === "release" ? releaseAction
+          : transition === "refusal" ? `Try the release transition on GP-26Q4 in Jira to see the refusal. ${approvalAction}`
+            : checkApproval} To show a correction making an approval stale, use a fresh sample and approve GP-26Q4 before you correct.`,
       unknown: "An approval of the original evidence that this correction made stale. The saved correction record lists none for GP-26Q4.",
     });
-  if (calibrationPanel && corrected === true && notice && !notice.noticeIssueId && !notice.obsoleteNotice &&
-    !withdrawn && !noticePending &&
+  if (calibrationPanel && corrected === true && draft === "none" &&
     !heroRecord?.notices.drafted.length && !heroRecord?.notices.withdrawn.length)
     recoveries.push({
       deviation: "skipped-notice",
@@ -298,16 +370,14 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   return {
     steps: steps.map((step) => ({
       ...step,
-      state: (step.id === "refused" ? "check" : step.fact === true ? "done" :
-        step.earlier ? "earlier" : step.elsewhere ? "elsewhere" : step.fact === undefined ? "unknown" :
-          step.id === active && !headline ? "current" : "next") as State,
+      state: decision.steps[step.id] === "next" && step.id === active && !headline
+        ? "current" as const : decision.steps[step.id],
     })),
     active,
     current,
     headline,
     nextAction,
-    withdrawalState: (noticePending ? "next" : withdrawn ? "done" : mayWithdraw ? "current" :
-      withdrawn === undefined ? "elsewhere" : "next") as State,
+    withdrawalState: decision.withdrawalState,
     recoveries,
   };
 }

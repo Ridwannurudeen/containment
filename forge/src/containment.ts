@@ -474,6 +474,34 @@ function matchesWithdrawal(issue: JiraIssue, state: ContainmentRecord, entry: St
     canonical(issue.properties?.["asfound-notice-withdrawal"]) === canonical(withdrawalEvidence(entry));
 }
 
+function latestNoticeWithdrawal(state: ContainmentRecord, notice: NoticeDraft) {
+  return state.withdrawals?.find(({ issueId, label, original }) =>
+    issueId === notice.issueId && label === notice.label &&
+    original.calibrationIssueId === notice.calibrationIssueId &&
+    original.hash === notice.hash && original.revision === notice.revision);
+}
+
+/** Proves notice review complete without projecting the draft into a different lot's panel. */
+export async function noticeReviewResolved(
+  state: ContainmentRecord | undefined,
+  calibrationIssueId: string,
+  projectId: string,
+  readIssue: (id: string) => Promise<JiraIssue>,
+): Promise<boolean> {
+  const notice = state?.notice;
+  if (!state || !notice) return !state?.withdrawals?.length;
+  if (notice.calibrationIssueId !== calibrationIssueId) return false;
+  if (!notice.ready) return !notice.pending && !notice.issueId && !state.withdrawals?.length;
+  const withdrawal = latestNoticeWithdrawal(state, notice);
+  if (!withdrawal) return false;
+  try {
+    return matchesWithdrawal(await readIssue(withdrawal.issueId), state, withdrawal, projectId);
+  } catch (error: unknown) {
+    if (error instanceof EvidenceUnavailable) return false;
+    throw error;
+  }
+}
+
 /**
  * Where a lot stands at the release gate for the evidence on screen.
  * `clear`: not flagged, no hold. `no-hold`: flagged, release refused until a
@@ -496,8 +524,8 @@ export interface LotContainmentView {
   approved: boolean;
   maySign: boolean;
   gate?: GateStatus;
-  /** The lot issue's current Jira status is a configured release status. */
-  released?: true;
+  /** Whether the verified Jira lot is in a release status. Omitted when unobserved. */
+  released?: boolean;
   /** Why Approve is unavailable, when it is. */
   reason?: string;
   /** The hold was placed by the fictional fixture technician. */
@@ -506,6 +534,8 @@ export interface LotContainmentView {
   generation?: string;
   noticeIssueId?: string;
   noticeIssueKey?: string;
+  /** The latest draft has no exposed issue or confirmed withdrawal. */
+  noticeUnresolved?: "interrupted" | "unknown";
   obsoleteNotice?: { issueId: string; issueKey: string; mayWithdraw: boolean; withdrawalReason?: string; resumeRevision?: string };
   withdrawals?: NoticeWithdrawal[];
 }
@@ -987,12 +1017,13 @@ async function view(
               : "This hold already has second-person approval from someone else.";
     }
   }
-  const notice = state?.notice;
+  const notice = state?.notice?.calibrationIssueId === calibrationIssueId ? state.notice : undefined;
+  const latestWithdrawal = state && notice?.ready ? latestNoticeWithdrawal(state, notice) : undefined;
   const withdrawals = (await Promise.all(
     (state?.withdrawals ?? []).map(async (entry) => {
       if (entry.original.calibrationIssueId !== calibrationIssueId || !(await visibleTo(access, entry.issueId)))
         return undefined;
-      if (!entry.ready) {
+      if (!entry.ready || entry === latestWithdrawal) {
         try {
           if (!matchesWithdrawal(await jira.issue(entry.issueId), state!, entry, snapshot.settings.projectId))
             return undefined;
@@ -1006,17 +1037,23 @@ async function view(
     }),
   )).filter((entry) => entry !== undefined);
   if (withdrawals.length) value.withdrawals = withdrawals;
-  if (
-    !state ||
-    !notice?.ready ||
-    !notice.issueId ||
-    notice.calibrationIssueId !== calibrationIssueId ||
-    withdrawals.some(({ issueId }) => issueId === notice.issueId)
-  )
+  if (!state || !notice) {
+    if (withdrawals.length) value.noticeUnresolved = "unknown";
     return value;
+  }
+  if (!notice.ready) {
+    if (notice.pending || notice.issueId)
+      value.noticeUnresolved = !notice.issueId || await visibleTo(access, notice.issueId)
+        ? "interrupted" : "unknown";
+    else if (withdrawals.length) value.noticeUnresolved = "unknown";
+    return value;
+  }
+  if (latestWithdrawal && withdrawals.some(({ issueId }) => issueId === latestWithdrawal.issueId))
+    return value;
+  value.noticeUnresolved = "unknown";
+  if (!notice.issueId || !(await visibleTo(access, notice.issueId))) return value;
   const pending = state.withdrawals?.find(({ issueId }) => issueId === notice.issueId);
   const active = !pending && matchesEvidence(notice, calibrationIssueId, snapshot);
-  if (!active && !(await visibleTo(access, notice.issueId))) return value;
   try {
     const issue = await jira.issue(notice.issueId);
     if (
@@ -1029,6 +1066,7 @@ async function view(
       )
     ) {
       if (active && !issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL)) {
+        delete value.noticeUnresolved;
         value.noticeIssueId = issue.id;
         value.noticeIssueKey = issue.key;
       } else if (snapshot.report && !active) {
@@ -1036,6 +1074,7 @@ async function view(
         const stale = !marked && pending && !matchesEvidence(pending.superseding, calibrationIssueId, snapshot);
         const customer = pending?.customer ?? await noticeCustomer(notice, lotId, originalRun);
         const shipmentCleared = typeof customer === "string" && !flagsShipment(snapshot.report, lotId, customer);
+        delete value.noticeUnresolved;
         value.obsoleteNotice = {
           issueId: issue.id,
           issueKey: issue.key,
@@ -1481,8 +1520,9 @@ export class ContainmentService {
               value.reason = "The Jira lot work item no longer identifies this lab record. Check the lot work item before approving.";
               return { value, historicalLot };
             }
-            if (isReleaseStatus(snapshot.settings, issue.fields.status.name, issue.fields.status.id))
-              value.released = true;
+            const statusName = issue.fields.status.name ?? "";
+            const released = isReleaseStatus(snapshot.settings, statusName, issue.fields.status.id);
+            if (released || statusName.trim()) value.released = released;
             const matching = matchesHoldEvidence(hold, calibrationIssueId, snapshot);
             const labeled = issue.fields.labels.includes(HELD_LABEL);
             if (!holdMarkerMatches(state, issue, snapshot)) {

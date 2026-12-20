@@ -1701,7 +1701,7 @@ describe("seven-step judge journey integration", () => {
     assert.equal(editLab.states[6], "unknown");
   });
 
-  test("interrupted setup resumes and a correction imported before approval still needs a renewed hold and approval", async () => {
+  test("interrupted setup resumes and a correction imported before approval still needs a renewed hold and approval (WE-10)", async () => {
     const w = createWorld();
     await prepareAndConfigure(w);
 
@@ -1889,5 +1889,31 @@ describe("seven-step judge journey integration", () => {
         lines: HERO_CORRECTION_LINES.slice(0, 4),
       },
     });
+
+    // The lot has a current signature on the corrected evidence only.
+    const lotExtension = { project: { id: PROJECT_ID }, issue: { id: lotQ4.issueId! } };
+    const lotReply = await w.invokeLab("panelSnapshot", {}, lotExtension);
+    assert.equal(lotReply.ok, true, lotReply.error);
+    const lotPanel = lotReply.value as unknown as PanelData;
+    assert.equal(lotPanel.lotContext?.status, "Done");
+    assert.equal(lotPanel.lotContext?.sources[0]?.heroCorrectionApplied, true);
+    assert.equal(railState(lotPanel).states[2], "earlier");
+
+    const lotQ2 = records.find(({ record }) => record.kind === "lot" && record.data.id === "GP-26Q2");
+    assert.ok(lotQ2?.issueId);
+    w.hiddenFromUser.add(lotQ2.issueId);
+    const restrictedReply = await w.invokeLab("panelSnapshot", {}, lotExtension);
+    assert.equal(restrictedReply.ok, true, restrictedReply.error);
+    const restrictedLot = restrictedReply.value as unknown as PanelData;
+    assert.equal(restrictedLot.lotContext?.status, "Done");
+    const restrictedSource = restrictedLot.lotContext?.sources[0];
+    assert.ok(restrictedSource?.readingsUnavailable);
+    assert.equal(Object.hasOwn(restrictedSource, "heroCorrectionApplied"), false);
+    assert.equal(restrictedSource.approval, "current");
+    assert.equal(restrictedSource.approvedSource, true);
+    const restrictedRail = railState(restrictedLot);
+    assert.equal(restrictedRail.states[3], "unknown");
+    assert.equal(restrictedRail.states[6], "unknown");
+    assert.equal(restrictedRail.states[2], "unknown", "WE-10: current approval cannot establish an original signature");
   });
 });

@@ -15,7 +15,7 @@ import { labView, sampleRecords, type LabView, type LotContext } from "../../src
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
 import type { PanelData } from "../src/Panel.tsx";
-import { walkthroughState, type Deviation } from "../src/walkthrough-state.ts";
+import { walkthroughTable, walkthroughState, type Deviation } from "../src/walkthrough-state.ts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://walkthrough-recovery.test" });
 class TestResizeObserver implements ResizeObserver {
@@ -93,6 +93,7 @@ function snapshot(gate: LotContainmentView["gate"] = "no-hold", corrected = fals
         approved: gate === "approved",
         maySign: gate === "awaiting-approval",
         gate,
+        released: false,
         fictionalHolder: true,
       }],
     },
@@ -169,7 +170,9 @@ function lotView(frame: Frame, approval: LotContext["approval"], extra: Partial<
     sources: [{
       issueId: "10000", issueKey: "LAB-1", calibrationId: sample.failureId,
       hash: "c".repeat(64), readings: [], heldSource: true,
-      approvedSource: approval === "current", approval, ...extra,
+      approvedSource: approval === "current", approval,
+      ...(approval === "current" && !extra.readingsUnavailable ? { heroNoticeResolved: true as const } : {}),
+      ...extra,
     }],
   };
   return frame;
@@ -234,6 +237,87 @@ function invariants(label: string, frame: Frame | LabView, result: Result) {
       assert.ok(!text.includes(":"), `${label}: no second colon after its label`);
   }
 }
+
+test("walkthrough state table covers every lot status, approval, draft, view, onset and correction", () => {
+  const approvals = [
+    { approved: false, stale: false },
+    { approved: true, stale: false },
+    { approved: false, stale: true },
+    { approved: undefined, stale: false },
+  ] as const;
+  const facts = [false, true, undefined] as const;
+  const drafts = ["none", "open", "withdrawn", "interrupted", "unknown"] as const;
+  const views = [
+    { mode: "panel", hasLotContext: false }, { mode: "panel", hasLotContext: true },
+    { mode: "lab", hasLotContext: false }, { mode: "lab", hasLotContext: true },
+  ] as const;
+  const onsets = ["unpinned", "exercise", "applied", "saved"] as const;
+  let cases = 0;
+  for (const released of facts)
+    for (const approval of approvals)
+      for (const draft of drafts)
+        for (const view of views)
+          for (const onset of onsets)
+            for (const corrected of facts)
+              for (const notice of draft === "open" ? ["active", "withdrawable", "blocked"] as const : ["none"] as const) {
+                const obsolete = notice === "withdrawable" || notice === "blocked";
+                const label = JSON.stringify({ released, approval, draft, view, onset, corrected, notice });
+                const calibrationPanel = view.mode === "panel" && !view.hasLotContext;
+                const restricted = view.hasLotContext && corrected === undefined;
+                const draftVisible = calibrationPanel && notice === "active";
+                const mayWithdraw = calibrationPanel && notice === "withdrawable";
+                const result = walkthroughTable({
+                  ...view, lookback: true, released, ...approval, corrected, draft, onset, obsolete,
+                  restricted, originalEvidence: corrected === false, draftVisible, mayWithdraw,
+                });
+                cases += 1;
+                const currentCorrection = corrected === true && approval.approved === true;
+                const settled = draft === "none" || draft === "withdrawn";
+                assert.equal(result.preview, currentCorrection && settled && onset === "unpinned" && released !== undefined
+                  ? view.hasLotContext ? "source" : "marker" : "defer", label);
+                assert.equal(result.transition, released !== false ? "none" :
+                  currentCorrection ? "release" : approval.approved === false ? "refusal" : "none", label);
+                const active = view.mode === "lab" ? corrected === true ? "refused" : "corrected" :
+                  draft === "interrupted" || obsolete ? "refused" :
+                  released === true && !settled && corrected !== false ? "refused" :
+                  calibrationPanel && draft === "unknown" && corrected !== false ? "refused" :
+                  released === true && currentCorrection && onset === "unpinned" && settled ? "preview" :
+                  approval.stale && draft !== "withdrawn" ? "refused" :
+                  corrected === true ? "reapproved" :
+                  corrected === false && calibrationPanel && draft === "none" ? "drafted" :
+                  approval.approved === true ? "corrected" :
+                  released === true ? "reapproved" : "approved";
+                assert.equal(result.active, active, label);
+                assert.deepEqual(result.steps, {
+                  lookback: "done",
+                  drafted: draftVisible ? "done" : !calibrationPanel ? "elsewhere" :
+                    corrected === true ? "earlier" : corrected === false ? "next" : "unknown",
+                  approved: restricted ? "unknown" : corrected === false && approval.approved === true ? "done" :
+                    view.mode === "panel" && corrected === true || approval.stale ? "earlier" :
+                      view.mode === "lab" && approval.approved === undefined ? "elsewhere" :
+                        approval.approved === false ? "next" : "unknown",
+                  corrected: corrected === true ? "done" : corrected === false ? "next" : "unknown",
+                  refused: "check",
+                  reapproved: currentCorrection ? "done" : view.mode === "lab" && corrected === false ? "next" :
+                    corrected === undefined || approval.approved === undefined ? "unknown" : "next",
+                  preview: "next",
+                }, label);
+                assert.equal(result.withdrawalState, draft === "withdrawn" ? "done" : mayWithdraw ? "current" :
+                  draft === "unknown" ? calibrationPanel ? "unknown" : "elsewhere" :
+                    !calibrationPanel && draft === "none" ? "elsewhere" : "next", label);
+              }
+  assert.equal(cases, 4032);
+});
+
+test("a current approval after editing or adding another measurement leaves Step 3 unknown", () => {
+  const edited = setReading(snapshot("approved"), other.id, other.value + 1);
+  const added = snapshot("approved");
+  added.lab.measurements.push({ ...other, id: "GP-ADDED" });
+  for (const frame of [edited, added]) {
+    const result = run("calibration", frame);
+    assert.equal(result.steps.find(({ id }) => id === "approved")!.state, "unknown");
+  }
+});
 
 test("a released lot without readable approval or measurements keeps both unknown", () => {
   const frame = lotOnly(snapshot("approved", true), "current", {
@@ -455,7 +539,7 @@ test("each deviation names what is still possible, the next action and what cann
         assert.equal(steps[3].action, "Applied: GP-BAL01-03 reads 100015 mg and GP-BAL01-20 reads 100034 mg. Do not import the corrected export again.");
       } },
     { context: "calibration", deviation: "reopened-corrected", name: "records truncated",
-      build: () => { const frame = snapshot("approved", true); frame.containment!.correctionsTruncated = 3; return frame; },
+      build: () => { const frame = withWithdrawal(snapshot("approved", true)); frame.containment!.correctionsTruncated = 3; return frame; },
       expected: ["reopened-corrected"], action: RELEASE,
       check: ({ recoveries: [recovery] }) => {
         assert.match(recovery.possible, /GP-26Q4 has a current approval/);
