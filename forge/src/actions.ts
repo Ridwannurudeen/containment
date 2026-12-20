@@ -193,6 +193,7 @@ interface SourceObservation {
 interface SourceWork {
   id: string;
   key: string;
+  flags: boolean;
   kind: SourceDirection;
   hold?: RecordedHold;
   evidence?: LookBackReport;
@@ -298,6 +299,10 @@ function lotWorkDirection(lot: LotDirection, work: SourceWork[]): ReleaseRequire
     steps.push(`${reconcile} with a Jira administrator, then refresh Containment before continuing.`);
     choices.push("reconcile the existing unresolved Jira hold marker");
   }
+  if (!orphan && active.some(({ kind }) => kind === "hold")) {
+    for (const { key, hold } of lot.sources)
+      if (hold) summaries.push(`A hold is recorded under source calibration ${key}.`);
+  }
   for (const { key, kind, hold, unfinishedByHolder, fixtureValid } of active) {
     if (kind === "resume") {
       const authority = resumeAuthority(lot);
@@ -319,7 +324,7 @@ function lotWorkDirection(lot: LotDirection, work: SourceWork[]): ReleaseRequire
     const approval = `Approve release ${source}`;
     if (needsHold) {
       steps.push(`Choose Hold ${source}.`);
-      if (lot.approvalState !== "none" && lot.approvalState !== "different-source" && !orphan)
+      if (approvalState !== "none" && !orphan)
         summaries.push(`Choose Hold ${source}, then a different person chooses Approve release under that source calibration.`);
     }
     if (needsRepair) {
@@ -337,23 +342,26 @@ function lotWorkDirection(lot: LotDirection, work: SourceWork[]): ReleaseRequire
     const keys = clear.map(({ key }) => key).join(", ");
     const choice = `choose Clear stale hold under source calibration ${keys}`;
     choices.push(active.length ? `from the ${lotPanel}, ${choice}` : choice);
-    summaries.push(`Once every other cause has current approval, ${choice} from the ${lotPanel}.`);
-    steps.push(...clear.map(({ key }) =>
-      `Open the ${lotPanel} and choose Clear stale hold under source calibration ${key} once every other cause has current approval.`));
+    const pending = lot.sources.filter(({ flags, kind }) => flags && kind !== "current");
+    const prerequisite = pending.length
+      ? ` after current approval is recorded for the still-flagging source${pending.length === 1 ? "" : "s"} ${pending.map(({ key }) => key).join(", ")}`
+      : "";
+    for (const { key } of clear) {
+      const instruction = `choose Clear stale hold under source calibration ${key}${prerequisite}`;
+      summaries.push(`From the ${lotPanel}, ${instruction}.`);
+      steps.push(`Open the ${lotPanel} and ${instruction}.`);
+    }
   }
   const code = orphan || approvalState === "repair" ? "repair-containment"
     : approvalState === "approval-interrupted" ? "resume-approval"
     : active.some(({ kind }) => kind === "renew") ? "repair-hold-and-reapprove"
     : !active.length ? "clear-stale-hold"
     : approvalState === "none" ? "hold-and-approve"
-    : approvalState === "different-source" ? "hold-from-other-source"
     : active.length === 1 && active[0].kind === "approve" && lot.sources.length === 1 ? "approve"
     : "resolve-conflicts";
   const prefix = code === "hold-and-approve"
     ? `Release is refused for lot ${lotId}: it is flagged by ${active.map(({ key }) => key).join(", ")} and no hold is recorded. A hold must be placed under source calibration ${active.map(({ key }) => key).join(", ")}, then a different person must approve the current evidence before release.`
-    : code === "hold-from-other-source"
-      ? `Release is refused for lot ${lotId}: the recorded hold belongs to a different Calibration (${lot.primary?.key}). Place a hold ${active.map(({ key }) => `under source calibration ${key}`).join(", ")}, then a different person must approve the current evidence.`
-      : `Release is refused for lot ${lotId} on the current evidence.`;
+    : `Release is refused for lot ${lotId} on the current evidence.`;
   const summary = [
     prefix, ...lot.details, ...(changes.length ? [`What changed: ${changes.join("; ")}.`] : []),
     ...summaries,
@@ -511,10 +519,10 @@ const rovoDirections = {
       [({ work }) => work.length > 0, (lot) => lotWorkDirection(lot, lot.work)],
       [({ sources }) => sources.length > 0,
         (lot) => {
-          const key = lot.sources[0].key;
-          const identity = lot.sources[0].evidence!;
+          const approvals = lot.sources.map(({ key, evidence }) =>
+            `The recorded second-person approval under source calibration ${key} matches the current evidence (report hash ${evidence!.hash}, Lab revision ${lot.revision}).`);
           return lotAction(lot, "none-outstanding",
-            `The recorded second-person approval under source calibration ${key} matches the current evidence (report hash ${identity.hash}, Lab revision ${lot.revision}). No Containment approval step is outstanding; the Containment release gate and Jira's other workflow rules still decide the release transition to ${lot.destination}.`,
+            `${approvals.join(" ")} No Containment approval step is outstanding; the Containment release gate and Jira's other workflow rules still decide the release transition to ${lot.destination}.`,
             `Jira issue ${lot.lotKey}: complete the release transition to ${lot.destination}.`,
             ["No hold repair or new approval is required by the current sources.", transitionStep(lot)], null, false);
         }],
@@ -566,15 +574,12 @@ interface LotRelease {
 
 /** Why a recorded hold or approval no longer matches the current evidence. */
 function staleEvidenceReason(
-  hold: {
-    calibrationIssueId: string;
-    hash: string;
-    revision: string;
-    calculationSemanticsVersion?: number;
-  },
+  hold: RecordedHold,
   report: LookBackReport,
   revision: string,
-  subject = "The recorded approval covers earlier evidence",
+  subject = holdApprovalRecorded(hold)
+    ? "The recorded approval covers earlier evidence"
+    : "The recorded hold covers earlier evidence",
 ): string {
   const upgrade = calculationUpgradeReason(hold);
   const changed = changedEvidence(hold, hold.calibrationIssueId, {
@@ -1502,6 +1507,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
         ...flaggingSources, ...recordedHolds.map(({ calibrationIssueId }) => calibrationIssueId),
       ])].map((id): SourceWork => {
         const source = holdForSource(state, id);
+        const flags = flaggingSources.includes(id);
         const sourceReport = reports.get(id);
         const calIssue = access.issues.get(id);
         const fixtureValid = source?.by !== FIXTURE_HOLDER ||
@@ -1512,12 +1518,12 @@ export function createAgentActions(dependencies: ActionDependencies) {
           report: sourceReport ?? null, revision: snapshot.revision,
         });
         return {
-          id, key: sourceKeyOf(id) ?? id, hold: source, evidence: sourceReport, fixtureValid,
+          id, key: sourceKeyOf(id) ?? id, flags, hold: source, evidence: sourceReport, fixtureValid,
           calibrationPanelVisible: panelVisible(calIssue, "calibration"),
           unfinishedByHolder: matches && !!source && !source.ready && !source.signer &&
             source.by !== FIXTURE_HOLDER && source.by !== "asfound-erased-holder",
           kind: chooseDirection(rovoDirections.source, {
-            flags: flaggingSources.includes(id), hold: source, matches, fixtureValid,
+            flags, hold: source, matches, fixtureValid,
             reportHasLot: !!sourceReport?.lots.some(({ lot }) => lot === lotId),
             markerMatches,
           }),
@@ -1561,13 +1567,12 @@ export function createAgentActions(dependencies: ActionDependencies) {
       const renewal = work.find(({ kind }) => kind === "renew");
       const historical = work.find(({ kind }) => kind === "clear");
       const resumable = work.some(({ kind }) => kind === "resume");
-      const differentSource = !!primary && sources[0]?.kind === "hold" &&
-        (work.length === 1 || (primary.kind === "clear" && !markerMatches));
+      const otherHold = !blocked && !orphan && affectedBySource && !hold && primary &&
+        (work.length === 1 || (primary.kind === "clear" && !markerMatches)) ? primary : undefined;
       const stale = renewal ?? historical;
-      const approvalState: ApprovalState =
+      const lotApprovalState: ApprovalState =
         blocked || orphan ? "repair"
         : !markerMatches && primary?.kind === "resume" ? "approval-interrupted"
-        : differentSource ? "different-source"
         : primary && !markerMatches && (primary.kind !== "clear" || work.some(({ kind }) => kind !== "clear")) ? "repair"
         : stale ? (stale.hold?.signer ? "expired" : "stale-hold")
         : resumable ? "approval-interrupted"
@@ -1575,6 +1580,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
         : !primary ? "none"
         : work.length ? "awaiting"
         : "current";
+      const approvalState = otherHold ? "different-source" : lotApprovalState;
       const conflicts: ReleaseConflict[] = [];
       const addConflict = (code: string, detail: string, source?: SourceWork) => {
         conflicts.push({
@@ -1634,8 +1640,8 @@ export function createAgentActions(dependencies: ActionDependencies) {
             addConflict(queried ? "second-person-approval-missing" : "other-hold-awaiting",
               queried ? "A completed, different-person approval is missing."
                 : "Another Calibration hold on this lot is awaiting second-person approval.", source);
-          } else if (kind === "hold" && primary && differentSource) {
-            addConflict("hold-other-source", "The recorded hold belongs to a different Calibration.", primary);
+          } else if (kind === "hold" && queried && otherHold) {
+            addConflict("hold-other-source", "The recorded hold belongs to a different Calibration.", otherHold);
           } else if (kind === "hold" && !queried) {
             addConflict("other-calibration-unapproved",
               "Another failed Calibration also flags this lot and lacks a hold and second-person approval.", source);
@@ -1816,24 +1822,18 @@ export function createAgentActions(dependencies: ActionDependencies) {
       }
 
       const lotDetails = [
-        ...work.flatMap(({ hold: recorded, evidence: sourceReport }) =>
-          recorded && sourceReport && !matchesHoldEvidence(recorded, recorded.calibrationIssueId, {
-            report: sourceReport, revision: snapshot.revision,
-          }) ? [staleEvidenceReason(recorded, sourceReport, snapshot.revision)] : []),
-        ...holds.flatMap(({ staleReason: reason }) => reason ? [reason] : []),
-        ...(primary && work.some(({ kind }) => kind === "hold") && !differentSource
-          ? ["Another failed Calibration also flags this lot and lacks a hold and second-person approval."] : []),
-        ...(work.some(({ kind, id }) => (kind === "renew" || kind === "clear") && id !== primary?.id)
-          ? ["Another Calibration hold on this lot is for different or stale evidence."] : []),
-        ...(work.some(({ kind, id }) => kind === "repair" && id !== primary?.id)
-          ? ["A secondary hold on this lot requires containment repair."] : []),
+        ...(sources.length === 1 && primary?.hold && primary.evidence && holds[0]?.staleReason
+          ? [staleEvidenceReason(primary.hold, primary.evidence, snapshot.revision)]
+          : holds.flatMap(({ staleReason: reason }) => reason ? [reason] : [])),
+        ...work.flatMap(({ kind, id, key }) => kind === "repair" && id !== primary?.id
+          ? [`The secondary hold for ${key} requires containment repair.`] : []),
       ];
       const requiredAction = chooseDirection(rovoDirections.lot, {
         lotId, lotKey: item.key,
         status: inReleaseStatus === true ? "released" : inReleaseStatus === false ? "unreleased" : "unknown",
         destination, revision: snapshot.revision,
         ...(snapshot.settings.approverGroup ? { approverGroup: snapshot.settings.approverGroup } : {}),
-        primary, sources, work, blocked, orphan, markerMatches, approvalState,
+        primary, sources, work, blocked, orphan, markerMatches, approvalState: lotApprovalState,
         lotPanelVisible: panelVisible(item, "lot"),
         details: [...new Set(lotDetails)], changes,
       });
