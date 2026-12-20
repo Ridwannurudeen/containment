@@ -457,7 +457,7 @@ async function openNotebookPanel(page, kind, config, log, revealMatchers) {
   throw new Error(`The ${kind} app panel did not appear.${field ? ` If your Jira needs a click to open it, adjust selectors.jira.${field} in selectors.mjs.` : ""}`);
 }
 
-async function openAdminFrame(page, config, log) {
+export async function openAdminFrame(page, config, log) {
   const admin = await findFrame(page, "admin", config.timeouts.load);
   if (!admin) {
     if (await looksLikeLogin(page)) {
@@ -473,7 +473,7 @@ async function openAdminFrame(page, config, log) {
       if (problem) return { problem };
       const fieldsEnabled = await admin.locator("#settings-fields").evaluate((el) => !el.disabled).catch(() => false);
       const statusText = compact(await admin.locator("#status").innerText().catch(() => ""));
-      if (fieldsEnabled || (statusText && !/^Loading lab settings/i.test(statusText) && !/^Retrying/i.test(statusText))) return { ok: true };
+      if (fieldsEnabled || (statusText && !/^Loading lab settings/i.test(statusText) && !/(?:^|\s)Retrying in \d+ s…$|^(?:Preparing lab storage for first use:|Finishing lab storage setup\.)/i.test(statusText))) return { ok: true };
       return null;
     },
     config.timeouts.configureLoad,

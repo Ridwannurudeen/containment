@@ -5,126 +5,126 @@
 //   { css: "css selector" }
 //   { text: "visible text", exact?: boolean }
 // A value may be a single matcher or an array of alternatives tried in order.
-// App entries are taken from the source files named in the comments (file:line at codex/m2-m3 9ce17ca).
-// Jira chrome entries at the bottom are NOT from this repository: adjust them to your Jira site if needed.
+// App entries are taken from the source files named in the comments (file:line at a6dde56 (codex/m2-m3)).
+// Jira chrome entries at the bottom depend on the site. Module titles come from forge/manifest.yml.
 
 export const selectors = {
   admin: {
     // Configure page, forge/static/index.html and forge/static/admin.ts.
     root: { css: "#admin" }, // index.html:11
     pageHeading: { role: "heading", name: "Lab settings", exact: true, level: 1 }, // index.html:12
-    projectSelect: { role: "combobox", name: "Software space", exact: true }, // index.html:41-44
-    issueTypeSelect: { role: "combobox", name: "Work-item type", exact: true }, // index.html:47-50
-    linkTypeSelect: { role: "combobox", name: "Work-item link type", exact: true }, // index.html:53-56
-    policySelect: { role: "combobox", name: "Saved policy", exact: true }, // index.html:59-64
-    writeBackSelect: { role: "combobox", name: "Summary comment", exact: true }, // index.html:143-147
-    releaseStatusInput: { role: "textbox", name: "Release status", exact: true }, // index.html:67-74
+    projectSelect: { role: "combobox", name: "Software space", exact: true }, // index.html:48
+    issueTypeSelect: { role: "combobox", name: "Work-item type", exact: true }, // index.html:54
+    linkTypeSelect: { role: "combobox", name: "Work-item link type", exact: true }, // index.html:60
+    policySelect: { role: "combobox", name: "Saved policy", exact: true }, // index.html:66
+    writeBackSelect: { role: "combobox", name: "Summary comment", exact: true }, // index.html:150
+    releaseStatusInput: { role: "textbox", name: "Release status", exact: true }, // index.html:74
     statusLine: { css: "#status" }, // index.html:17-19, role=status
     problem: { css: "#problem" }, // index.html:13
     errorText: { css: "#error" }, // index.html:14, role=alert
-    retryButton: { role: "button", name: /^Retry$|^Reload$/ }, // index.html:15, admin.ts:646
-    checkWorkflowButton: { role: "button", name: "Check release workflow", exact: true }, // admin.ts:132-137
+    retryButton: { role: "button", name: /^Retry$|^Reload$/ }, // index.html:15, admin.ts:649
+    checkWorkflowButton: { role: "button", name: "Check release workflow", exact: true }, // admin.ts:137
     prepareButton: { role: "button", name: "Run guided setup", exact: true }, // index.html:162-170
-    setupRailStates: { css: "#setup-rail .rail-state" }, // index.html:167-178, admin.ts:139
-    selfTestButton: { role: "button", name: "Self-test", exact: true }, // index.html:302
-    selfTestResults: { css: "#self-test-results" }, // index.html:303-309
-    selfTestItems: { css: "#self-test-results > li" },
-    optionalResults: { css: "#optional-results" }, // index.html:310-318
-    optionalItems: { css: "#optional-results > li" },
-    gateProtection: { css: "#gate-protection" }, // admin.ts:108-112, role=status
-    sampleState: { css: "#sample-state" }, // index.html:183
-    openFailedCalibration: { role: "button", name: /^Open failed calibration / }, // admin.ts:291-293
-    openInvestigation: { role: "button", name: "Open investigation", exact: true }, // index.html:191-193
-    saveButton: { role: "button", name: "Save settings", exact: true }, // index.html:154
+    setupRailStates: { css: "#setup-rail .rail-state" }, // index.html:175-186, admin.ts:141
+    selfTestButton: { role: "button", name: "Self-test", exact: true }, // index.html:314
+    selfTestResults: { css: "#self-test-results" }, // index.html:315-321
+    selfTestItems: { css: "#self-test-results > li" }, // admin.ts:973-979
+    optionalResults: { css: "#optional-results" }, // index.html:322-330
+    optionalItems: { css: "#optional-results > li" }, // admin.ts:989-995
+    gateProtection: { css: "#gate-protection" }, // admin.ts:109-112, role=status
+    sampleState: { css: "#sample-state" }, // index.html:191
+    openFailedCalibration: { role: "button", name: /^Open failed calibration / }, // admin.ts:297
+    openInvestigation: { role: "button", name: "Open investigation", exact: true }, // index.html:199-201
+    saveButton: { role: "button", name: "Save settings", exact: true }, // index.html:161
   },
 
   panel: {
     // Look-back issue panel and lot panel, forge/ui/src/Panel.tsx, App.tsx, WhatIf.tsx, Challenge.tsx, Impact.tsx.
-    notebookRoot: { css: "main.notebook" }, // App.tsx:846
-    lookBackHeading: { role: "heading", name: "Look-back: REF-100G", exact: true, level: 1 }, // Panel.tsx:1102
-    header: { css: "header.failure-heading" }, // Panel.tsx:1101
-    verdictCounts: { css: "header.failure-heading p.verdict-counts" }, // Panel.tsx:1111-1123
-    consequence: { css: "header.failure-heading p.consequence" }, // Panel.tsx:1103
-    lotsTable: { css: "section[aria-labelledby='containment'] table.lots-table" }, // Panel.tsx:1062, 1216-1221
-    lotsTableRows: { css: "section[aria-labelledby='containment'] table.lots-table tbody tr" }, // Panel.tsx:1231-1275
-    reviewContainmentLink: { role: "link", name: "Review containment", exact: true }, // App.tsx:862
-    impactRecordLink: { role: "link", name: "Impact record", exact: true }, // App.tsx:863
-    editLabButton: { role: "button", name: "Edit lab", exact: true }, // App.tsx:851-858
-    refreshButton: { role: "button", name: "Refresh", exact: true }, // App.tsx:866-876
-    // Failed calibration containment actions (Panel.tsx disposition, lines 1713-1817).
-    lotLink: { role: "button", name: "Open lot GP-26Q4", exact: true }, // Panel.tsx:1254-1261 (lot cell button aria-label)
-    holdLotButton: { role: "button", name: "Hold lot GP-26Q4", exact: true }, // Panel.tsx:1754 (aria-label)
-    repairHoldLotButton: { role: "button", name: "Repair hold on lot GP-26Q4", exact: true }, // Panel.tsx:1754 (aria-label when held)
-    draftNoticeQ2Button: { role: "button", name: "Draft notice for lot GP-26Q2", exact: true }, // Panel.tsx:1765 (aria-label)
-    approveReleaseLotButton: { role: "button", name: "Approve release for lot GP-26Q4", exact: true }, // Panel.tsx:1777 (aria-label)
-    openDraftButton: { role: "button", name: /^Open draft / }, // Panel.tsx:1795-1803
-    openObsoleteDraftButton: { role: "button", name: /^Open obsolete draft / }, // Panel.tsx:1375-1382
-    withdrawDraftButton: { role: "button", name: /^Withdraw draft / }, // Panel.tsx:1387-1396
-    openWithdrawnDraftButton: { role: "button", name: /^Open withdrawn draft / }, // Panel.tsx:1404-1412
-    dispositionGate: { css: "td[data-label='Disposition'] p.gate" }, // Panel.tsx:1723-1727
-    dispositionState: { css: "td[data-label='Disposition']" }, // Panel.tsx:1270, 1715-1817
+    notebookRoot: { css: "main.notebook" }, // App.tsx:1199
+    lookBackHeading: { role: "heading", name: "Look-back: REF-100G", exact: true, level: 1 }, // Panel.tsx:1115
+    header: { css: "header.failure-heading" }, // Panel.tsx:1114
+    verdictCounts: { css: "header.failure-heading p.verdict-counts" }, // Panel.tsx:1131-1146
+    consequence: { css: "header.failure-heading p.consequence" }, // Panel.tsx:1116
+    lotsTable: { css: "section[aria-labelledby='containment'] table.lots-table" }, // Panel.tsx:1075, 1240-1245
+    lotsTableRows: { css: "section[aria-labelledby='containment'] table.lots-table tbody tr" }, // Panel.tsx:1255-1298
+    reviewContainmentLink: { role: "link", name: "Review containment", exact: true }, // App.tsx:1219
+    impactRecordLink: { role: "link", name: "Impact record", exact: true }, // App.tsx:1225
+    editLabButton: { role: "button", name: "Edit lab", exact: true }, // App.tsx:1210
+    refreshButton: { role: "button", name: "Refresh", exact: true }, // App.tsx:1238
+    // Failed calibration containment actions (Panel.tsx disposition, lines 1754-1858).
+    lotLink: { role: "button", name: "Open lot GP-26Q4", exact: true }, // Panel.tsx:1268 (lot cell button aria-label)
+    holdLotButton: { role: "button", name: "Hold lot GP-26Q4", exact: true }, // Panel.tsx:1794 (aria-label)
+    repairHoldLotButton: { role: "button", name: "Repair hold on lot GP-26Q4", exact: true }, // Panel.tsx:1794 (aria-label when held)
+    draftNoticeQ2Button: { role: "button", name: "Draft notice for lot GP-26Q2", exact: true }, // Panel.tsx:1805 (aria-label)
+    approveReleaseLotButton: { role: "button", name: "Approve release for lot GP-26Q4", exact: true }, // Panel.tsx:1817 (aria-label)
+    openDraftButton: { role: "button", name: /^Open draft / }, // Panel.tsx:1842
+    openObsoleteDraftButton: { role: "button", name: /^Open obsolete draft / }, // Panel.tsx:1407
+    withdrawDraftButton: { role: "button", name: /^Withdraw draft / }, // Panel.tsx:1421
+    openWithdrawnDraftButton: { role: "button", name: /^Open withdrawn draft / }, // Panel.tsx:1437
+    dispositionGate: { css: "td[data-label='Disposition'] p.gate" }, // Panel.tsx:1763-1766
+    dispositionState: { css: "td[data-label='Disposition']" }, // Panel.tsx:1295, 1754-1858
     // Evidence and assumptions disclosure.
-    evidenceAssumptionsDetails: { role: "group", name: "Evidence and assumptions" }, // Panel.tsx:1297-1305
-    evidenceAssumptionsSummary: { text: "Evidence and assumptions", exact: true }, // Panel.tsx:1298
-    evidenceHash: { css: "details.assumptions p.hash" }, // Panel.tsx:1304
-    // Stored evidence (Panel.tsx:859-892).
-    storedEvidenceSection: { css: "section.stored-evidence" }, // Panel.tsx:859-863
-    storedEvidenceRuns: { css: "section.stored-evidence details > summary" }, // Panel.tsx:881-887
-    // Test yourself challenge (Challenge.tsx:678-692): <section className="challenge"><details>.
-    challengeDetails: { css: "section.challenge > details" }, // Challenge.tsx:678-679
-    challengeSummary: { css: "section.challenge > details > summary" }, // Challenge.tsx:680-682
-    challengeCards: { css: "section.challenge > details article.challenge-card" }, // Challenge.tsx:696-700, 787-791, 862-866
-    challengeAnswer: { css: "section.challenge > details .challenge-answer" }, // Challenge.tsx:526
-    resetChallengeButton: { role: "button", name: "Reset challenge", exact: true }, // Challenge.tsx:690-692
-    revealAnswerButton: { role: "button", name: /^Reveal answer:/ }, // Challenge.tsx:740-744, 819-823, 899-903 (aria-label)
+    evidenceAssumptionsDetails: { role: "group", name: "Evidence and assumptions" }, // Panel.tsx:1323-1331
+    evidenceAssumptionsSummary: { text: "Evidence and assumptions", exact: true }, // Panel.tsx:1324
+    evidenceHash: { css: "details.assumptions p.hash" }, // Panel.tsx:1330
+    // Stored evidence (Panel.tsx:873-956).
+    storedEvidenceSection: { css: "section.stored-evidence" }, // Panel.tsx:873-877
+    storedEvidenceRuns: { css: "section.stored-evidence details > summary" }, // Panel.tsx:895-901
+    // Test yourself challenge (Challenge.tsx:674-686): <section className="challenge"><details>.
+    challengeDetails: { css: "section.challenge > details" }, // Challenge.tsx:674-676
+    challengeSummary: { css: "section.challenge > details > summary" }, // Challenge.tsx:677
+    challengeCards: { css: "section.challenge > details article.challenge-card" }, // Challenge.tsx:691-695, 782-786, 857-861
+    challengeAnswer: { css: "section.challenge > details .challenge-answer" }, // Challenge.tsx:522
+    resetChallengeButton: { role: "button", name: "Reset challenge", exact: true }, // Challenge.tsx:686
+    revealAnswerButton: { role: "button", name: /^Reveal answer:/ }, // Challenge.tsx:738, 817, 897 (aria-label)
     // Impact assessment record (Impact.tsx:308-424, 429-649).
     impactRecordSection: { css: "section.impact-record" }, // Impact.tsx:308-424
     impactShowRecordSummary: { text: "Show the record", exact: true }, // Impact.tsx:393
     impactDocument: { css: "article.impact-document" }, // Impact.tsx:395
-    // Linked onset candidates (Panel.tsx:294-370).
-    onsetEvents: { css: ".onset-events" }, // Panel.tsx:294
-    onsetCandidateList: { css: ".onset-events ol.candidate-list" }, // Panel.tsx:350
-    onsetCandidateItems: { css: ".onset-events ol.candidate-list > li" }, // Panel.tsx:352
-    onsetMarkers: { css: ".onset-events .timeline-track button.candidate-marker" }, // Panel.tsx:326-340
-    onsetPreviewLabel: { css: "p.preview-label" }, // Panel.tsx:1148-1153
-    // What-if preview (WhatIf.tsx:527-531, 708-785).
-    clearPreviewButton: { role: "button", name: "Clear preview", exact: true }, // WhatIf.tsx:528-530
-    previewSummary: { css: ".preview-summary" }, // WhatIf.tsx:708
-    previewHash: { css: ".preview-summary details p.hash" }, // WhatIf.tsx:782-784
-    // Lot panel (Panel.tsx:1475-1621).
-    lotHeading: { role: "heading", name: "Lot GP-26Q4", exact: true, level: 1 }, // Panel.tsx:1478
-    lotHeader: { css: "header.failure-heading" }, // Panel.tsx:1477-1516
-    lotConsequence: { css: "header.failure-heading p.consequence" }, // Panel.tsx:1486-1495 ("Jira status X.")
-    lotGate: { css: "header.failure-heading p.gate" }, // Panel.tsx:1500-1506
-    lotSources: { css: "section[aria-label^='Source calibration ']" }, // Panel.tsx:1523-1527
-    sourceText: { css: "section[aria-label^='Source calibration '] > p" }, // Panel.tsx:1530-1551
-    sourceRepairHoldButton: { role: "button", name: /^Repair hold for .+ on lot GP-26Q4$/ }, // Panel.tsx:1576-1585 (aria-label)
-    sourceHoldButton: { role: "button", name: /^Hold for .+ on lot GP-26Q4$/ }, // Panel.tsx:1576-1585 (aria-label)
-    sourceApproveReleaseButton: { role: "button", name: /^Approve release for .+ on lot GP-26Q4$/ }, // Panel.tsx:1588-1599 (aria-label)
-    sourceSignReason: { css: "section[aria-label^='Source calibration '] p.gate-reason" }, // Panel.tsx:1605-1608
-    openSourceCalibrationButton: { role: "button", name: /^Open source calibration / }, // Panel.tsx:1552-1559
+    // Linked onset candidates (Panel.tsx:307-401).
+    onsetEvents: { css: ".onset-events" }, // Panel.tsx:307
+    onsetCandidateList: { css: ".onset-events ol.candidate-list" }, // Panel.tsx:363
+    onsetCandidateItems: { css: ".onset-events ol.candidate-list > li" }, // Panel.tsx:365
+    onsetMarkers: { css: ".onset-events .timeline-track button.candidate-marker" }, // Panel.tsx:339-352
+    onsetPreviewLabel: { css: "p.preview-label" }, // Panel.tsx:1171-1176
+    // What-if preview (WhatIf.tsx:557-562, 739-816).
+    clearPreviewButton: { role: "button", name: "Clear preview", exact: true }, // WhatIf.tsx:560
+    previewSummary: { css: ".preview-summary" }, // WhatIf.tsx:739
+    previewHash: { css: ".preview-summary details p.hash" }, // WhatIf.tsx:812-816
+    // Lot panel (Panel.tsx:1471-1685).
+    lotHeading: { role: "heading", name: "Lot GP-26Q4", exact: true, level: 1 }, // Panel.tsx:1504
+    lotHeader: { css: "header.failure-heading" }, // Panel.tsx:1503-1542
+    lotConsequence: { css: "header.failure-heading p.consequence" }, // Panel.tsx:1512-1521 ("Jira status X.")
+    lotGate: { css: "header.failure-heading p.gate" }, // Panel.tsx:1526-1531
+    lotSources: { css: "section[aria-label^='Source calibration ']" }, // Panel.tsx:1550-1555
+    sourceText: { css: "section[aria-label^='Source calibration '] > p" }, // Panel.tsx:1558-1579
+    sourceRepairHoldButton: { role: "button", name: /^Repair hold for .+ on lot GP-26Q4$/ }, // Panel.tsx:1606 (aria-label)
+    sourceHoldButton: { role: "button", name: /^Hold for .+ on lot GP-26Q4$/ }, // Panel.tsx:1606 (aria-label)
+    sourceApproveReleaseButton: { role: "button", name: /^Approve release for .+ on lot GP-26Q4$/ }, // Panel.tsx:1618 (aria-label)
+    sourceSignReason: { css: "section[aria-label^='Source calibration '] p.gate-reason" }, // Panel.tsx:1633-1636
+    openSourceCalibrationButton: { role: "button", name: /^Open source calibration / }, // Panel.tsx:1586
   },
 
   lab: {
     // Lab project page (mode "lab"), forge/ui/src/Lab.tsx, App.tsx, Amendment.tsx.
-    heading: { role: "heading", name: "Lab", exact: true, level: 1 }, // Lab.tsx:105-106
-    headerCounts: { css: "header p.muted" }, // Lab.tsx:115-121
-    tabs: { role: "tab", name: "CSV import", exact: true }, // Lab.tsx:21-25, 463-479
-    openFailedCalibrationButton: { role: "button", name: /^Open / }, // Lab.tsx:396-403
-    csvContents: { role: "textbox", name: "CSV contents", exact: true }, // Lab.tsx:898-912
-    loadCorrectedExportButton: { role: "button", name: "Load corrected export", exact: true }, // Lab.tsx:914-928
-    previewImportButton: { role: "button", name: "Preview import", exact: true }, // Lab.tsx:929-936
-    importButton: { role: "button", name: /^Import \d+ measurements?$/ }, // Lab.tsx:979-995
-    importPreview: { css: ".import-preview" }, // Lab.tsx:958-997
-    importPreviewHeading: { css: ".import-preview h3" }, // Lab.tsx:960-966
-    amendmentTable: { css: ".import-preview table.amendment-table" }, // Amendment.tsx:215-236, 352
-    returnToFailedCalibration: { role: "button", name: "Return to failed calibration", exact: true }, // App.tsx:962-973
-    statusLine: { css: ".notebook-feedback p.status" }, // App.tsx:922-930, role=status
-    problemAlert: { css: ".notebook-feedback [role='alert'], .notebook-feedback .problem" }, // App.tsx:897-906
+    heading: { role: "heading", name: "Lab", exact: true, level: 1 }, // Lab.tsx:114
+    headerCounts: { css: "header p.muted" }, // Lab.tsx:124-130
+    tabs: { role: "tab", name: "CSV import", exact: true }, // Lab.tsx:24, 470-485
+    openFailedCalibrationButton: { role: "button", name: /^Open / }, // Lab.tsx:403-410
+    csvContents: { role: "textbox", name: "CSV contents", exact: true }, // Lab.tsx:911-925
+    loadCorrectedExportButton: { role: "button", name: "Load corrected export", exact: true }, // Lab.tsx:939
+    previewImportButton: { role: "button", name: "Preview import", exact: true }, // Lab.tsx:948
+    importButton: { role: "button", name: /^Import \d+ measurements?$/ }, // Lab.tsx:1007
+    importPreview: { css: ".import-preview" }, // Lab.tsx:972-1009
+    importPreviewHeading: { css: ".import-preview h3" }, // Lab.tsx:973-979
+    amendmentTable: { css: ".import-preview table.amendment-table" }, // Amendment.tsx:267, 441-444
+    returnToFailedCalibration: { role: "button", name: "Return to failed calibration", exact: true }, // App.tsx:1349
+    statusLine: { css: ".notebook-feedback p.status" }, // App.tsx:1265, 1300-1308, role=status
+    problemAlert: { css: ".notebook-feedback [role='alert'], .notebook-feedback .problem" }, // App.tsx:1265-1286
   },
 
   jira: {
-    // Jira chrome. Not taken from this repository's source; adjust to your site's Jira if a step cannot find these.
+    // Jira chrome. Adjust to your site's Jira if a step cannot find these.
     // The status opener: tried in order, then currentStatusButton(status) with the status read from the lot panel.
     // Verify live at Install Test 1: none of these could be checked offline.
     statusButton: [
@@ -165,13 +165,13 @@ export const selectors = {
       { css: "[data-testid='issue-transition-submit-button']" },
       { css: "button[type='submit']" },
     ],
-    // Tried only if the Look-back panel frame does not appear by itself on the failed calibration issue.
+    // Used when the failed calibration panel frame is absent (forge/manifest.yml:132-133).
     revealCalibrationPanel: [
       { role: "button", name: "Look-back", exact: true },
       { role: "tab", name: "Look-back", exact: true },
       { role: "button", name: /^Open Look-back/ },
     ],
-    // Tried only if the lot panel frame does not appear by itself on the lot issue (the Containment context lozenge).
+    // Used when the lot panel frame is absent (forge/manifest.yml:162-164).
     revealLotContext: [
       { role: "button", name: /^Containment/ },
       { role: "button", name: "Containment", exact: true },
