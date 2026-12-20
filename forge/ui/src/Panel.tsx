@@ -292,8 +292,14 @@ function Timeline({
     ...times,
     ...candidates.map((entry) => Date.parse(entry.date)),
   );
+  const share = (time: number) => (time - from) / (to - from || 1);
   const position = (time: number) =>
-    ((time - from) / (to - from || 1)) * Math.max(0, width - 44);
+    share(time) * Math.max(0, width - 44);
+  const left = (time: number, offset = 0) => {
+    const ratio = share(time);
+    const adjust = ratio * 44 - offset;
+    return `calc(${ratio * 100}% ${adjust >= 0 ? "-" : "+"} ${Math.abs(adjust)}px)`;
+  };
   const instruments = [
     ...new Set(report.exposures.map((entry) => entry.instrumentId)),
   ];
@@ -361,7 +367,7 @@ function Timeline({
                   className="candidate-marker"
                   key={candidate.issueKey}
                   style={{
-                    left: position(Date.parse(candidate.date)),
+                    left: left(Date.parse(candidate.date)),
                     top: index * 44,
                   }}
                   aria-label={`Pin onset to ${candidate.issueKey}`}
@@ -430,7 +436,7 @@ function Timeline({
             let lane = lanes.findIndex((last) => x - last >= 44);
             if (lane < 0) lane = lanes.length;
             lanes[lane] = x;
-            return { row, x, lane };
+            return { row, left: left(Date.parse(row.at)), lane };
           });
           return (
             <div className="timeline-instrument" key={id}>
@@ -442,16 +448,16 @@ function Timeline({
                 <div
                   className="failure-marker"
                   aria-hidden="true"
-                  style={{ left: position(Date.parse(report.failure.at)) + 22 }}
+                  style={{ left: left(Date.parse(report.failure.at), 22) }}
                 />
-                {points.map(({ row, x, lane }) => {
+                {points.map(({ row, left, lane }) => {
                   const verdict = row.models[model].verdict;
                   return (
                     <button
                       key={row.measurementId}
                       type="button"
                       className="measurement-dot"
-                      style={{ left: x, top: lane * 44 }}
+                      style={{ left, top: lane * 44 }}
                       aria-label={`${row.measurementId}, ${date(row.at)}, ${verdict} under ${ONSETS[model]}`}
                       aria-pressed={row.measurementId === selectedId}
                       data-verdict={verdict}
