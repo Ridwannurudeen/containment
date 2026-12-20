@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import {
   EXPECTATIONS,
   HASHES,
@@ -143,16 +144,16 @@ test("siteFromUrl validates the site URL and returns masked parts", () => {
   assert.throws(() => siteFromUrl("ftp://example.com"), /http or https/);
 });
 
-// Strings below are copied verbatim from the app source at codex/m2-m3 (9ce17ca).
-// forge/src/containment.ts:69-70 (RELEASE_APPROVAL_REQUIRED, the validator errorMessage, index.ts:1409).
+// Strings below are copied from the app source at a6dde56.
+// forge/src/containment.ts:73-74 (RELEASE_APPROVAL_REQUIRED, the validator errorMessage).
 const VALIDATOR_SENTENCE =
   "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
-// forge/src/index.ts:1411-1417 (the validator's catch path).
+// forge/src/index.ts:1534 (the validator's catch path).
 const VALIDATOR_CRASH =
   "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
-// forge/ui/src/Panel.tsx:1501-1505 (the lot panel gate line, both branches).
+// forge/ui/src/Panel.tsx:1526-1531 (the lot panel gate line, both branches).
 const PANEL_GATE_LINES = ["Release requirements are outstanding.", "The current evidence satisfies the release requirements."];
-// forge/src/containment.ts:1781-1785 (the approval comment posted on the lot), composed as the app composes it.
+// forge/src/containment.ts:1801-1806 (the approval comment posted on the lot).
 const APPROVAL_COMMENT =
   "Second-person approval recorded for lot GP-26Q4. Computed evidence; disposition by a qualified person. Hold 2." +
   " This approval covers this source only. Release requires current approval of every outstanding cause." +
@@ -169,7 +170,7 @@ test("classifyRefusal accepts only the validator's exact errorMessage as a valid
   assert.equal(VALIDATOR_REFUSAL, VALIDATOR_SENTENCE);
   assert.equal(VALIDATOR_ERROR, VALIDATOR_CRASH);
   assert.equal(classifyRefusal(VALIDATOR_SENTENCE), "validator");
-  // The " Verification reference <ref>." suffix is the setup probe's refusal (containment.ts:274-275), not proof of the gate.
+  // The setup probe's refusal adds " Verification reference <ref>." (containment.ts:283-284).
   assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Verification reference 4f2a-91c.`), "validator-setup-check");
   assert.equal(classifyRefusal(`Error: ${VALIDATOR_SENTENCE} Verification reference 4f2a-91c.`), "validator-setup-check");
   assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Verification reference 4f2a-91c. Retry later.`), "other");
@@ -293,7 +294,7 @@ test("refusalCheckPasses passes only a validator refusal alone with the status p
 
 test("selfTestPassed accepts only the sample-ready Self-test message", () => {
   const reference = { matched: 71, total: 71 };
-  // forge/static/admin.ts:998-1002.
+  // forge/static/admin.ts:1001-1005.
   assert.equal(selfTestPassed({ statusText: "Investigation ready. Core setup self-test passed.", reference, problem: "" }), true);
   assert.equal(selfTestPassed({ statusText: "Core setup self-test passed. Finish Create sample lab, then run Self-test again.", reference, problem: "" }), false);
   assert.equal(selfTestPassed({ statusText: "Setup needs attention. Follow the fixes below, then run Self-test again.", reference, problem: "" }), false);
@@ -650,7 +651,7 @@ test("selectors map is well formed and carries the labels read from source", asy
   assert.equal(selectors.lab.previewImportButton.name, "Preview import");
   assert.equal(selectors.lab.returnToFailedCalibration.name, "Return to failed calibration");
   assert.ok(selectors.jira.transitionTarget("Done").some((matcher) => matcher.role === "button" && matcher.name === "Done"));
-  // Test yourself markup at codex/m2-m3: <section className="challenge"><details> (forge/ui/src/Challenge.tsx:678-679).
+  // Test yourself markup at a6dde56 (forge/ui/src/Challenge.tsx:674-676).
   assert.equal(selectors.panel.challengeDetails.css, "section.challenge > details");
   assert.ok(selectors.panel.challengeCards.css.startsWith("section.challenge > details "));
   const opener = selectors.jira.currentStatusButton("To Do");
@@ -662,13 +663,230 @@ test("selectors map is well formed and carries the labels read from source", asy
   assert.equal(typeof routes.configurePath, "string");
 });
 
-test("selectors and ready wording match the real admin and panel UI strings", async () => {
-  const html = await readFile(new URL("../../forge/static/index.html", import.meta.url), "utf8");
-  const admin = await readFile(new URL("../../forge/static/admin.ts", import.meta.url), "utf8");
-  const panel = await readFile(new URL("../../forge/ui/src/Panel.tsx", import.meta.url), "utf8");
-  assert.match(html, /<button\s+id="prepare-walkthrough"[^>]*>\s*Run guided setup\s*<\/button>/);
-  assert.ok(admin.includes('status.textContent = "Guided setup ready. Open the failed calibration to begin.";'));
-  assert.ok(panel.includes("aria-label={`Open lot ${lot.lot}`}"));
+const sourceFiles = {
+  html: "forge/static/index.html",
+  admin: "forge/static/admin.ts",
+  app: "forge/ui/src/App.tsx",
+  panel: "forge/ui/src/Panel.tsx",
+  lab: "forge/ui/src/Lab.tsx",
+  challenge: "forge/ui/src/Challenge.tsx",
+  impact: "forge/ui/src/Impact.tsx",
+  whatIf: "forge/ui/src/WhatIf.tsx",
+  main: "forge/ui/src/main.tsx",
+  setup: "forge/src/setup.ts",
+  containment: "forge/src/containment.ts",
+  jira: "forge/src/jira.ts",
+  sample: "shared/sample-lab.ts",
+  engine: "shared/engine.ts",
+  manifest: "forge/manifest.yml",
+};
+
+test("rehearsal selectors and app-text regexes match their source", async () => {
+  const { selectors } = await import("./selectors.mjs");
+  const root = new URL("../../", import.meta.url);
+  const sources = Object.fromEntries(await Promise.all(
+    Object.entries(sourceFiles).map(async ([key, file]) => {
+      const source = await readFile(new URL(file, root), "utf8");
+      return [key, `\n${source.split(/\r?\n/).map((line) => line.trim()).join("\n")}\n`];
+    }),
+  ));
+  const require = createRequire(new URL("forge/package.json", root));
+  const ts = require("typescript");
+
+  const checkSource = (context, file, ...lines) => {
+    for (const line of lines) {
+      assert.ok(sources[file].includes(`\n${line}\n`), `${context}: ${sourceFiles[file]} is missing ${line}`);
+    }
+  };
+  const revealAnswers = [
+    "Reveal answer: move the onset to 14 July",
+    "Reveal answer: swap the two readings",
+    "Reveal answer: who leaves the review list",
+  ];
+
+  // Rows carry a rendered label and, when needed, the source line that produces it.
+  const cases = {
+    admin: [
+      ["pageHeading", "html", "Lab settings", "<h1>Lab settings</h1>"],
+      ["projectSelect", "html", "Software space", '<label for="project">Software space</label>'],
+      ["issueTypeSelect", "html", "Work-item type", '<label for="issue-type">Work-item type</label>'],
+      ["linkTypeSelect", "html", "Work-item link type", '<label for="link-type">Work-item link type</label>'],
+      ["policySelect", "html", "Saved policy", '<label for="policy">Saved policy</label>'],
+      ["writeBackSelect", "html", "Summary comment", '<label for="write-back">Summary comment</label>'],
+      ["releaseStatusInput", "html", "Release status", '<label for="release-status">Release status</label>'],
+      ["retryButton", "html", "Retry", '<button id="retry" type="button">Retry</button>'],
+      ["retryButton", "admin", "Reload", 'retry.textContent = staleSettings ? "Reload" : "Retry";'],
+      ["checkWorkflowButton", "admin", "Check release workflow", 'checkWorkflow.textContent = "Check release workflow";'],
+      ["prepareButton", "html", "Run guided setup"],
+      ["selfTestButton", "html", "Self-test", '<button id="self-test" type="button" disabled>Self-test</button>'],
+      ["openFailedCalibration", "admin", "Open failed calibration LAB-1", 'openFailure.textContent = `Open failed calibration ${state.failure.key}`;'],
+      ["openInvestigation", "html", "Open investigation"],
+      ["saveButton", "html", "Save settings", '<button id="save" type="submit">Save settings</button>'],
+    ],
+    panel: [
+      ["lookBackHeading", "panel", "Look-back: REF-100G", "<Heading>Look-back: {report.failure.instrumentId}</Heading>"],
+      ["reviewContainmentLink", "app", "Review containment"],
+      ["impactRecordLink", "app", "Impact record"],
+      ["editLabButton", "app", "Edit lab"],
+      ["refreshButton", "app", "Refresh", '{dirty ? "Discard edits and refresh" : "Refresh"}'],
+      ["lotLink", "panel", "Open lot GP-26Q4", 'aria-label={`Open lot ${lot.lot}`}'],
+      ["holdLotButton", "panel", "Hold lot GP-26Q4", 'aria-label={`${state?.held ? "Repair hold on" : "Hold"} lot ${lotId}`}'],
+      ["repairHoldLotButton", "panel", "Repair hold on lot GP-26Q4", 'aria-label={`${state?.held ? "Repair hold on" : "Hold"} lot ${lotId}`}'],
+      ["draftNoticeQ2Button", "panel", "Draft notice for lot GP-26Q2", 'aria-label={`Draft notice for lot ${lotId}`}'],
+      ["approveReleaseLotButton", "panel", "Approve release for lot GP-26Q4", 'aria-label={`Approve release for lot ${lotId}`}'],
+      ["openDraftButton", "panel", "Open draft LAB-12", "Open draft {state.noticeIssueKey}"],
+      ["openObsoleteDraftButton", "panel", "Open obsolete draft LAB-12", "Open obsolete draft {obsoleteNotice.issueKey}"],
+      ["withdrawDraftButton", "panel", "Withdraw draft LAB-12", '{obsoleteNotice.resumeRevision ? "Resume withdrawal for" : "Withdraw draft"} {obsoleteNotice.issueKey}'],
+      ["openWithdrawnDraftButton", "panel", "Open withdrawn draft LAB-12", "Open withdrawn draft {issueKey}"],
+      ["evidenceAssumptionsDetails", "panel", "Evidence and assumptions", "<summary>Evidence and assumptions</summary>"],
+      ["evidenceAssumptionsSummary", "panel", "Evidence and assumptions", "<summary>Evidence and assumptions</summary>"],
+      ["resetChallengeButton", "challenge", "Reset challenge"],
+      ...revealAnswers.map((label) => ["revealAnswerButton", "challenge", label, `: "${label}"`]),
+      ["impactShowRecordSummary", "impact", "Show the record", "<summary ref={summary}>Show the record</summary>"],
+      ["clearPreviewButton", "whatIf", "Clear preview"],
+      ["lotHeading", "panel", "Lot GP-26Q4", "<h1>Lot {lot.lotId}</h1>"],
+      ["sourceRepairHoldButton", "panel", "Repair hold for CAL-1 on lot GP-26Q4", 'aria-label={`${entry.heldSource ? "Repair hold" : "Hold"} for ${entry.calibrationId} on lot ${lot.lotId}`}'],
+      ["sourceHoldButton", "panel", "Hold for CAL-1 on lot GP-26Q4", 'aria-label={`${entry.heldSource ? "Repair hold" : "Hold"} for ${entry.calibrationId} on lot ${lot.lotId}`}'],
+      ["sourceApproveReleaseButton", "panel", "Approve release for CAL-1 on lot GP-26Q4", 'aria-label={`Approve release for ${entry.calibrationId} on lot ${lot.lotId}`}'],
+      ["openSourceCalibrationButton", "panel", "Open source calibration LAB-1", "Open source calibration {entry.issueKey}"],
+    ],
+    lab: [
+      ["heading", "lab", "Lab", "<h1>Lab</h1>"],
+      ["tabs", "lab", "CSV import", '["csv", "CSV import"],'],
+      ["openFailedCalibrationButton", "lab", "Open LAB-1", "Open {failure.issueKey ?? failure.id}"],
+      ["csvContents", "lab", "CSV contents"],
+      ["loadCorrectedExportButton", "lab", "Load corrected export"],
+      ["previewImportButton", "lab", "Preview import"],
+      ["importButton", "lab", "Import 2 measurements", "Import {preview.length} measurements"],
+      ["returnToFailedCalibration", "app", "Return to failed calibration"],
+    ],
+  };
+  checkSource("guided setup button", "html", 'id="prepare-walkthrough"\nclass="primary"\ntype="button"\naria-describedby="setup-rail-help"\n>\nRun guided setup\n</button>');
+  const checkMatcher = (context, value, label) => {
+    if (value instanceof RegExp) assert.match(label, value, context);
+    else assert.equal(value, label, context);
+  };
+  for (const [group, rows] of Object.entries(cases)) {
+    const textMatchers = Object.entries(selectors[group]).flatMap(([key, value]) => {
+      const matchers = Array.isArray(value) ? value : [value];
+      return matchers.flatMap((matcher) => [matcher.name, matcher.text]
+        .filter((text) => text !== undefined)
+        .map((text) => [key, text]));
+    });
+    assert.deepEqual([...new Set(rows.map(([key]) => key))].sort(), textMatchers.map(([key]) => key).sort(), `${group} source coverage`);
+    for (const [key, value] of textMatchers) {
+      const context = `${group}.${key}`;
+      for (const [, file, label, line = label] of rows.filter(([rowKey]) => rowKey === key)) {
+        checkSource(context, file, line);
+        checkMatcher(context, value, label);
+      }
+    }
+  }
+  // These Jira controls display app-owned module titles.
+  checkSource("Jira calibration panel", "manifest", "- key: asfound-lookback\ntitle: Look-back");
+  for (const matcher of selectors.jira.revealCalibrationPanel.filter(({ exact }) => exact)) {
+    checkMatcher("Jira calibration panel", matcher.name, "Look-back");
+  }
+  checkSource("Jira lot context", "manifest", "- key: asfound-lot-context\ntitle: Containment\nlabel: Containment");
+  for (const matcher of selectors.jira.revealLotContext) {
+    checkMatcher("Jira lot context", matcher.name, "Containment");
+  }
+
+  const runner = ts.createSourceFile("rehearse.mjs", await readFile(new URL("./rehearse.mjs", import.meta.url), "utf8"), ts.ScriptTarget.Latest);
+  // Login belongs to Jira. The other patterns only split, normalize or format.
+  const nonAppPatterns = new Set([/^(Log in|Sign in)/i, /\s+/g, /\s+/, /\r?\n/, /[:.]/g, /\\/g].map(String));
+  const runnerPatterns = new Map();
+  function collectPatterns(node) {
+    if (ts.isRegularExpressionLiteral(node) && !nonAppPatterns.has(node.text)) {
+      runnerPatterns.set(node.text, runner.getLineAndCharacterOfPosition(node.getStart(runner)).line + 1);
+    }
+    ts.forEachChild(node, collectPatterns);
+  }
+  collectPatterns(runner);
+  const coveredPatterns = new Set();
+  const checkPattern = (pattern, file, label, ...lines) => {
+    const literal = String(pattern);
+    assert.ok(runnerPatterns.has(literal), `rehearse.mjs is missing ${literal}`);
+    coveredPatterns.add(literal);
+    const context = `rehearse.mjs:${runnerPatterns.get(literal)} ${literal}`;
+    checkSource(context, file, ...lines);
+    assert.match(label, pattern, context);
+  };
+
+  const failedPanel = /No failed calibration on this item|The Jira context could not be loaded|Saved assessment unavailable/i;
+  for (const [file, label] of [
+    ["panel", "No failed calibration on this item"],
+    ["main", "The Jira context could not be loaded"],
+    ["panel", "Saved assessment unavailable"],
+  ]) checkPattern(failedPanel, file, label, `<h1>${label}</h1>`);
+
+  checkPattern(/^Loading lab settings/i, "html", "Loading lab settings…", "Loading lab settings…");
+  // The runner's anchored retry pattern matches the static suffix of the countdown.
+  checkPattern(/^Retrying/i, "admin", "Retrying in 1 s…", 'status.textContent = `${label} Retrying in ${remaining} s…`;');
+  checkPattern(/^Checking the release workflow/i, "admin", "Checking the release workflow…", 'status.textContent = "Checking the release workflow…";');
+  checkPattern(/^Stopped/, "admin", "Stopped: setup problem", '? `Stopped: ${error.message}`', ': "Stopped";');
+  checkPattern(/Guided setup ready/i, "admin", "Guided setup ready. Open the failed calibration to begin.", 'status.textContent = "Guided setup ready. Open the failed calibration to begin.";');
+  checkSource("guided setup evidence", "admin", 'railStates[3].textContent = "Done";', '? "Investigation ready. Core setup self-test passed."');
+  checkPattern(/^Checking lab setup/i, "admin", "Checking lab setup…", '}, "Checking lab setup…");');
+  checkPattern(/^Workflow protection/i, "setup", "Workflow protection", 'name: "Workflow protection",\nok: Boolean(verified),');
+  checkPattern(/Workflow protection verified/i, "setup", "Workflow protection verified in Jira", '? `Workflow protection verified in Jira on ${receipt.checkedAt}. The validator refused "${receipt.transition}" (Jira transition ID ${receipt.transitionId}) and the fictional lot stayed "${receipt.status}". Validator coverage inspected separately on all ${inspected.transitionCount} configured release transitions.`');
+  checkPattern(/Workflow protection:\s*ready/i, "admin", "Workflow protection: ready", 'name.textContent = `${check.name}: ${check.checked === false ? "not checked" : check.inconclusive ? "not confirmed" : check.ok ? "ready" : "needs attention"}`;');
+  checkPattern(/^Open failed calibration\s+/i, "admin", "Open failed calibration LAB-1", 'openFailure.textContent = `Open failed calibration ${state.failure.key}`;');
+
+  const draftCustomer = 'const REDACTED_CUSTOMER = "[held in protected Forge SQL: review in Look-back]";';
+  checkPattern(/DRAFT CUSTOMER NOTICE/i, "containment", "DRAFT CUSTOMER NOTICE: human review and sending required.", '"DRAFT CUSTOMER NOTICE: human review and sending required.",');
+  checkPattern(/held in protected Forge SQL/i, "containment", "[held in protected Forge SQL: review in Look-back]", draftCustomer, '`Customer: ${REDACTED_CUSTOMER}. Lot: ${lot.lot}.`,');
+  checkPattern(/GP-26Q2/, "sample", "GP-26Q2", 'lot: `GP-26Q${quarter}`,');
+  checkPattern(/Fictional Customer B/i, "sample", "Fictional Customer B", '"Fictional Customer B",');
+  assert.doesNotMatch(draftCustomer, /Fictional Customer B/i);
+  checkPattern(/asfound-notice-withdrawn/i, "jira", "asfound-notice-withdrawn", 'update: { labels: [{ add: "asfound-notice-withdrawn" }] },');
+  for (const label of revealAnswers) checkPattern(/^Reveal answer:/, "challenge", label, `: "${label}"`);
+
+  checkPattern(/(\d+)\s+readings? require review/i, "panel", "7 readings require review under the saved policy", ': `${entry.readings.length} readings require review under the saved policy, ${ONSETS[data.settings.policy]}.`}</p>');
+  const currentApproval = /Second-person approval is current|Current approval covers this source/i;
+  const currentHeader = "Second-person approval is current for the held source calibration.";
+  checkPattern(currentApproval, "panel", currentHeader, `"${currentHeader}",`);
+  checkPattern(currentApproval, "panel", "Current approval covers this source.", 'current: "Current approval covers this source.",');
+  checkPattern(/approval/i, "panel", currentHeader, `"${currentHeader}",`);
+  checkPattern(/^Import 2 measurements$/i, "lab", "Import 2 measurements", "Import {preview.length} measurements");
+  checkPattern(/^Saved\./, "app", "Saved. The correction moved two readings. Return to the failed calibration to review the correction.", '? `Saved. ${delta} Return to the failed calibration to review the correction.`');
+  checkPattern(/^Saved\./, "app", "Saved. Open the Look-back tab to see the updated evidence.", ': "Saved. Open the Look-back tab to see the updated evidence.";');
+  checkPattern(/current lab contains the imported readings/i, "app", "The current lab contains the imported readings.", ': "The current lab contains the imported readings.",');
+  const staleHold = /older evidence|needs repair|Repair hold/i;
+  checkPattern(staleHold, "panel", "Review this source again. Its hold or approval is for older evidence.", 'stale: "Review this source again. Its hold or approval is for older evidence.",');
+  checkPattern(staleHold, "panel", "Jira hold marker needs repair.", '? "Jira hold marker needs repair."');
+  checkPattern(staleHold, "panel", "Repair hold", '{entry.heldSource ? "Repair hold" : "Hold"}');
+  checkPattern(/^Open withdrawn draft /, "panel", "Open withdrawn draft LAB-12", "Open withdrawn draft {issueKey}");
+  checkPattern(/Withdrawn customer drafts/i, "impact", "Withdrawn customer drafts", "<h3>Withdrawn customer drafts</h3>");
+  checkPattern(/Superseding look-back hash/i, "impact", "Superseding look-back hash", "<dt>Superseding look-back hash</dt>");
+  checkPattern(/Computing the record evidence hash/i, "impact", "Computing the record evidence hash…", "Computing the record evidence hash…");
+  const needsApproval = /needs approval from a different person|awaiting second-person approval|A different person needs to approve/i;
+  checkPattern(needsApproval, "panel", "The hold needs approval from a different person.", 'awaiting: "The hold needs approval from a different person.",');
+  checkPattern(needsApproval, "panel", "Held · awaiting second-person approval", ': "Held · awaiting second-person approval"}');
+  checkPattern(needsApproval, "panel", "A different person needs to approve this source.", 'awaiting: "A different person needs to approve this source.",');
+  checkPattern(/Approve release/i, "panel", "Approve release", 'if (!busy && entry.maySign) onLotAction!("signRelease", entry.issueId);\n}}\n>\nApprove release\n</button>');
+  const releaseReady = /satisfies the release requirements|Approval applies to this evidence only/i;
+  checkPattern(releaseReady, "panel", "The current evidence satisfies the release requirements.", ': "The current evidence satisfies the release requirements."}');
+  checkPattern(releaseReady, "panel", "Approval applies to this evidence only.", 'approved: "Approval applies to this evidence only.",');
+  checkPattern(/Direct Jira link/, "panel", "Direct Jira link", 'if (candidate.source === "jira-link") return "Direct Jira link";');
+  const assetTag = /Fixed-asset audit|asset label|asset tag/i;
+  const assetSummary = '"Fixed-asset audit: an adhesive asset label was applied to REF-100G.",';
+  checkPattern(assetTag, "sample", "Fixed-asset audit", assetSummary);
+  checkPattern(assetTag, "sample", "asset label", assetSummary);
+  checkPattern(assetTag, "sample", "asset tag", 'kind: "asset tag",');
+  checkSource("onset candidate rendering", "panel", ": {candidate.summary}", "{candidate.dateSource} · {onsetSourceLabel(candidate)}");
+  for (const context of ["same parent", "two links away", "linked"]) {
+    const label = `Teamwork Graph: ${context}`;
+    checkPattern(/Teamwork Graph/i, "panel", label, `return "${label}";`);
+  }
+  checkPattern(/still conforms/i, "engine", "54 still conforms", '"still conforms": 0,');
+  checkSource("preview verdict rendering", "whatIf", ".map(([verdict, count]) => `${count} ${verdict}`)");
+
+  assert.deepEqual(
+    [...runnerPatterns].filter(([literal]) => !coveredPatterns.has(literal)),
+    [],
+    "Every app-text regular expression in rehearse.mjs needs a source case",
+  );
 });
 
 test("formatCounts summarises the counts recorded at each step", () => {
