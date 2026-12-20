@@ -2,7 +2,7 @@
 
 Click-by-click recording plan for Tuesday's filming, in the order the owner records, grouped by screen and Jira state so each state is set up once. Framing, capture settings, pre-flight checks and beat timings are in [shot-list.md](shot-list.md). Edit order, narration, cards and fallbacks are in [demo-script.md](demo-script.md).
 
-- **Core cut:** 3:50 (230.0 s, 6,900 frames, 52 shots S01 to S52, 14 beats B1 to B14).
+- **Core cut:** 3:50, 230.0 s, 6,900 frames, 51 shots (S01 to S49, S51 and S52), 14 beats B1 to B14.
 - **Optional inserts:** O1 to O4 add at most 25.0 s, to the 4:15 hard cap (255.0 s, 7,650 frames). Insert takes never change the core shot ids or timecodes; where an insert is used it shifts later shots by its own length, as listed in the shot list.
 - **Sample:** Mass chain v3 on the judged Containment build, live in Jira. Record the installed Forge version and product commit in `NOTES.md` before the first take.
 - **Source pins:** labels below were checked against `forge/static` and `forge/ui/src` at `1480026` (with the `w3-film-story` fix 4 changes merged) and the lane commits named in the script: `feat-pick` `93183c0` and `a0e7796` (now on the main line), `esc-lot` `1359486`, `esc-cal` `d6f4b43` with its shared-wording amendment, and `rovo-lot` `1ace0fa`. Re-pin to the exact judged commit at pre-flight P1 and re-run the label check before recording.
@@ -422,7 +422,7 @@ F4 reserve contingency (slot R3b): if P9 fails and R17 is not recorded, capture 
 
 Spare-site checkpoint: if a one-shot write at or before R8 fails after it lands, switch to spare site C and restart at R0 with a new Rovo conversation. A full repeat of R0, R2 to R16 and R18 takes about 135 minutes from that point; it fits only if started by about 09:10, drops R19 and uses the buffer. After 09:10, do not attempt a full restart: keep the current state, retake only read-only or repeatable takes in place, use the demo-script fallbacks for anything that could not be captured, and report the missing live proof. R19 and R5 are optional; R2, R3, R9, R11 and R16 buffer retakes come before any new optional footage.
 
-## 6. Core cut map (52 shots, 14 beats, 230.0 s, 6,900 frames)
+## 6. Core cut map (51 shots, 14 beats, 230.0 s, 6,900 frames)
 
 All timecodes, frame starts and frame counts match [shot-list.md](shot-list.md). Frames are global and inclusive at the start.
 
@@ -441,9 +441,9 @@ All timecodes, frame starts and frame counts match [shot-list.md](shot-list.md).
 | B11 Repair, approve, release | 2:31.0 to 2:45.0 (14.0 s, 420; f4530 to f4949) | S35 2:31.0 f4530, 4.5 s, 135, R13; S36 2:35.5 f4665, 4.0 s, 120, R13; S37 2:39.5 f4785, 5.5 s, 165, R15 |
 | B12 Separate investigation: two people | 2:45.0 to 3:05.5 (20.5 s, 615; f4950 to f5564) | S38 2:45.0 f4950, 2.5 s, 75, Card; S39 2:47.5 f5025, 3.0 s, 90, R18a; S40 2:50.5 f5115, 3.5 s, 105, R18b; S41 2:54.0 f5220, 2.5 s, 75, R18c; S42 2:56.5 f5295, 5.0 s, 150, R18d, R18e, R18f; S43 3:01.5 f5445, 4.0 s, 120, R18g |
 | B13 Verified native evidence: Rovo and Teamwork Graph | 3:05.5 to 3:28.0 (22.5 s, 675; f5565 to f6239) | S44 3:05.5 f5565, 3.5 s, 105, R7; S45 3:09.0 f5670, 4.0 s, 120, R10; S46 3:13.0 f5790, 3.5 s, 105, R14; S47 3:16.5 f5895, 8.5 s, 255, R16; S48 3:25.0 f6150, 3.0 s, 90, R16 |
-| B14 Close: 151, 52 and 16 | 3:28.0 to 3:50.0 (22.0 s, 660; f6240 to f6899) | S49 3:28.0 f6240, 11.0 s, 330, Card; S50 3:39.0 f6570, 6.5 s, 195, Card; S51 3:45.5 f6765, 2.5 s, 75, Card; S52 3:48.0 f6840, 2.0 s, 60, Card |
+| B14 Close: 151, 52 and 16 | 3:28.0 to 3:50.0 (22.0 s, 660; f6240 to f6899) | S49 3:28.0 f6240, 13.0 s, 390, Card; S51 3:41.0 f6630, 7.0 s, 210, Card; S52 3:48.0 f6840, 2.0 s, 60, Card |
 
-Total: 52 shots, 14 beats, 230.0 s, 6,900 frames. Optional inserts: O1 after B11 before B12 (+12.0 s, 360 frames; R19; shifts S38 onward); O2 inside B5 before S14 (+4.0 s, 120 frames; R5; shifts S14 onward); O3 at the start of B3 before S07 (+3.0 s, 90 frames; R0; shifts S07 onward); O4 after B13 before B14 (+6.0 s, 180 frames; R3; shifts S49 onward). Core-relative insertion timecodes: O1a at 2:45.0 (f4950), O2 at 0:54.5 (f1635), O3 at 0:23.0 (f690), O4 at 3:28.0 (f6240). With all four inserts in film order, O3 starts at 0:23.0 (f690), O2 at 0:57.5 (f1725), O1a at 2:52.0 (f5160) to 3:00.0 (f5399), O1b at 3:00.0 (f5400) to 3:04.0 (f5519), and O4 at 3:47.0 (f6810) to 3:53.0 (f6989); S07 starts at 0:26.0 (f780), S14 at 1:01.5 (f1845), S38 at 3:04.0 (f5520), S49 at 3:53.0 (f6990) and S52 ends on f7649 (4:14.967), the last frame index of 7,650 frames. Core 6,900 + 360 + 120 + 90 + 180 = 7,650 frames = 255.0 s = 4:15, the hard cap.
+Total: 51 shots, 14 beats, 230.0 s, 6,900 frames. Optional inserts: O1 after B11 before B12 (+12.0 s, 360 frames; R19; shifts S38 onward); O2 inside B5 before S14 (+4.0 s, 120 frames; R5; shifts S14 onward); O3 at the start of B3 before S07 (+3.0 s, 90 frames; R0; shifts S07 onward); O4 after B13 before B14 (+6.0 s, 180 frames; R3; shifts S49 onward). Core-relative insertion timecodes: O1a at 2:45.0 (f4950), O2 at 0:54.5 (f1635), O3 at 0:23.0 (f690), O4 at 3:28.0 (f6240). With all four inserts in film order, O3 starts at 0:23.0 (f690), O2 at 0:57.5 (f1725), O1a at 2:52.0 (f5160) to 3:00.0 (f5399), O1b at 3:00.0 (f5400) to 3:04.0 (f5519), and O4 at 3:47.0 (f6810) to 3:53.0 (f6989); S07 starts at 0:26.0 (f780), S14 at 1:01.5 (f1845), S38 at 3:04.0 (f5520), S49 at 3:53.0 (f6990) and S52 ends on f7649 (4:14.967), the last frame index of 7,650 frames. Core 6,900 + 360 + 120 + 90 + 180 = 7,650 frames = 255.0 s = 4:15, the hard cap.
 
 ### Edit-only cards and derived footage (no take)
 
@@ -452,10 +452,9 @@ Total: 52 shots, 14 beats, 230.0 s, 6,900 frames. Optional inserts: O1 after B11
 - **S08 and other holds:** edit holds and punch-ins per the shot list; no extra recording.
 - **S34 (B10, 2:19.0, f4170, 12.0 s, 360 frames):** explanatory card, `Containment is a Forge app for Jira.`, `Forge SQL stores the lab evidence, holds and approvals.`, `A Jira workflow validator checks the approval against the current evidence at the release transition.`
 - **S38 (B12, 2:45.0, f4950, 2.5 s, 75 frames):** chapter card, `Separate investigation: two people.`
-- **S49 (B14, 3:28.0, f6240, 11.0 s, 330 frames):** census card, `151 / 52 / 16`, lines `151 exchanges keep 49, 8, 8.`, `52 change which readings are flagged.`, `16 of 151 exchanges change which shipped customers need review. The 16 are included in the 52.`
-- **S50 (B14, 3:39.0, f6570, 6.5 s, 195 frames):** evidence-at-lock card; copy and narration lock at Tue 13:30 from the evidence table in `demo-script.md`; an independent claim requires documented independent participation (not builders or contributors), B12 is separate evidence of the second-person rule, not independent evidence, and the practitioner kit check was run inside the build pipeline on a kit the builders wrote so it is not independent evidence. Default body: `No independent review has finished yet. The reference calculator was written by the builders.`
-- **S51 (B14, 3:45.5, f6765, 2.5 s, 75 frames):** fold card, `Same totals.` / `Different customer.`; `Caught in Jira.` is narration and caption only and never appears on the card.
+- **S49 (B14, 3:28.0, f6240, 13.0 s, 390 frames):** census card, `151 / 52 / 16`, lines `151 exchanges keep 49, 8, 8.`, `52 change which readings are flagged.`, `16 of 151 exchanges change which shipped customers need review. The 16 are included in the 52.`
+- **S51 (B14, 3:41.0, f6630, 7.0 s, 210 frames):** fold card, `Same totals.` / `Different customer.`; `Caught in Jira.` is narration and caption only and never appears on the card.
 - **S52 (B14, 3:48.0, f6840, 2.0 s, 60 frames):** wordmark, `Containment` alone.
-- **Evidence lock and public playback (after filming):** S50 card copy and narration lock at Tue 13:30, before the edit is finished and before upload. Only after that lock: finish the edit, upload the cut public, and verify signed-out public playback, English captions and phone playback before submission (P24). Never upload or run the public playback check before the lock.
+- **Public playback (after filming):** finish the edit, upload the cut public, and verify signed-out public playback, English captions and phone playback before submission (P24).
 
 Fallbacks F1 to F9, the live-proof list L1 to L15 and all card typography stay as written in `demo-script.md` and `shot-list.md`. Rehearsal screenshots from the offline run are rehearsal-only and are never used as film footage.
