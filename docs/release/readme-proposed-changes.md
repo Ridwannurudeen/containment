@@ -97,6 +97,7 @@ From `forge/manifest.yml`.
 | `read:jira-work` | Read Jira work items and related work data |
 | `read:jira-user` | Read Jira user context |
 | `write:jira-work` | Write app-owned work items, properties, labels, comments, links and transitions, and create notice drafts |
+| `write:project:jira` | Create the optional fresh team-managed software space from Configure (**Create a fresh software space**); runs as the Jira administrator running setup |
 | `read:workflow:jira` | Read Jira workflow configuration |
 | `read:project:jira` | Read Jira project context |
 | `write:workflow:jira` | Install the release gate validator in Jira workflows |
@@ -179,6 +180,7 @@ node scripts/check-submission.mjs
 The following are open until recorded on the judged build and are not claimed as live results here:
 
 - Installation from the distribution link, fresh and populated upgrade, workflow setup, validator attachment, and the Get started link route.
+- Creating a fresh software space from Configure on the judged build.
 - Actual Jira transition refusal while approval is stale for the scripted correction-first order, the lot status remaining unchanged, and release succeeding after renewed approval; and live confirmation of the guard returning a lot to its previous non-release status (Held in the simulator), settling the pending row and refusing a repeat release, or flagging it with `asfound-release-unapproved` and a comment when a correction lands during or after a guarded release transition, and of the five-minute reconciler retrying queued guard work.
 - Cold first-open timing and the phone layout.
 - Native Rovo agent live answers; Atlassian MCP enablement, authorized invocation and restricted-user refusal; and the `app.rovo` schema check with a CLI that accepts the field.

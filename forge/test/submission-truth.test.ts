@@ -749,8 +749,11 @@ describe("submission-truth facts match the engine and sample", () => {
 
   test("every ledger citation names a symbol that resolves in its cited file", (t) => {
     const ledger = readRepo("docs/release/claims-ledger.md");
-    const citation = /([A-Za-z0-9_./-]+\.(?:ts|tsx|mjs|js|json|md|yml|html|log|txt)):(\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)/;
-    const named = /^(.+?), ((?:\.\.\/)?[A-Za-z0-9_./-]+\.(?:ts|tsx|mjs|js|json|md|yml|html|log|txt)):(\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)$/;
+    const repoRoot = path.resolve(fileURLToPath(root));
+    const citation = /([-A-Za-z0-9_./\\:]+\.(?:ts|tsx|mjs|js|json|md|yml|html|log|txt)):(\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)/;
+    const named = /^(.+?), ([-A-Za-z0-9_./\\:]+\.(?:ts|tsx|mjs|js|json|md|yml|html|log|txt)):(\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)$/;
+    const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const symbol = (name: string) => new RegExp(`(?<![A-Za-z0-9_])${escape(name)}(?![A-Za-z0-9_])`);
     const drift: string[] = [];
     let count = 0;
     for (const [index, line] of ledger.split(/\r?\n/).entries()) {
@@ -763,31 +766,105 @@ describe("submission-truth facts match the engine and sample", () => {
           parsed,
           `ledger line ${index + 1} citation must carry a name before the file and line: ${token}`,
         );
-        const [, name, path, ranges] = parsed;
+        const [, name, citedPath, ranges] = parsed;
         assert.ok(name.trim().length > 0, `ledger line ${index + 1} citation has an empty name: ${token}`);
-        count += 1;
-        const content = readRepo(path);
+        assert.equal(
+          /^(?:[A-Za-z]:)?[\\/]/.test(citedPath),
+          false,
+          `ledger line ${index + 1} citation must reject an absolute path: ${token}`,
+        );
+        assert.equal(
+          citedPath.split(/[\\/]/).includes(".."),
+          false,
+          `ledger line ${index + 1} citation must reject a parent path outside the repository: ${token}`,
+        );
+        assert.equal(
+          /^(?:codex-runs|research)(?:[\\/]|$)/.test(citedPath),
+          false,
+          `ledger line ${index + 1} citation must stay inside the repository: ${token}`,
+        );
+        const resolvedPath = path.resolve(repoRoot, citedPath);
         assert.ok(
-          content.includes(name),
-          `ledger line ${index + 1} names ${JSON.stringify(name)}, missing from ${path}`,
+          resolvedPath.startsWith(repoRoot + path.sep),
+          `ledger line ${index + 1} citation must resolve inside the repository root: ${token}`,
+        );
+        count += 1;
+        const content = readRepo(citedPath);
+        const symbolPattern = symbol(name);
+        assert.ok(
+          symbolPattern.test(content),
+          `ledger line ${index + 1} names ${JSON.stringify(name)}, missing from ${citedPath}`,
         );
         const fileLines = content.split(/\r?\n/);
         for (const part of ranges.split(",")) {
           const [first, last] = part.trim().split("-").map(Number);
-          assert.ok(first >= 1 && (last ?? first) <= fileLines.length, `ledger line ${index + 1} cites a line inside ${path}: ${part}`);
+          assert.ok(first >= 1 && (last ?? first) <= fileLines.length, `ledger line ${index + 1} cites a line inside ${citedPath}: ${part}`);
         }
-        const nameLines = fileLines.flatMap((text, at) => (text.includes(name) ? [at + 1] : []));
+        const nameLines = fileLines.flatMap((text, at) => (symbolPattern.test(text) ? [at + 1] : []));
         const cited = ranges.split(",").flatMap((part) => {
           const [first, last] = part.trim().split("-").map(Number);
           return Array.from({ length: (last ?? first) - first + 1 }, (_, offset) => first + offset);
         });
         if (!cited.some((at) => nameLines.some((near) => Math.abs(near - at) <= 3))) {
-          drift.push(`${path}:${ranges} ${JSON.stringify(name)}`);
+          drift.push(`${citedPath}:${ranges} ${JSON.stringify(name)}`);
         }
       }
     }
     assert.ok(count > 500, `the ledger carries numbered citations (${count})`);
     if (drift.length > 0) t.diagnostic(`ledger citation line drift: ${drift.join("; ")}`);
+  });
+
+  test("the proposed README scope table and ledger scopes match the manifest", () => {
+    const manifestLines = readRepo("forge/manifest.yml").split(/\r?\n/);
+    const scopesAt = manifestLines.findIndex((line) => /^  scopes:\s*$/.test(line));
+    assert.notEqual(scopesAt, -1, "forge/manifest.yml declares permissions.scopes");
+    const scopes: string[] = [];
+    for (const line of manifestLines.slice(scopesAt + 1)) {
+      const match = /^    - ([a-z0-9:-]+)\s*$/.exec(line);
+      if (!match) break;
+      scopes.push(match[1]);
+    }
+    assert.ok(scopes.length > 0, "forge/manifest.yml lists at least one scope");
+    const proposalLines = readRepo("docs/release/readme-proposed-changes.md").split(/\r?\n/);
+    const headingAt = proposalLines.findIndex((line) => line === "### Manifest scopes");
+    assert.notEqual(headingAt, -1, "the proposal carries the Manifest scopes table");
+    const tableScopes: string[] = [];
+    for (const line of proposalLines.slice(headingAt + 1)) {
+      if (!line.startsWith("|")) {
+        if (tableScopes.length > 0) break;
+        continue;
+      }
+      if (line.startsWith("| ---") || line.startsWith("| Scope ")) continue;
+      const firstCell = line.split("|")[1] ?? "";
+      for (const scope of firstCell.matchAll(/`([^`]+)`/g)) tableScopes.push(scope[1]);
+    }
+    assert.deepEqual(
+      [...tableScopes].sort(),
+      [...scopes].sort(),
+      "the proposal Manifest scopes table lists exactly the scopes in forge/manifest.yml",
+    );
+    const ledger = readRepo("docs/release/claims-ledger.md");
+    const words = [
+      "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+      "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen",
+      "Eighteen", "Nineteen", "Twenty",
+    ];
+    assert.ok(
+      ledger.includes(`${words[scopes.length]} declared scopes`),
+      `the ledger declares ${words[scopes.length]} scopes from forge/manifest.yml`,
+    );
+    const scopeRows = ledger.split(/\r?\n/).filter((line) => line.startsWith("| Scope uses:"));
+    for (const scope of scopes) {
+      assert.ok(
+        scopeRows.some((row) => row.includes(`\`${scope}\``) || row.includes(`${scope}, forge/manifest.yml:`)),
+        `the ledger scope-use rows cover ${scope}`,
+      );
+    }
+    const proposal = readRepo("docs/release/readme-proposed-changes.md");
+    assert.ok(
+      proposal.includes("Creating a fresh software space from Configure on the judged build."),
+      "the proposal lists fresh space creation under pending live proof",
+    );
   });
 
   test("the proposal and ledger qualify release protection without absolute wording", () => {
@@ -800,8 +877,7 @@ describe("submission-truth facts match the engine and sample", () => {
       for (const [index, line] of readRepo(file).split(/\r?\n/).entries()) {
         const prose = line
           .replace(/`[^`]*`/g, " ")
-          .replace(/"[^"]*"/g, " ")
-          .replace(/[“”][^“”]*[“”]/g, " ");
+          .replace(/\btests? "[^"]*"/g, " ");
         for (const match of prose.matchAll(/\b(never|unconditional(?:ly)?)\b/gi)) {
           const at = match.index ?? 0;
           const window = prose.slice(Math.max(0, at - 90), at + match[0].length + 90);
