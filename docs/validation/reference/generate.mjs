@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { balanceSwaps, exchangeCensus, scenarios } from "./calculate.mjs";
-import { adjustments, amendment, failure, lots, observations, onset, onsetAmendment } from "./sample.mjs";
+import { balanceSwaps, exchangeCensus, scenarios, thermalScenarios } from "./calculate.mjs";
+import { adjustments, amendment, failure, lots, observations, onset, onsetAmendment, thermal } from "./sample.mjs";
 
 const results = scenarios();
 
@@ -130,11 +130,105 @@ function censusMarkdown(pairs) {
   ].join("\n");
 }
 
+const fixed = (number, digits) => number.toFixed(digits);
+const trimmed = (number, digits) => number.toFixed(digits).replace(/0+$/, "").replace(/\.$/, "");
+
+function thermalMarkdown(results) {
+  const { baseline, deviationPinned } = results;
+  const columns = [baseline, deviationPinned];
+  const tally = (label, pick) => `| ${label} | ${columns.map(pick).join(" | ")} |`;
+  const otherVerdicts = (report) =>
+    report.counts["not made worse"] + report.counts["not accepted at release"];
+  return [
+    "# Frozen thermal reference answers",
+    "",
+    "These are the independent reference figures for the fictional thermal sample,",
+    "\"Sterilisation temperature chain (fictional)\". Both runs use Step. The second run assumes",
+    "the 2 September deviation on REF-PRT as a hypothetical fault onset in a read-only preview.",
+    "The probes are in degrees Celsius and adjust against REF-PRT by offset links, so the",
+    "reference adds the parent error without load scaling. Inputs are transcribed in",
+    "[reference/sample.mjs](reference/sample.mjs) and the sample is described in",
+    "[docs/numbers.md](../numbers.md). Verify with",
+    "`node docs/validation/reference/generate.mjs --check-thermal`.",
+    "",
+    "| Figure | Saved Step | September 2 preview |",
+    "| --- | ---: | ---: |",
+    tally("Recorded readings", ({ rows }) => rows.length),
+    tally("In the look-back", ({ rows }) => rows.filter(({ inScope }) => inScope).length),
+    ...["conform", "fail", "indeterminate", "out of scope"].map((verdict) =>
+      tally(verdict, ({ counts }) => counts[verdict])),
+    tally("Other verdicts", otherVerdicts),
+    tally("Require review", ({ flagged }) => flagged.length),
+    ...thermal.lots.map(({ lot }) => tally(`${lot} requiring review`, ({ byLot }) => byLot[lot])),
+    tally("Shipped customers requiring review", ({ shippedCustomers }) =>
+      shippedCustomers.map((customer) => customer.replace("Fictional Customer ", "")).join(", ") || "none"),
+    tally("Unshipped lots requiring review", ({ rows, flagged }) =>
+      [...new Set(rows.filter((row) => !row.shipped && flagged.includes(row.id)).map((row) => row.lot))]
+        .join(", ") || "none"),
+    "",
+    "The four flagged readings are AC2-02, AC2-03, AC2-05 and AC2-08. The first two are in lot",
+    "ST-2608, AC2-05 is in lot ST-2609 and AC2-08 is in the unshipped lot ST-2610. With the",
+    "2 September deviation pinned, the August probe calibration reads against the July ice point",
+    "instead of the October failure and every reading conforms. Lot ST-2610 is the unshipped lot",
+    "in both runs.",
+    "",
+    "| Measurement | Instrument | At (UTC) | Recorded (degrees Celsius) | Saved Step | Step corrected | Step expanded U | September 2 preview | Lot |",
+    "| --- | --- | --- | ---: | --- | ---: | ---: | --- | --- |",
+    ...baseline.rows.map((row, index) => {
+      const pinned = deviationPinned.rows[index];
+      return `| ${row.id} | ${row.instrument} | ${row.at} | ${row.value} | ${row.verdict} | ${trimmed(row.stepCorrected, 6)} | ${fixed(row.stepU, 9)} | ${pinned.verdict} | ${row.lot} |`;
+    }),
+    "",
+  ].join("\n");
+}
+
+function thermalCsv(results) {
+  return csv([
+    "id", "instrument", "timestamp", "value_c", "lot", "shipped", "customer",
+    "lower_limit_c", "upper_limit_c", "expanded_uncertainty_c", "k", "guard_band_c",
+    "probe_calibration", "root_observations", "step_bias_c", "step_corrected_c",
+    "step_expanded_uncertainty_c", "bounded_low_c", "bounded_high_c", "verdict",
+    "step_model_verdict", "bounded_model_verdict", "deviation_preview_verdict",
+    "deviation_preview_corrected_c",
+  ], results.baseline.rows.map((row, index) => {
+    const pinned = results.deviationPinned.rows[index];
+    return [
+      row.id, row.instrument, row.at, row.value, row.lot, row.shipped, row.customer,
+      row.lower, row.upper, row.U, row.k, row.guard, row.calibrationIds.join(" / "),
+      row.rootObservations.join(" / "), fixed(row.stepBias, 9), fixed(row.stepCorrected, 9),
+      fixed(row.stepU, 9), fixed(row.boundedLow, 9), fixed(row.boundedHigh, 9),
+      row.verdict, row.stepVerdict, row.boundedVerdict, pinned.verdict,
+      fixed(pinned.stepCorrected, 9),
+    ];
+  }));
+}
+
 const [, , mode = "--check"] = process.argv;
 switch (mode) {
   case "--json":
     console.log(JSON.stringify({ results, failure, onset, onsetAmendment, observations, adjustments }));
     break;
+  case "--thermal-json":
+    console.log(JSON.stringify({
+      results: thermalScenarios(), failure: thermal.failure, deviation: thermal.deviation,
+      history: thermal.history, probes: thermal.probes, lots: thermal.lots,
+    }));
+    break;
+  case "--check-thermal":
+  case "--write-thermal": {
+    const results = thermalScenarios();
+    const artifacts = {
+      "expected-thermal.md": thermalMarkdown(results),
+      "thermal-reference.csv": thermalCsv(results),
+    };
+    for (const [file, contents] of Object.entries(artifacts)) {
+      const path = new URL(`../${file}`, import.meta.url);
+      if (mode === "--write-thermal") writeFileSync(path, contents, "utf8");
+      else if (readFileSync(path, "utf8") !== contents) throw new Error(`${file} differs from the reference calculation`);
+    }
+    console.log(`${mode === "--write-thermal" ? "Wrote" : "Verified"} ${Object.keys(artifacts).length} thermal reference artifacts`);
+    break;
+  }
   case "--swaps":
     console.log(JSON.stringify(balanceSwaps(), null, 2));
     break;
@@ -169,5 +263,5 @@ switch (mode) {
     break;
   }
   default:
-    throw new Error("Use --check, --write, --json, --swaps, --census, --check-census or --write-census");
+    throw new Error("Use --check, --write, --json, --swaps, --census, --check-census, --write-census, --thermal-json, --check-thermal or --write-thermal");
 }

@@ -363,5 +363,43 @@
     "otherCases": [
       "docs/validation/compound-case.md"
     ]
+  },
+  "thermal": {
+    "id": "thermal",
+    "label": "Sterilisation temperature chain (fictional)",
+    "policy": "step",
+    "unit": "°C",
+    "measurements": 25,
+    "inScope": 25,
+    "failedInstrument": "REF-PRT",
+    "failedCalibrationAt": "2026-10-07T09:00:00.000Z",
+    "asFoundErrorC": 0.5,
+    "asFoundU": 0.05,
+    "k": 2,
+    "deviationEvent": "EV-PRT-0902-DEV",
+    "deviationOnset": "2026-09-02T09:00:00.000Z",
+    "lots": {
+      "ST-2606": { "customer": "A", "shipped": true },
+      "ST-2607": { "customer": "B", "shipped": true },
+      "ST-2608": { "customer": "A", "shipped": true },
+      "ST-2609": { "customer": "B", "shipped": true },
+      "ST-2610": { "customer": "A", "shipped": false }
+    },
+    "baseline": {
+      "verdicts": { "stillConform": 21, "nowFail": 4, "indeterminate": 0 },
+      "requireReview": 4,
+      "reviewByLot": { "ST-2606": 0, "ST-2607": 0, "ST-2608": 2, "ST-2609": 1, "ST-2610": 1 },
+      "flaggedIds": ["AC2-02", "AC2-03", "AC2-05", "AC2-08"],
+      "shippedCustomers": ["A", "B"],
+      "unshippedLots": ["ST-2610"]
+    },
+    "deviationPinned": {
+      "verdicts": { "stillConform": 25, "nowFail": 0, "indeterminate": 0 },
+      "requireReview": 0,
+      "reviewByLot": { "ST-2606": 0, "ST-2607": 0, "ST-2608": 0, "ST-2609": 0, "ST-2610": 0 },
+      "flaggedIds": [],
+      "shippedCustomers": [],
+      "unshippedLots": []
+    }
   }
 }

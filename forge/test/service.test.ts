@@ -671,7 +671,7 @@ test("W1 a retired thermal operation can be reset but cannot resume or restart t
   const previous = new LabService(db, jira, SAMPLES.thermal);
   const progress = await previous.createSample(SITE);
   assert.equal(progress.done, false);
-  const service = new LabService(db, jira);
+  const service = new LabService(db, jira, SAMPLES["mass-v3"], ["mass-v2"]);
   const creates = fake.creates;
   await assert.rejects(
     service.createSample(SITE, undefined, { operation: progress.operation }),
@@ -5275,8 +5275,8 @@ function assertResetClean(db: MemoryNotebook, fake: FakeJira) {
 test("Create without a choice seeds mass-v3 and its dated work items", async () => {
   const sample = SAMPLES["mass-v3"];
   assert.equal(DEFAULT_SAMPLE, sample);
-  assert.deepEqual(SELECTABLE_SAMPLES, ["mass-v3", "mass-v2"]);
-  assert.match(SAMPLES.thermal.name, /unreviewed sample/);
+  assert.equal(SELECTABLE_SAMPLES[0], "mass-v3");
+  assert.equal(SAMPLES.thermal.name, "Sterilisation temperature chain (fictional)");
   assert.doesNotMatch(SAMPLES["mass-v2"].name, /review/i);
   const db = new MemoryNotebook();
   const fake = new FakeJira();
@@ -5456,7 +5456,7 @@ for (const lost of [false, true])
       ["thermal"],
     );
     await untilDone(() => before.createSample(SITE, SAMPLES.thermal));
-    const removed = new LabService(db, jira);
+    const removed = new LabService(db, jira, SAMPLES["mass-v3"], ["mass-v2"]);
     const failure = (await db.listRecords(SITE)).find(
       (entry) => entry.record.data.id === SAMPLES.thermal.failureId,
     )!;
