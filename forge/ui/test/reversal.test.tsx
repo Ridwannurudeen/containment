@@ -1822,7 +1822,8 @@ test("a released lot with a withdrawable customer draft stops escalating once no
   assert.equal(q2Hold.released, true);
   assert.equal(q2Hold.gate, "stale");
   assert.equal(q2Hold.obsoleteNotice?.mayWithdraw, true);
-  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const opened: string[] = [];
+  const view = render(<Panel data={data} openIssue={(key) => opened.push(key)} />);
   // Neither correction summary escalates a lot whose source no longer flags it.
   assert.ok(!view.container.querySelector(".decision-escalation"), "element is absent");
   assert.ok(!view.container.querySelector(".decision-delta-escalation"), "element is absent");
@@ -1834,11 +1835,18 @@ test("a released lot with a withdrawable customer draft stops escalating once no
   const row = view.container.querySelector('tr[data-lot-id="GP-26Q2"]') as HTMLElement;
   const gate = row.querySelector('[data-gate="stale"]') as HTMLElement;
   assert.equal(gate.dataset.state, undefined);
-  assert.match(gate.textContent ?? "", /no longer flags the lot/i);
-  assert.match(gate.textContent ?? "", /Clear its stale hold/);
+  assert.equal(
+    gate.textContent,
+    "This source no longer flags the lot. Clear its stale hold from lot GP-26Q2.",
+  );
   const rowText = row.textContent ?? "";
   assert.doesNotMatch(rowText, /Escalate to Quality/);
   assert.match(rowText, /no longer flags this lot/);
+  assert.doesNotMatch(rowText, /Use Repair hold/);
+  assert.ok(within(row).queryByRole("button", { name: "Repair hold on lot GP-26Q2" }) === null);
+  const lotKey = data.lots.find(({ id }) => id === "GP-26Q2")!.issueKey!;
+  fireEvent.click(within(row).getByRole("button", { name: "Open lot GP-26Q2 to clear its stale hold" }));
+  assert.deepEqual(opened, [lotKey]);
   assert.doesNotMatch(rowText, /approval covers older evidence/);
   assert.match(
     rowText,
@@ -1868,6 +1876,67 @@ test("a released lot with a withdrawable customer draft stops escalating once no
   assert.ok(!lotView.container.querySelector('.advisory[data-state="released-stale"]'), "element is absent");
   assert.doesNotMatch(lotView.container.textContent ?? "", /Escalate to Quality/);
   assert.match(lotView.container.textContent ?? "", /no longer flags this lot/);
+  assert.ok(lotView.getByRole("button", { name: `Clear stale hold from ${source.calibrationId} on lot GP-26Q2` }));
+});
+
+test("an unreleased human hold whose source no longer flags the lot points to the lot panel to clear the stale hold", async () => {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const reportBefore = snapshotReport(initial);
+  const q2 = f.lotIssueId("GP-26Q2");
+  await f.db.putContainment(SITE, {
+    version: 1,
+    lotId: "GP-26Q2",
+    lotIssueId: q2,
+    hold: {
+      calibrationIssueId: f.failureIssueId,
+      hash: reportBefore.hash,
+      revision: initial.revision,
+      calculationSemanticsVersion: reportBefore.calculationSemanticsVersion,
+      generation: "human-hold-q2",
+      by: "fictional-holder-account",
+      ready: true,
+      privateEvidence: true,
+    },
+  });
+  const saved = await f.service.saveMeasurements(
+    SITE,
+    initial.revision,
+    exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  assert.ok(!("measurementSave" in saved));
+  const data = await panelData(f);
+  assert.equal(data.report!.held.includes("GP-26Q2"), false);
+  assert.equal(data.report!.customers.some(({ lots }) => lots.includes("GP-26Q2")), false);
+  const q2Hold = data.containment!.holds.find((hold) => hold.lotId === "GP-26Q2")!;
+  assert.equal(q2Hold.released, false);
+  assert.equal(q2Hold.evidenceStale, true);
+  assert.equal(q2Hold.gate, "stale");
+  const opened: string[] = [];
+  const view = render(<Panel data={data} openIssue={(key) => opened.push(key)} onContainment={() => {}} />);
+  const row = view.container.querySelector('tr[data-lot-id="GP-26Q2"]') as HTMLElement;
+  assert.equal(
+    within(row).getByText(/no longer flags the lot/).textContent,
+    "This source no longer flags the lot. Clear its stale hold from lot GP-26Q2.",
+  );
+  const rowText = row.textContent ?? "";
+  assert.doesNotMatch(rowText, /Use Repair hold/);
+  assert.doesNotMatch(rowText, /A different person/);
+  assert.ok(within(row).queryByRole("button", { name: "Repair hold on lot GP-26Q2" }) === null);
+  const lotKey = data.lots.find(({ id }) => id === "GP-26Q2")!.issueKey!;
+  fireEvent.click(within(row).getByRole("button", { name: "Open lot GP-26Q2 to clear its stale hold" }));
+  assert.deepEqual(opened, [lotKey]);
+  view.unmount();
+  const lotPanel = await f.service.panel(
+    SITE,
+    q2,
+    undefined,
+    undefined,
+    { readIssue: async (id: string) => f.jira.issue(id), actor: JUDGE },
+  );
+  const source = lotPanel.lotContext!.sources[0];
+  assert.equal(source.clearable, true);
+  const lotView = render(<Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />);
   assert.ok(lotView.getByRole("button", { name: `Clear stale hold from ${source.calibrationId} on lot GP-26Q2` }));
 });
 

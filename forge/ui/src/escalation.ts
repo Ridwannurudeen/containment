@@ -1,8 +1,13 @@
 import type { LookBackReport } from "../../../shared/engine.ts";
 
+/** Headline of the exact council wording shown wherever a released lot's stale evidence still needs review. */
+export const RELEASE_ESCALATION_LABEL =
+  "This lot is in a release status. Its current evidence requires review.";
+/** Action summary of the exact council wording. */
+export const RELEASE_ESCALATION_SUMMARY =
+  "Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
 /** Exact council wording shown wherever a released lot's stale evidence still needs review. */
-export const RELEASE_ESCALATION =
-  "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
+export const RELEASE_ESCALATION = `${RELEASE_ESCALATION_LABEL} ${RELEASE_ESCALATION_SUMMARY}`;
 
 /** The four facts that decide a lot's or source's review guidance. */
 export interface ReviewFacts {

@@ -10,7 +10,7 @@ import { isReleaseStatus, type OnsetCalibration } from "../../src/records.ts";
 import type { CorrectionView } from "../../src/reversal.ts";
 import type { LabView } from "../../src/service.ts";
 import { correctedExport } from "./corrected-export.ts";
-import { reportFlagsLot, reviewGuidance } from "./escalation.ts";
+import { reviewGuidance } from "./escalation.ts";
 import type { PanelData } from "./Panel.tsx";
 
 export type State = "done" | "current" | "next" | "unknown" | "earlier" | "elsewhere" | "check" | "checking";
@@ -383,11 +383,8 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     });
   const savedOnsetRecovery = recoveries.find(({ deviation }) => deviation === "different-onset");
   const nextAction = savedOnsetRecovery?.next ?? current.action;
-  const flaggedNow = source
-    ? source.readings.length > 0 && !source.clearable
-    : report ? reportFlagsLot(report, "GP-26Q4") : false;
   const staleWording = stale
-    ? reviewGuidance({ released: released === true, flagged: flaggedNow, evidence: "stale", signed }).stale
+    ? reviewGuidance({ released: false, flagged: false, evidence: "stale", signed }).stale
     : undefined;
   const approvalEvidence = staleWording ?? (approved === undefined ? "Approval is unknown in this view." :
     approved ? "Approval is current on the loaded evidence." : "Current evidence has no approval.");

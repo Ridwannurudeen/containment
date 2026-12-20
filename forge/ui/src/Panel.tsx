@@ -1858,11 +1858,12 @@ export function Panel({
           }) : undefined;
           const releasedStale = released && guidance?.escalate === true;
           const staleClear = guidance?.clear === true;
+          const lotKey = staleClear && data.lots.find(({ id }) => id === lotId)?.issueKey;
           const gateText = state?.gate
             ? releasedStale
               ? RELEASE_ESCALATION
               : staleClear
-                ? "This source no longer flags the lot. Clear its stale hold."
+                ? `This source no longer flags the lot. Clear its stale hold from lot ${lotId}.`
                 : (released ? RELEASED_GATE_TEXT : GATE_TEXT)[state.gate]
             : undefined;
           const clearedDraft = state?.obsoleteNotice?.mayWithdraw || state?.obsoleteNotice?.resumeRevision ||
@@ -1928,17 +1929,29 @@ export function Panel({
                 </p>
               )}
               <div className="actions">
-                <button
-                  type="button"
-                  aria-label={`${state?.held ? "Repair hold on" : "Hold"} lot ${lotId}`}
-                  disabled={!onContainment || !state}
-                  aria-disabled={actionsBlocked || !onContainment || !state}
-                  onClick={() => {
-                    if (!actionsBlocked) onContainment?.("holdLot", lotId);
-                  }}
-                >
-                  {state?.held ? "Repair hold" : "Hold"}
-                </button>
+                {staleClear && lotKey && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={busy}
+                    onClick={() => openIssue(lotKey)}
+                  >
+                    Open lot {lotId} to clear its stale hold
+                  </button>
+                )}
+                {!staleClear && (
+                  <button
+                    type="button"
+                    aria-label={`${state?.held ? "Repair hold on" : "Hold"} lot ${lotId}`}
+                    disabled={!onContainment || !state}
+                    aria-disabled={actionsBlocked || !onContainment || !state}
+                    onClick={() => {
+                      if (!actionsBlocked) onContainment?.("holdLot", lotId);
+                    }}
+                  >
+                    {state?.held ? "Repair hold" : "Hold"}
+                  </button>
+                )}
                 {!clearedDraft && state?.noticeUnresolved !== "unknown" && <button
                   type="button"
                   aria-label={`Draft notice for lot ${lotId}`}
@@ -1959,7 +1972,7 @@ export function Panel({
                     }
                     aria-disabled={actionsBlocked || !onContainment || !state.maySign}
                     aria-describedby={
-                      !state.maySign && !state.approved && state.reason
+                      !staleClear && !state.maySign && !state.approved && state.reason
                         ? `${reasonId}-${lotId}`
                         : undefined
                     }
@@ -1984,6 +1997,7 @@ export function Panel({
                 {state && noticeHistory(state)}
               </div>
               {state?.held &&
+                !staleClear &&
                 !state.maySign &&
                 !state.approved &&
                 state.reason && (

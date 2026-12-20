@@ -1,6 +1,6 @@
 import { useId } from "react";
 import type { LotContext } from "../../src/service.ts";
-import { reviewGuidance } from "./escalation.ts";
+import { RELEASE_ESCALATION_LABEL, RELEASE_ESCALATION_SUMMARY, reviewGuidance } from "./escalation.ts";
 
 type Source = LotContext["sources"][number];
 
@@ -170,12 +170,10 @@ export function ReleaseBlockers({ lot, released = false }: { lot: LotContext; re
       signed: source.priorApproval === true,
     }).escalate);
   const headline = HEADLINE[readiness];
-  const label = escalate
-    ? "This lot is in a release status. Its current evidence requires review."
-    : headline.label;
+  const label = escalate ? RELEASE_ESCALATION_LABEL : headline.label;
   let summary = headline.text;
   if (escalate)
-    summary = "Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
+    summary = RELEASE_ESCALATION_SUMMARY;
   else if (released && readiness === "blocked")
     summary = "Review the outstanding evidence requirements for this lot.";
   else if (released && readiness === "unchecked")
