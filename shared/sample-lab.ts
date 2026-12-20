@@ -327,6 +327,23 @@ export function massV3Correction(savedOnset?: string) {
   if (!savedOnset) return MASS_V3_CORRECTIONS;
   if (savedOnset === MASS_V3_JULY_ONSET) return MASS_V3_ONSET_CORRECTIONS;
 }
+export function massV3CorrectionPair(lab: Lab, original: Lab) {
+  const pair = MASS_V3_CORRECTIONS.map(([id, value]) => {
+    const row = lab.measurements.find((entry) => entry.id === id);
+    const before = original.measurements.find((entry) => entry.id === id)!;
+    return { row, before, value };
+  });
+  const available = pair.every(({ row, before }) =>
+    row && row.instrumentId === before.instrumentId && row.at === before.at &&
+    row.lot === before.lot &&
+    lab.instruments.find(({ id }) => id === row.instrumentId)?.unit === "mg",
+  );
+  const corrected = !available ? undefined :
+    pair.every(({ row, value }) => row!.value === value) ? true :
+      pair.every(({ row, before }) => row!.value === before.value) ? false : undefined;
+  return { pair, corrected };
+}
+
 const V3_CUSTOMERS = [
   "Fictional Customer A",
   "Fictional Customer B",
