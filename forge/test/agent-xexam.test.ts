@@ -3066,109 +3066,78 @@ for (const [label, clearLimit, expectedFlags] of [
 }
 
 test("released lot guidance agrees across Rovo and the panels on escalate versus clear", async () => {
-  const states: {
-    label: string;
-    clearLimit: "REF-01" | "all";
-    holds: { key: "LAB-3" | "LAB-4"; state: "current" | "stale-signed" | "stale-unsigned" }[];
-    expected: "escalate" | "clear" | "none";
-  }[] = [
-    {
-      label: "flagged source with stale signed hold",
-      clearLimit: "REF-01",
-      holds: [{ key: "LAB-3", state: "stale-signed" }],
-      expected: "escalate",
-    },
-    {
-      label: "flagged source with stale unsigned hold",
-      clearLimit: "REF-01",
-      holds: [{ key: "LAB-3", state: "stale-unsigned" }],
-      expected: "escalate",
-    },
-    {
-      label: "only unflagged source with stale signed hold",
-      clearLimit: "all",
-      holds: [{ key: "LAB-4", state: "stale-signed" }],
-      expected: "clear",
-    },
-    {
-      label: "only unflagged source with stale unsigned hold",
-      clearLimit: "all",
-      holds: [{ key: "LAB-4", state: "stale-unsigned" }],
-      expected: "clear",
-    },
-    {
-      label: "flagged source current and unflagged source stale signed",
-      clearLimit: "REF-01",
-      holds: [
-        { key: "LAB-3", state: "current" },
-        { key: "LAB-4", state: "stale-signed" },
-      ],
-      expected: "clear",
-    },
-    {
-      label: "flagged source current and unflagged source stale unsigned",
-      clearLimit: "REF-01",
-      holds: [
-        { key: "LAB-3", state: "current" },
-        { key: "LAB-4", state: "stale-unsigned" },
-      ],
-      expected: "clear",
-    },
-    {
-      label: "flagged source current with no stale hold",
-      clearLimit: "REF-01",
-      holds: [{ key: "LAB-3", state: "current" }],
-      expected: "none",
-    },
+  const flagPatterns: [string, "BAL-01" | "REF-01" | "all" | undefined][] = [
+    ["both sources flag", undefined],
+    ["only LAB-3 flags", "REF-01"],
+    ["only LAB-4 flags", "BAL-01"],
+    ["neither source flags", "all"],
   ];
-  for (const entry of states) {
-    const app = twoCauseFixture({ clearLimit: entry.clearLimit });
+  let cases = 0;
+  for (const [pattern, clearLimit] of flagPatterns) {
+    const app = twoCauseFixture({ clearLimit });
     const runs = {
       "LAB-3": await runTwoCause(app, "LAB-3"),
       "LAB-4": await runTwoCause(app, "LAB-4"),
     };
-    const holds = entry.holds.map(({ key, state }) => twoCauseHold(key, runs[key], {
-      ...(state === "current" ? { signer: MATRIX_REVIEWER } : {}),
-      ...(state === "stale-signed" ? { signer: MATRIX_REVIEWER, hash: "0".repeat(64) } : {}),
-      ...(state === "stale-unsigned" ? { hash: "0".repeat(64) } : {}),
-    }));
-    const [primary, additional] = holds;
-    assert(primary);
-    setTwoCauseHold(app, twoCauseContainment(primary, additional), entry.holds[0].key);
-    app.items.get("301")!.fields.status.name = "Done";
-    const { lotContext: panel } = await app.service.panel(SITE, "301", undefined, undefined, {
-      actor: MATRIX_REVIEWER,
-      readIssue: (id) => app.user.issue(id),
-    });
-    assert(panel, entry.label);
-    const panelGuidance = panel.sources.map((source) => reviewGuidance({
-      released: true,
-      flagged: source.readings.length > 0 && !source.clearable,
-      evidence: source.approval === "stale" ? "stale" : "current",
-      signed: source.priorApproval === true,
-    }));
-    const panelKind = panelGuidance.some(({ escalate }) => escalate)
-      ? "escalate"
-      : panelGuidance.some(({ clear }) => clear)
-        ? "clear"
-        : "none";
-    for (const issueId of TWO_CAUSE_KEYS) {
-      const action = (await explainTwoCause(app, issueId, runs[issueId], MATRIX_REVIEWER)).requiredAction;
-      const rovoKind = action.code === "escalate-release-review"
-        ? "escalate"
-        : action.code === "clear-stale-hold"
-          ? "clear"
-          : action.code === "none-outstanding" ? "none" : action.code;
-      const label = `${entry.label} ${issueId}`;
-      assert.equal(rovoKind, panelKind, label);
-      assert.equal(panelKind, entry.expected, label);
-      if (rovoKind === "escalate") {
-        assert.equal(action.summary, RELEASED_LOT_ESCALATION, label);
-      } else {
-        assert(!action.summary.includes(RELEASED_LOT_ESCALATION), label);
+    for (const [firstLabel, firstState] of matrixHoldStates) {
+      for (const [secondLabel, secondState] of matrixHoldStates) {
+        const states = { "LAB-3": firstState, "LAB-4": secondState };
+        const labels = { "LAB-3": firstLabel, "LAB-4": secondLabel };
+        const lotItem = app.items.get("301")!;
+        app.holds.clear();
+        lotItem.fields.labels = lotItem.fields.labels.filter((label) => label !== HELD_LABEL);
+        delete lotItem.properties!["asfound-containment"];
+        const keys = (["LAB-3", "LAB-4"] as const).filter((key) => states[key] !== null);
+        if (keys.length) {
+          const holdOf = (key: TwoCauseKey) => twoCauseHold(key, runs[key], states[key] ?? {});
+          const primaryKey = keys[0];
+          const additionalKey = keys[1];
+          setTwoCauseHold(
+            app,
+            twoCauseContainment(holdOf(primaryKey), additionalKey ? holdOf(additionalKey) : undefined),
+            primaryKey,
+          );
+        }
+        lotItem.fields.status = { name: "Done" };
+        const { lotContext: panel } = await app.service.panel(SITE, "301", undefined, undefined, {
+          actor: MATRIX_REVIEWER,
+          readIssue: (id) => app.user.issue(id),
+        });
+        assert(panel);
+        const panelGuidance = panel.sources.map((source) => reviewGuidance({
+          released: true,
+          flagged: source.readings.length > 0 && !source.clearable,
+          evidence: source.approval === "stale" ? "stale" : "current",
+          signed: source.priorApproval === true,
+        }));
+        const panelKind = panelGuidance.some(({ escalate }) => escalate)
+          ? "escalate"
+          : panelGuidance.some(({ clear }) => clear)
+            ? "clear"
+            : "none";
+        const label = `${pattern}: LAB-3 ${labels["LAB-3"]}, LAB-4 ${labels["LAB-4"]}`;
+        for (const issueId of TWO_CAUSE_KEYS) {
+          const action = (await explainTwoCause(app, issueId, runs[issueId], MATRIX_REVIEWER)).requiredAction;
+          const rovoKind = action.code === "escalate-release-review"
+            ? "escalate"
+            : action.code === "clear-stale-hold"
+              ? "clear"
+              : action.code === "none-outstanding" ? "none" : action.code;
+          assert.equal(rovoKind, panelKind, `${label} ${issueId}`);
+          if (rovoKind === "escalate") {
+            assert.equal(action.summary, RELEASED_LOT_ESCALATION, `${label} ${issueId}`);
+          } else {
+            assert(!action.summary.includes(RELEASED_LOT_ESCALATION), `${label} ${issueId}`);
+          }
+          if (rovoKind === "clear") {
+            assert.match(action.summary, /^Jira already shows this lot in a release status\./, `${label} ${issueId}`);
+          }
+        }
+        cases += 1;
       }
     }
   }
+  assert.equal(cases, 4 * matrixHoldStates.length * matrixHoldStates.length);
 });
 
 test("RL-24: a two-cause lot names the held and missing sources from either key", async () => {

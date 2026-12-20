@@ -778,6 +778,20 @@ test("release readiness agrees with validateRelease on each parity state", async
   ]);
 });
 
+test("a released lot flagged with no hold escalates with the exact council sentence", async () => {
+  const world = await v3World();
+  const lotId = "GP-26Q4";
+  world.items.get(lotIssueIdOf(world.records, lotId))!.fields.status = { name: "Done" };
+  const { context } = await readiness(world, lotId);
+  const view = render(<ReleaseBlockers released lot={context} />);
+  const content = view.container.textContent!;
+  assert.equal(
+    Array.from(view.getByRole("region").querySelectorAll("p")).find((p) => p.textContent?.includes("Escalate to Quality"))?.textContent,
+    "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.",
+  );
+  assert.match(content, /To do: Place a hold for CAL-\S+, which flags lot GP-26Q4 with no hold recorded\./);
+});
+
 test("the hero correction visibly turns lot GP-26Q4 from met to blocked by its stale approval", async () => {
   const world = await heroWorld();
   const before = await readiness(world, "GP-26Q4");
