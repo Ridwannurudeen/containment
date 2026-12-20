@@ -19,6 +19,7 @@ import {
 import type { MappedRecord } from "../../src/database.ts";
 import { SAMPLE_LABEL, commentBody, type JiraIssue } from "../../src/jira.ts";
 import { correctionKey, correctionOutboxKey } from "../../src/onset-key.ts";
+import { EvidenceUnavailable } from "../../src/read-auth.ts";
 import type { SiteSettings } from "../../src/records.ts";
 import {
   addCorrectionRecords,
@@ -74,6 +75,7 @@ const SETTINGS: SiteSettings = {
   policy: "step",
   writeBack: "system",
   recordsMode: "jira",
+  releaseStatus: "Done",
 };
 /** Writes Jira would receive; reads stay out of this list. */
 const JIRA_READS = new Set(["issue", "findSample", "findComment", "transitions"]);
@@ -104,6 +106,7 @@ function heroFixture() {
   const checks = base.checks ?? [];
   const states = new Map<string, ContainmentRecord>();
   const settings: SiteSettings = { ...SETTINGS };
+  const statuses = new Map<string, { name: string; id?: string }>();
   const extraIssues = new Map<string, JiraIssue>();
   const comments: { issueId: string; text: string; author?: string }[] = [];
   let notices = 0;
@@ -123,7 +126,7 @@ function heroFixture() {
         key: entry.issueKey!,
         fields: {
           project: { id: SETTINGS.projectId },
-          status: { name: state?.hold ? "Held" : "Open" },
+          status: statuses.get(id) ?? { name: state?.hold ? "Held" : "Open" },
           labels: [SAMPLE_LABEL, ...(state?.hold ? [HELD_LABEL] : [])],
           issuelinks: records.flatMap((item) =>
             item.record.kind === "instrument"
@@ -337,11 +340,16 @@ function heroFixture() {
     records.find(
       (entry) => entry.record.kind === "lot" && entry.record.data.id === lotId,
     )!.issueId!;
+  const setLotStatus = (lotId: string, status: { name: string; id?: string }) => {
+    statuses.set(lotIssueId(lotId), status);
+  };
   return {
     records,
     failureIssueId,
     states,
+    statuses,
     settings,
+    setLotStatus,
     extraIssues,
     db,
     jira,
@@ -478,6 +486,78 @@ async function runHero() {
     reportBefore,
     reportAfter,
     signedAt: signedAt!,
+    noticeKey: drafted.noticeIssueKey!,
+    view,
+  };
+}
+
+/**
+ * The released walkthrough: the fictional technician's hold on GP-26Q4 is
+ * approved on the original evidence, a draft notice is written for its
+ * customer, the lot reaches Done and the transition settles, and only then
+ * the saved 03 and 20 exchange applies the correction.
+ */
+async function runReleasedHero() {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const reportBefore = snapshotReport(initial);
+  const q4 = f.lotIssueId("GP-26Q4");
+  await f.db.putContainment(SITE, {
+    version: 1,
+    lotId: "GP-26Q4",
+    lotIssueId: q4,
+    hold: {
+      calibrationIssueId: f.failureIssueId,
+      hash: reportBefore.hash,
+      revision: initial.revision,
+      calculationSemanticsVersion: reportBefore.calculationSemanticsVersion,
+      generation: "fixture-hold-1",
+      by: FIXTURE_HOLDER,
+      ready: true,
+      privateEvidence: true,
+    },
+  });
+  const approved = await f.containment.sign(
+    SITE,
+    f.failureIssueId,
+    "GP-26Q4",
+    reportBefore.hash,
+    JUDGE,
+    undefined,
+    initial.revision,
+  );
+  assert.equal(approved.approved, true);
+  const drafted = await f.containment.draftNotice(
+    SITE,
+    f.failureIssueId,
+    "GP-26Q4",
+    reportBefore.hash,
+    JUDGE,
+    undefined,
+    initial.revision,
+  );
+  assert.ok(drafted.noticeIssueKey);
+  // The lot reaches Done and the transition settles before the correction.
+  f.setLotStatus("GP-26Q4", { name: "Done", id: "31" });
+  const beforeCorrection = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
+  const releasedBefore = beforeCorrection.holds.find((hold) => hold.lotId === "GP-26Q4")!;
+  assert.equal(releasedBefore.released, true);
+  assert.equal(releasedBefore.gate, "approved");
+  const saved = await f.service.saveMeasurements(
+    SITE,
+    initial.revision,
+    exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  assert.ok(!("measurementSave" in saved));
+  const afterSave = await f.service.readSnapshot(SITE);
+  const reportAfter = snapshotReport(afterSave);
+  const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
+  return {
+    f,
+    initial,
+    afterSave,
+    reportBefore,
+    reportAfter,
     noticeKey: drafted.noticeIssueKey!,
     view,
   };
@@ -1531,4 +1611,644 @@ test("N4: a failed save preflight with a passing fallback validation still stage
   const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
   assert.equal(view.corrections?.length, 1);
   assert.equal(f.states.get(outboxKey)?.pendingCorrections, undefined);
+});
+
+// ---- Post-release correction escalation (calibration summary, affected-lot guidance and attribution) ----
+
+const ESCALATION_HEADLINE = "This lot is already in Done. Its hold or approval covers older evidence.";
+const ESCALATION_STEPS =
+  "Escalate to Quality. Check whether the lot shipped, review affected customer drafts in the source calibrations and reassess the hold against the current evidence. Withdraw obsolete drafts where available.";
+
+test("after approval, release to Done and a correction, both Jira panels show the escalation state", async () => {
+  const hero = await runReleasedHero();
+  const data = await panelData(hero.f);
+  const q4 = data.containment!.holds.find((hold) => hold.lotId === "GP-26Q4")!;
+  assert.equal(q4.released, true);
+  assert.equal(q4.gate, "stale");
+
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  // Failed calibration panel: the decision headline stays, with the review state under it.
+  const heading = view.container.querySelector(".failure-heading")!;
+  const decision = heading.querySelector(".decision-headline")!;
+  assert.equal(
+    decision.textContent,
+    "16 readings still need review. But Fictional Customer B leaves review, Fictional Customer C remains in review and GP-26Q4's approval no longer covers the corrected evidence. See what the correction changed",
+  );
+  const topEscalation = heading.querySelector(".decision-escalation") as HTMLElement | null;
+  assert.ok(topEscalation, "the escalation state is shown under the decision headline");
+  assert.equal(topEscalation.dataset.state, "released-stale");
+  assert.equal(
+    topEscalation.textContent,
+    "GP-26Q4 is already in Done. Its hold or approval covers older evidence. Escalate to Quality. Check whether the lot shipped, review affected customer drafts in the source calibrations and reassess the hold against the current evidence. Withdraw obsolete drafts where available.",
+  );
+
+  // Affected-lot guidance in the Lots and customers table.
+  const row = view.container.querySelector('tr[data-lot-id="GP-26Q4"]') as HTMLElement;
+  const gate = row.querySelector('[data-gate="stale"]') as HTMLElement;
+  assert.ok(gate, "the stale gate is shown for the released lot");
+  assert.equal(gate.dataset.state, "released-stale");
+  assert.equal(gate.textContent, `${ESCALATION_HEADLINE} ${ESCALATION_STEPS}`);
+  const rowText = row.textContent ?? "";
+  assert.match(rowText, /Already in Done · approval covers older evidence/);
+  assert.doesNotMatch(rowText, /Renew the hold before release|a new hold is needed/);
+  assert.match(rowText, /Source needing action: CAL-REF100G-NOV-FAILED\./);
+  assert.match(
+    rowText,
+    new RegExp(
+      `Customer draft ${hero.noticeKey} was written for older evidence\\. Review it\\.`,
+    ),
+  );
+  // This draft's flagged shipment association cannot be verified, so withdrawal is not offered.
+  assert.ok(within(row).getByRole("button", { name: `Open obsolete draft ${hero.noticeKey}` }));
+  assert.equal(within(row).queryByRole("button", { name: `Withdraw draft ${hero.noticeKey}` }), null);
+
+  // The correction record carries the same escalation, not the renewal line.
+  const record = view.getByRole("region", { name: "What the correction changed" });
+  const deltaEscalation = record.querySelector(".decision-delta-escalation") as HTMLElement | null;
+  assert.ok(deltaEscalation);
+  assert.equal(deltaEscalation.dataset.state, "released-stale");
+  assert.equal(
+    deltaEscalation.textContent,
+    "GP-26Q4 is already in Done. Its hold or approval covers older evidence. Escalate to Quality. Check whether the lot shipped, review affected customer drafts in the source calibrations and reassess the hold against the current evidence. Withdraw obsolete drafts where available.",
+  );
+  assert.equal(record.querySelector(".decision-delta-renew"), null);
+  // The original approval history stays intact on the record.
+  assert.match(record.textContent ?? "", /GP-26Q4: approval by an Atlassian account recorded/);
+  assert.match(record.textContent ?? "", /no longer covers the corrected evidence/);
+  view.unmount();
+
+  // Lot panel: the observed status and the same review state.
+  const lotPanel = await hero.f.service.panel(
+    SITE,
+    hero.f.lotIssueId("GP-26Q4"),
+    undefined,
+    undefined,
+    { readIssue: async (id: string) => hero.f.jira.issue(id), actor: JUDGE },
+  );
+  assert.equal(lotPanel.lotContext?.status, "Done");
+  const lotView = render(
+    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
+  );
+  const review = lotView.container.querySelector(
+    '.advisory[data-state="released-stale"]',
+  ) as HTMLElement | null;
+  assert.ok(review, "the lot panel shows the escalation review state");
+  const reviewText = review.textContent ?? "";
+  assert.match(reviewText, /This lot is already in Done\. Its hold or approval covers older evidence\./);
+  assert.match(
+    reviewText,
+    /Escalate to Quality\. Check whether the lot shipped, review affected customer drafts in the source calibrations and reassess the hold against the current evidence\. Withdraw obsolete drafts where available\./,
+  );
+  assert.match(reviewText, /Source needing action: CAL-REF100G-NOV-FAILED\./);
+  assert.match(lotView.container.textContent ?? "", /Jira status Done\./);
+  assert.doesNotMatch(reviewText, /Renew the hold|before renewed approval|before release/);
+  // Existing remediation controls remain available, and no action ran by itself.
+  assert.ok(
+    lotView.getByRole("button", {
+      name: /Repair hold for CAL-REF100G-NOV-FAILED on lot GP-26Q4/,
+    }),
+  );
+});
+
+
+test("a released lot with a withdrawable customer draft shows the draft review and withdrawal path", async () => {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const reportBefore = snapshotReport(initial);
+  const q2 = f.lotIssueId("GP-26Q2");
+  await f.db.putContainment(SITE, {
+    version: 1,
+    lotId: "GP-26Q2",
+    lotIssueId: q2,
+    hold: {
+      calibrationIssueId: f.failureIssueId,
+      hash: reportBefore.hash,
+      revision: initial.revision,
+      calculationSemanticsVersion: reportBefore.calculationSemanticsVersion,
+      generation: "fixture-hold-q2",
+      by: "fictional-holder-account",
+      ready: true,
+      privateEvidence: true,
+    },
+  });
+  const approved = await f.containment.sign(
+    SITE,
+    f.failureIssueId,
+    "GP-26Q2",
+    reportBefore.hash,
+    JUDGE,
+    undefined,
+    initial.revision,
+  );
+  assert.equal(approved.approved, true);
+  const drafted = await f.containment.draftNotice(
+    SITE,
+    f.failureIssueId,
+    "GP-26Q2",
+    reportBefore.hash,
+    JUDGE,
+    undefined,
+    initial.revision,
+  );
+  assert.ok(drafted.noticeIssueKey);
+  f.setLotStatus("GP-26Q2", { name: "Done", id: "31" });
+  const saved = await f.service.saveMeasurements(
+    SITE,
+    initial.revision,
+    exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  assert.ok(!("measurementSave" in saved));
+  const data = await panelData(f);
+  const q2Hold = data.containment!.holds.find((hold) => hold.lotId === "GP-26Q2")!;
+  assert.equal(q2Hold.released, true);
+  assert.equal(q2Hold.gate, "stale");
+  assert.equal(q2Hold.obsoleteNotice?.mayWithdraw, true);
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const row = view.container.querySelector('tr[data-lot-id="GP-26Q2"]') as HTMLElement;
+  const gate = row.querySelector('[data-gate="stale"]') as HTMLElement;
+  assert.equal(gate.dataset.state, "released-stale");
+  assert.equal(gate.textContent, `${ESCALATION_HEADLINE} ${ESCALATION_STEPS}`);
+  const rowText = row.textContent ?? "";
+  assert.match(rowText, /Already in Done · approval covers older evidence/);
+  assert.match(
+    rowText,
+    new RegExp(
+      `Customer draft ${drafted.noticeIssueKey} was written for older evidence\\. Review it and withdraw it if it no longer applies\\.`,
+    ),
+  );
+  assert.ok(within(row).getByRole("button", { name: `Withdraw draft ${drafted.noticeIssueKey}` }));
+  assert.doesNotMatch(rowText, /Renew the hold before release/);
+});
+
+test("an unreleased stale lot keeps release refusal and renewal guidance on both panels", async () => {
+  const hero = await runHero();
+  const data = await panelData(hero.f);
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const heading = view.container.querySelector(".failure-heading")!;
+  assert.match(
+    heading.querySelector(".decision-headline")!.textContent!,
+    /renew the hold and approval before release\./,
+  );
+  assert.equal(heading.querySelector(".decision-escalation"), null);
+  const row = view.container.querySelector('tr[data-lot-id="GP-26Q4"]') as HTMLElement;
+  const gate = row.querySelector('[data-gate="stale"]') as HTMLElement;
+  assert.equal(
+    gate.textContent,
+    "The hold or approval is for older evidence. Renew the hold before release.",
+  );
+  assert.equal(gate.dataset.state, undefined);
+  assert.match(row.textContent ?? "", /Held · older evidence, a new hold is needed/);
+  assert.doesNotMatch(view.container.textContent ?? "", /already in Done|Escalate to Quality/);
+  const record = view.getByRole("region", { name: "What the correction changed" });
+  assert.ok(record.querySelector(".decision-delta-renew"));
+  assert.equal(record.querySelector(".decision-delta-escalation"), null);
+  view.unmount();
+
+  const lotPanel = await hero.f.service.panel(
+    SITE,
+    hero.f.lotIssueId("GP-26Q4"),
+    undefined,
+    undefined,
+    { readIssue: async (id: string) => hero.f.jira.issue(id), actor: JUDGE },
+  );
+  const lotView = render(
+    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
+  );
+  assert.equal(
+    lotView.container.querySelector('.advisory[data-state="released-stale"]'),
+    null,
+  );
+  assert.doesNotMatch(lotView.container.textContent ?? "", /already in Done|Escalate to Quality/);
+  assert.match(lotView.container.textContent ?? "", /Release requirements are outstanding\./);
+  assert.match(lotView.container.textContent ?? "", /use Repair hold before renewed approval/);
+});
+
+test("a released lot with renewed valid approval receives no false escalation", async () => {
+  const hero = await runReleasedHero();
+  const repaired = await hero.f.containment.hold(
+    SITE,
+    hero.f.failureIssueId,
+    "GP-26Q4",
+    hero.reportAfter.hash,
+    JUDGE,
+    undefined,
+    hero.afterSave.revision,
+  );
+  assert.equal(repaired.gate, "awaiting-approval");
+  const approved = await hero.f.containment.sign(
+    SITE,
+    hero.f.failureIssueId,
+    "GP-26Q4",
+    hero.reportAfter.hash,
+    "fictional-second-approver",
+    undefined,
+    hero.afterSave.revision,
+  );
+  assert.equal(approved.approved, true);
+
+  const data = await panelData(hero.f);
+  const q4 = data.containment!.holds.find((hold) => hold.lotId === "GP-26Q4")!;
+  assert.equal(q4.gate, "approved");
+  assert.equal(q4.released, true);
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const heading = view.container.querySelector(".failure-heading")!;
+  assert.doesNotMatch(
+    heading.querySelector(".decision-headline")!.textContent!,
+    /renew the hold|already in Done|Escalate/,
+  );
+  assert.equal(heading.querySelector(".decision-escalation"), null);
+  const row = view.container.querySelector('tr[data-lot-id="GP-26Q4"]') as HTMLElement;
+  assert.equal(row.querySelector('[data-gate="stale"]'), null);
+  assert.match(
+    row.querySelector('[data-gate="approved"]')!.textContent!,
+    /Approval applies to this evidence only\./,
+  );
+  assert.doesNotMatch(
+    view.container.textContent ?? "",
+    /already in Done|Escalate to Quality|approval covers older evidence/,
+  );
+  const record = view.getByRole("region", { name: "What the correction changed" });
+  assert.equal(record.querySelector(".decision-delta-escalation"), null);
+  assert.equal(record.querySelector(".decision-delta-renew"), null);
+  view.unmount();
+
+  const lotPanel = await hero.f.service.panel(
+    SITE,
+    hero.f.lotIssueId("GP-26Q4"),
+    undefined,
+    undefined,
+    {
+      readIssue: async (id: string) => hero.f.jira.issue(id),
+      actor: "fictional-second-approver",
+    },
+  );
+  assert.equal(lotPanel.lotContext?.approval, "current");
+  const lotView = render(
+    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
+  );
+  assert.equal(
+    lotView.container.querySelector('.advisory[data-state="released-stale"]'),
+    null,
+  );
+  assert.doesNotMatch(lotView.container.textContent ?? "", /already in Done|Escalate to Quality/);
+  assert.match(
+    lotView.container.textContent ?? "",
+    /Second-person approval is current for the held source calibration\./,
+  );
+});
+
+test("restricted or missing evidence on a released stale lot shows an unknown state without disclosing hidden sources", async () => {
+  const hero = await runReleasedHero();
+  const hiddenIssue = hero.f.records.find(
+    (entry) => entry.record.kind === "instrument" && entry.record.data.id === "DOSE-01",
+  )!;
+  const lotPanel = await hero.f.service.panel(
+    SITE,
+    hero.f.lotIssueId("GP-26Q4"),
+    undefined,
+    undefined,
+    {
+      actor: JUDGE,
+      readIssue: async (id: string) => {
+        if (id === hiddenIssue.issueId) throw new EvidenceUnavailable();
+        return hero.f.jira.issue(id);
+      },
+    },
+  );
+  const lot = lotPanel.lotContext!;
+  assert.equal(lot.revision, undefined, "the restricted view binds to no Lab revision");
+  assert.equal(lot.approval, "stale");
+  assert.equal(lot.sources.length, 1, "hidden sources are not listed");
+  assert.equal(lot.sources[0].readingsUnavailable, true);
+  const lotView = render(
+    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
+  );
+  const unknown = lotView.container.querySelector(
+    '.advisory[data-state="unknown"]',
+  ) as HTMLElement | null;
+  assert.ok(unknown, "the restricted view shows an unknown review state");
+  const text = unknown.textContent ?? "";
+  assert.match(text, /This lot is already in Done\./);
+  assert.match(text, /Some source calibrations could not be checked in this view/);
+  assert.match(text, /cannot be confirmed/);
+  assert.match(text, /Ask someone who can view every source calibration for this lot/);
+  const whole = lotView.container.textContent ?? "";
+  assert.doesNotMatch(whole, /hidden|restricted/i);
+  assert.doesNotMatch(whole, new RegExp(`\\b${hiddenIssue.issueKey!}\\b`), "no hidden source is named");
+  assert.equal(whole.includes(hiddenIssue.issueId!), false, "no hidden source id is shown");
+  assert.doesNotMatch(whole, /Escalate to Quality|Check whether the lot shipped/);
+  assert.equal(
+    lotView.queryByRole("button", { name: /Repair hold|Approve release|Clear stale hold/ }),
+    null,
+    "no action is offered against evidence the viewer cannot bind to",
+  );
+});
+
+test("multiple calibration causes on a released lot remain independently represented", async () => {
+  const hero = await runReleasedHero();
+  const lotPanel = await hero.f.service.panel(
+    SITE,
+    hero.f.lotIssueId("GP-26Q4"),
+    undefined,
+    undefined,
+    { readIssue: async (id: string) => hero.f.jira.issue(id), actor: JUDGE },
+  );
+  const lot = lotPanel.lotContext!;
+  const stale = lot.sources[0];
+  assert.equal(stale.approval, "stale");
+  const current = {
+    ...stale,
+    issueId: "29999",
+    issueKey: "LAB-SECOND",
+    calibrationId: "CAL-SECOND-CAUSE",
+    approval: "current" as const,
+    approvedSource: true,
+    heldSource: true,
+    clearable: undefined,
+  };
+  lot.sources = [stale, current];
+  const view = render(
+    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
+  );
+  const review = view.container.querySelector(
+    '.advisory[data-state="released-stale"]',
+  ) as HTMLElement;
+  assert.ok(review);
+  assert.match(
+    review.textContent ?? "",
+    new RegExp(`Source needing action: ${stale.calibrationId}\\.`),
+  );
+  assert.doesNotMatch(review.textContent ?? "", /CAL-SECOND-CAUSE/);
+  const currentRegion = view.getByRole("region", { name: "Source calibration CAL-SECOND-CAUSE" });
+  assert.match(currentRegion.textContent ?? "", /Current approval covers this source\./);
+  assert.equal(
+    within(currentRegion).queryByRole("button", { name: /Repair hold|Approve release|Clear stale hold/ }),
+    null,
+  );
+  const staleRegion = view.getByRole("region", {
+    name: `Source calibration ${stale.calibrationId}`,
+  });
+  assert.match(
+    staleRegion.textContent ?? "",
+    /Its hold or approval is for older evidence\. Repair the hold on the corrected evidence, then a different person approves it\./,
+  );
+  assert.ok(
+    within(staleRegion).getByRole("button", {
+      name: new RegExp(`Repair hold for ${stale.calibrationId} on lot GP-26Q4`),
+    }),
+  );
+});
+
+test("a historical correction is not attributed to a later hold generation", async () => {
+  const hero = await runReleasedHero();
+  await hero.f.containment.hold(
+    SITE,
+    hero.f.failureIssueId,
+    "GP-26Q4",
+    hero.reportAfter.hash,
+    JUDGE,
+    undefined,
+    hero.afterSave.revision,
+  );
+  const approved = await hero.f.containment.sign(
+    SITE,
+    hero.f.failureIssueId,
+    "GP-26Q4",
+    hero.reportAfter.hash,
+    "fictional-second-approver",
+    undefined,
+    hero.afterSave.revision,
+  );
+  assert.equal(approved.approved, true);
+  const second = await hero.f.service.saveMeasurements(
+    SITE,
+    hero.afterSave.revision,
+    exchange(hero.afterSave, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  assert.ok(!("measurementSave" in second));
+  const data = await panelData(hero.f);
+  const q4 = data.containment!.holds.find((hold) => hold.lotId === "GP-26Q4")!;
+  assert.equal(q4.released, true);
+  assert.equal(q4.gate, "stale");
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const cards = [
+    ...view
+      .getByRole("region", { name: "What the correction changed" })
+      .querySelectorAll("article.correction-card"),
+  ];
+  assert.equal(cards.length, 2);
+  assert.ok(
+    cards[0].querySelector(".decision-delta-escalation"),
+    "the latest correction escalates the approval it made stale",
+  );
+  assert.equal(
+    cards[1].querySelector(".decision-delta-escalation"),
+    null,
+    "the earlier correction is not attributed to the later hold generation",
+  );
+  assert.equal(cards[1].querySelector(".decision-delta-renew"), null);
+});
+
+test("exact restoration, hold replacement and renewed approval each produce the correct current state", async () => {
+  // Exact restoration: correcting back to the approved evidence makes the original hold current again.
+  const restoredHero = await runReleasedHero();
+  const back = await restoredHero.f.service.saveMeasurements(
+    SITE,
+    restoredHero.afterSave.revision,
+    exchange(restoredHero.afterSave, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  assert.ok(!("measurementSave" in back));
+  const restoredData = await panelData(restoredHero.f);
+  const restoredQ4 = restoredData.containment!.holds.find((hold) => hold.lotId === "GP-26Q4")!;
+  assert.equal(restoredQ4.released, true);
+  assert.equal(restoredQ4.gate, "approved");
+  const restoredView = render(<Panel data={restoredData} openIssue={() => {}} />);
+  assert.equal(restoredView.container.querySelector(".decision-escalation"), null);
+  assert.equal(restoredView.container.querySelector(".decision-delta-escalation"), null);
+  assert.equal(restoredView.container.querySelector(".decision-delta-renew"), null);
+  assert.match(
+    restoredView.container.querySelector('tr[data-lot-id="GP-26Q4"] [data-gate="approved"]')!
+      .textContent!,
+    /Approval applies to this evidence only\./,
+  );
+  restoredView.unmount();
+
+  // Hold replacement: a new hold on the corrected evidence awaits approval and does not escalate.
+  const replacedHero = await runReleasedHero();
+  const replaced = await replacedHero.f.containment.hold(
+    SITE,
+    replacedHero.f.failureIssueId,
+    "GP-26Q4",
+    replacedHero.reportAfter.hash,
+    JUDGE,
+    undefined,
+    replacedHero.afterSave.revision,
+  );
+  assert.equal(replaced.gate, "awaiting-approval");
+  const replacedData = await panelData(replacedHero.f);
+  const replacedQ4 = replacedData.containment!.holds.find((hold) => hold.lotId === "GP-26Q4")!;
+  assert.equal(replacedQ4.released, true);
+  assert.equal(replacedQ4.gate, "awaiting-approval");
+  const replacedView = render(<Panel data={replacedData} openIssue={() => {}} />);
+  assert.equal(replacedView.container.querySelector(".decision-escalation"), null);
+  assert.equal(replacedView.container.querySelector(".decision-delta-escalation"), null);
+  assert.equal(replacedView.container.querySelector(".decision-delta-renew"), null);
+  assert.match(
+    replacedView.container.querySelector('tr[data-lot-id="GP-26Q4"] [data-gate="awaiting-approval"]')!
+      .textContent!,
+    /A different person must approve the hold\./,
+  );
+  replacedView.unmount();
+  const replacedPanel = await replacedHero.f.service.panel(
+    SITE,
+    replacedHero.f.lotIssueId("GP-26Q4"),
+    undefined,
+    undefined,
+    { readIssue: async (id: string) => replacedHero.f.jira.issue(id), actor: JUDGE },
+  );
+  assert.equal(replacedPanel.lotContext?.approval, "awaiting");
+  const replacedLotView = render(
+    <Panel data={replacedPanel} openIssue={() => {}} onLotAction={() => {}} />,
+  );
+  assert.equal(
+    replacedLotView.container.querySelector('.advisory[data-state="released-stale"]'),
+    null,
+  );
+  assert.match(
+    replacedLotView.container.textContent ?? "",
+    /The hold needs approval from a different person\./,
+  );
+  assert.match(
+    replacedLotView.container.textContent ?? "",
+    /The current evidence does not have valid approval for every source calibration\./,
+  );
+  replacedLotView.unmount();
+
+  // Renewed approval: a different person approves the new hold on the corrected evidence.
+  const renewed = await replacedHero.f.containment.sign(
+    SITE,
+    replacedHero.f.failureIssueId,
+    "GP-26Q4",
+    replacedHero.reportAfter.hash,
+    "fictional-second-approver",
+    undefined,
+    replacedHero.afterSave.revision,
+  );
+  assert.equal(renewed.approved, true);
+  const renewedData = await panelData(replacedHero.f);
+  const renewedQ4 = renewedData.containment!.holds.find((hold) => hold.lotId === "GP-26Q4")!;
+  assert.equal(renewedQ4.released, true);
+  assert.equal(renewedQ4.gate, "approved");
+  const renewedView = render(<Panel data={renewedData} openIssue={() => {}} />);
+  assert.equal(renewedView.container.querySelector(".decision-escalation"), null);
+  assert.equal(renewedView.container.querySelector(".decision-delta-escalation"), null);
+  assert.equal(renewedView.container.querySelector(".decision-delta-renew"), null);
+  assert.match(
+    renewedView.container.querySelector('tr[data-lot-id="GP-26Q4"] [data-gate="approved"]')!
+      .textContent!,
+    /Approval applies to this evidence only\./,
+  );
+});
+
+test("reading the escalation on both panels makes no Jira write and changes no stored data", async () => {
+  const hero = await runReleasedHero();
+  const statesBefore = structuredClone([...hero.f.states.entries()]);
+  const writesBefore = hero.f.dataWrites();
+  hero.f.resetCalls();
+  const data = await panelData(hero.f);
+  const lotPanel = await hero.f.service.panel(
+    SITE,
+    hero.f.lotIssueId("GP-26Q4"),
+    undefined,
+    undefined,
+    { readIssue: async (id: string) => hero.f.jira.issue(id), actor: JUDGE },
+  );
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const lotView = render(
+    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
+  );
+  assert.ok(view.container.querySelector(".decision-delta-escalation"));
+  assert.ok(view.container.querySelector(".decision-escalation"));
+  assert.ok(lotView.container.querySelector('.advisory[data-state="released-stale"]'));
+  assert.equal(hero.f.jiraWrites(), 0, "no Jira write");
+  assert.equal(hero.f.dataWrites(), writesBefore, "no stored data write");
+  assert.deepEqual([...hero.f.states.entries()], statesBefore, "stored containment state is unchanged");
+});
+
+test("delayed or reordered Jira release events do not produce false claims", async () => {
+  const hero = await runHero();
+  // Delayed: the correction lands while the lot is not observed in a release status.
+  const delayed = await panelData(hero.f);
+  const q4Delayed = delayed.containment!.holds.find((hold) => hold.lotId === "GP-26Q4")!;
+  assert.equal(q4Delayed.released, undefined);
+  assert.equal(q4Delayed.gate, "stale");
+  const delayedView = render(<Panel data={delayed} openIssue={() => {}} />);
+  assert.equal(delayedView.container.querySelector(".decision-escalation"), null);
+  assert.equal(delayedView.container.querySelector(".decision-delta-escalation"), null);
+  assert.match(
+    delayedView.container.querySelector(".decision-delta-renew")!.textContent!,
+    /renew the hold and approval before release\./,
+  );
+  delayedView.unmount();
+
+  // Reordered: a release event observed after the correction, while the approval was already stale.
+  hero.f.setLotStatus("GP-26Q4", { name: "Done", id: "31" });
+  const reordered = await panelData(hero.f);
+  const q4Reordered = reordered.containment!.holds.find((hold) => hold.lotId === "GP-26Q4")!;
+  assert.equal(q4Reordered.released, true);
+  const reorderedView = render(<Panel data={reordered} openIssue={() => {}} />);
+  const escalation = reorderedView.container.querySelector(".decision-escalation")!;
+  const text = escalation.textContent ?? "";
+  assert.match(text, /already in Done\. Its hold or approval covers older evidence\./);
+  // It asks the reviewer to check shipment; it never claims the lot shipped or when the release happened.
+  assert.doesNotMatch(
+    text,
+    /\b(already shipped|was shipped|shipped before|shipped after|released before|released after|recall|permanent)\b/i,
+  );
+  assert.doesNotMatch(text, /[\u2013\u2014]/);
+  reorderedView.unmount();
+  const reorderedPanel = await hero.f.service.panel(
+    SITE,
+    hero.f.lotIssueId("GP-26Q4"),
+    undefined,
+    undefined,
+    { readIssue: async (id: string) => hero.f.jira.issue(id), actor: JUDGE },
+  );
+  assert.equal(reorderedPanel.lotContext?.status, "Done");
+  const reorderedLotView = render(
+    <Panel data={reorderedPanel} openIssue={() => {}} onLotAction={() => {}} />,
+  );
+  assert.ok(reorderedLotView.container.querySelector('.advisory[data-state="released-stale"]'));
+  reorderedLotView.unmount();
+
+  // The release guard moves the item back: the next read observes that and stops escalating.
+  hero.f.setLotStatus("GP-26Q4", { name: "Held" });
+  const reverted = await panelData(hero.f);
+  assert.equal(
+    reverted.containment!.holds.find((hold) => hold.lotId === "GP-26Q4")!.released,
+    undefined,
+  );
+  const revertedView = render(<Panel data={reverted} openIssue={() => {}} />);
+  assert.equal(revertedView.container.querySelector(".decision-escalation"), null);
+  assert.equal(revertedView.container.querySelector(".decision-delta-escalation"), null);
+  assert.match(
+    revertedView.container.querySelector(".decision-delta-renew")!.textContent!,
+    /renew the hold and approval before release\./,
+  );
+  revertedView.unmount();
+  const revertedPanel = await hero.f.service.panel(
+    SITE,
+    hero.f.lotIssueId("GP-26Q4"),
+    undefined,
+    undefined,
+    { readIssue: async (id: string) => hero.f.jira.issue(id), actor: JUDGE },
+  );
+  assert.equal(revertedPanel.lotContext?.status, "Held");
+  const revertedLotView = render(
+    <Panel data={revertedPanel} openIssue={() => {}} onLotAction={() => {}} />,
+  );
+  assert.equal(
+    revertedLotView.container.querySelector('.advisory[data-state="released-stale"]'),
+    null,
+  );
 });

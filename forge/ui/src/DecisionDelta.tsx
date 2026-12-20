@@ -4,6 +4,7 @@ import {
   totalsEqual,
   type CorrectionView,
 } from "../../src/reversal.ts";
+import { releaseStatusesOf, type SiteSettings } from "../../src/records.ts";
 import { NO_CUSTOMER } from "./impact-record.ts";
 import { number } from "./lookback.ts";
 
@@ -15,12 +16,19 @@ const NAMED = 3;
 /**
  * The evidence the panel shows now: its look-back hash, Lab revision, and the
  * holds whose current hold or approval is for older evidence (gate `stale`),
- * with each hold's generation.
+ * with each hold's generation and whether its lot is already in a release status.
  */
 export interface CurrentEvidence {
   hash: string;
   revision: string;
-  staleHolds: readonly { lotId: string; generation?: string }[];
+  staleHolds: readonly {
+    lotId: string;
+    generation?: string;
+    /** True when the lot issue's observed Jira status is a configured release status. */
+    released?: boolean;
+  }[];
+  /** The release status name to show for a released lot, when one name is configured. */
+  releaseStatus?: string;
 }
 
 export interface DecisionDeltaSummary {
@@ -29,6 +37,8 @@ export interface DecisionDeltaSummary {
   headline: string;
   /** Present only when this correction is the evidence on screen and a lot it made stale is still stale. */
   renew?: string;
+  /** Present only when this correction is the evidence on screen and a lot it made stale is already in a release status. */
+  escalation?: string;
   readings: string[];
   lots: string[];
   approvals: string[];
@@ -60,6 +70,36 @@ const verb = (items: readonly string[], one: string, many: string) =>
 
 const amount = (value: number, unit: string) =>
   unit ? `${number(value)} ${unit}` : number(value);
+
+/** The configured release status name to show when exactly one name is configured. */
+export function releaseStatusName(
+  settings: Pick<SiteSettings, "releaseStatus" | "additionalReleaseStatuses">,
+): string {
+  const names = releaseStatusesOf(settings);
+  return names.length === 1 ? names[0] : "a release status";
+}
+
+/**
+ * The review state when a lot is already in a release status and its approval
+ * covers older evidence: the observed state, then what the reviewer does next.
+ * With `nameLots` the summary names each lot; otherwise it says "This lot".
+ */
+export function escalationGuidance(
+  lots: readonly string[],
+  releaseStatus = "a release status",
+  nameLots = false,
+): { headline: string; steps: string; text: string } {
+  const one = lots.length === 1;
+  const headline = nameLots
+    ? one
+      ? `${lots[0]} is already in ${releaseStatus}. Its hold or approval covers older evidence.`
+      : `${list(lots)} are already in ${releaseStatus}. Their holds or approvals cover older evidence.`
+    : one
+      ? `This lot is already in ${releaseStatus}. Its hold or approval covers older evidence.`
+      : `These lots are already in ${releaseStatus}. Their holds or approvals cover older evidence.`;
+  const steps = `Escalate to Quality. Check whether the ${one ? "lot" : "lots"} shipped, review affected customer drafts in the source calibrations and reassess the ${one ? "hold" : "holds"} against the current evidence. Withdraw obsolete drafts where available.`;
+  return { headline, steps, text: `${headline} ${steps}` };
+}
 
 /** Up to `SHOWN` lines, then one line pointing to the rest in the record below. */
 function capped(lines: string[], rest: string) {
@@ -137,28 +177,48 @@ export function decisionDelta(
     current !== undefined &&
     current.hash === after.hash &&
     current.revision === after.revision;
+  const currentHolds = onScreen && current ? current.staleHolds : [];
   // Only the approval generation this correction made stale, still stale now.
   const stillStale = onScreen
     ? staleLots.filter((lot) =>
         correction.staleApprovals.some(
           (approval) =>
             approval.lotId === lot &&
-            current.staleHolds.some(
+            currentHolds.some(
               (hold) =>
                 hold.lotId === lot && hold.generation === approval.generation,
             ),
         ),
       )
     : [];
+  // A lot observed in a release status escalates; the rest keep renewal guidance.
+  const releasedNow = stillStale.filter((lot) =>
+    correction.staleApprovals.some(
+      (approval) =>
+        approval.lotId === lot &&
+        currentHolds.some(
+          (hold) =>
+            hold.lotId === lot &&
+            hold.generation === approval.generation &&
+            hold.released === true,
+        ),
+    ),
+  );
+  const pendingNow = stillStale.filter((lot) => !releasedNow.includes(lot));
   const renew =
-    stillStale.length > 0
-      ? `On the evidence shown now, ${stillStale.length === 1 ? `${stillStale[0]}'s hold or approval is` : `the holds or approvals on ${names(stillStale)} are`} still for older evidence: renew the hold and approval before release.`
+    pendingNow.length > 0
+      ? `On the evidence shown now, ${pendingNow.length === 1 ? `${pendingNow[0]}'s hold or approval is` : `the holds or approvals on ${names(pendingNow)} are`} still for older evidence: renew the hold and approval before release.`
+      : undefined;
+  const escalation =
+    releasedNow.length > 0
+      ? escalationGuidance(releasedNow, current?.releaseStatus, true).text
       : undefined;
 
   return {
     changed,
     headline,
     ...(renew ? { renew } : {}),
+    ...(escalation ? { escalation } : {}),
     readings: capped(
       correction.changes.map((change) =>
         change.before === undefined
@@ -222,6 +282,15 @@ export function DecisionDelta({
       <p className="decision-delta-headline">{summary.headline}</p>
       {summary.renew ? (
         <p className="decision-delta-renew">{summary.renew}</p>
+      ) : null}
+      {summary.escalation ? (
+        <p
+          className="advisory decision-delta-escalation"
+          role="note"
+          data-state="released-stale"
+        >
+          {summary.escalation}
+        </p>
       ) : null}
       <dl className="decision-delta-grid">
         {columns.map((column) => (
