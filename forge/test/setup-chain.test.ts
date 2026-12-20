@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, test } from "node:test";
+import { afterEach, mock, test } from "node:test";
 import { build } from "esbuild";
 import { JSDOM } from "jsdom";
 import { waitFor } from "@testing-library/dom";
@@ -479,6 +479,7 @@ function createWorld(options: WorldOptions) {
   };
   const runtime = {
     installation: { contexts: [{ cloudId: SITE }] },
+    installationAri: { toString: () => `ari:cloud:ecosystem::installation/${SITE}` },
     appAri: { appId: appInfo.appId },
     environmentAri: { environmentId: appInfo.environmentId },
   };
@@ -539,6 +540,46 @@ function createWorld(options: WorldOptions) {
     syntheticHold,
     ...allTransitions.map(({ id, name, to }) => ({ id, name, to })),
   ];
+  const installedGuardedTransition = (transitionId: string): TransitionInfo | undefined => {
+    const inventory = workflowInventory as {
+      workflows?: Record<string, unknown>[];
+      statuses?: unknown;
+    };
+    const workflow = Array.isArray(inventory.workflows) ? inventory.workflows[0] : undefined;
+    const transitions = workflow && Array.isArray(workflow.transitions) ? workflow.transitions : [];
+    const transition = transitions.find(
+      (raw): raw is Record<string, unknown> =>
+        raw !== null &&
+        typeof raw === "object" &&
+        String((raw as { id?: unknown }).id) === transitionId,
+    );
+    if (!transition) return undefined;
+    const validators = Array.isArray(transition.validators) ? transition.validators : [];
+    const enabled = validators.some((raw) => {
+      if (raw === null || typeof raw !== "object") return false;
+      const validator = raw as {
+        ruleKey?: unknown;
+        parameters?: { key?: unknown; disabled?: unknown };
+      };
+      return (
+        validator.ruleKey === "forge:expression-validator" &&
+        validator.parameters?.key === workflowExtension(fixture.input) &&
+        validator.parameters?.disabled === "false"
+      );
+    });
+    if (!enabled) return undefined;
+    const byReference = new Map<string, StatusEntry>();
+    for (const entry of statusEntries(inventory))
+      if (!byReference.has(entry.reference)) byReference.set(entry.reference, entry);
+    const target = byReference.get(String(transition.toStatusReference));
+    if (!target) return undefined;
+    return {
+      id: transitionId,
+      name: typeof transition.name === "string" ? transition.name : target.name,
+      to: { id: target.id, name: target.name },
+      guarded: true,
+    };
+  };
 
   const makeTransport = (asApp: boolean): JiraTransport => async (path, init) => {
     const method = (init.method ?? "GET").toUpperCase();
@@ -773,12 +814,12 @@ function createWorld(options: WorldOptions) {
         );
         const choice = offeredTransitions().find((entry) => entry.id === transitionId);
         if (!choice) return json(400, { errorMessages: ["Unknown transition"] });
-        const definition = allTransitions.find((entry) => entry.id === transitionId);
-        if (definition?.guarded) {
+        const installed = installedGuardedTransition(transitionId);
+        if (installed) {
           const payload = buildValidatorPayload(template, options.payloadShape, {
             id: issue.id,
             key: issue.key,
-          }, definition);
+          }, installed);
           validatorPayloads.push(structuredClone(payload));
           const validate = validatorRef.current;
           if (!validate) throw new Error("Release validator is not wired.");
@@ -808,10 +849,11 @@ function createWorld(options: WorldOptions) {
 
   const userTransport = makeTransport(false);
   const appTransport = makeTransport(true);
-  const appJira = new Jira(appTransport);
+  const appJira = new Jira(appTransport, () => runtime.installationAri.toString());
   const userJira = new Jira(userTransport);
   const service = new LabService(db, appJira, SAMPLES["mass-v3"]);
-  const containment = new ContainmentService(db, appJira, service);
+  const releaseIntake = db.releaseGuardIntake();
+  const containment = new ContainmentService(db, appJira, service, releaseIntake);
   const validateRelease = createReleaseValidator({ appContext, jira: appJira, containment });
   validatorRef.current = validateRelease;
   const workflows = new WorkflowSetup(userTransport);
@@ -1673,9 +1715,9 @@ test("setup chain: removing stored release status ids flags protection unverifie
   );
   assert.ok(protectionRow, "self-test renders the Workflow protection row");
   assert.equal(protectionRow.querySelector("strong")!.textContent, "Workflow protection: needs attention");
-  assert.match(
-    protectionRow.querySelector("p")!.textContent ?? "",
-    /^Workflow protection is unverified\. /,
+  assert.equal(
+    protectionRow.querySelector("p")!.textContent,
+    "Workflow protection is unverified. Run guided setup (install) again to record the release status ids.",
   );
 
   const bootstrapped = await world.invokeAdmin("bootstrap");
@@ -1943,6 +1985,78 @@ test("missing release status lists at most eight workflow status names, Done-cat
     assert.equal(expected.includes(forbidden), false, `message does not include ${forbidden}`);
 });
 
+test("setup chain: the installed enabled validator refuses the post-setup release transition", async () => {
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+  });
+  let prepared: ResolverReply | undefined;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    prepared = await world.invokeAdmin("prepareStorage");
+    if (prepared.ok) break;
+  }
+  assert.equal(prepared?.ok, true, prepared?.error);
+  const bootstrap = await world.invokeAdmin("bootstrap");
+  assert.equal(bootstrap.ok, true, bootstrap.error);
+  const saved = await world.invokeAdmin("saveSettings", {
+    settingsVersion: bootstrap.value!.settingsVersion,
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    policy: "step",
+    writeBack: "system",
+    releaseStatus: "Done",
+  });
+  assert.equal(saved.ok, true, saved.error);
+  let created = await world.invokeAdmin("createSample", {
+    sample: "mass-v3",
+    projectId: PROJECT_ID,
+  });
+  assert.equal(created.ok, true, created.error);
+  while (created.value && created.value.done !== true) {
+    const operation = created.value.operation;
+    assert.equal(typeof operation, "string");
+    created = await world.invokeAdmin("createSample", { operation });
+    assert.equal(created.ok, true, created.error);
+  }
+  const bootstrapped = await world.invokeAdmin("bootstrap");
+  assert.equal(bootstrapped.ok, true, bootstrapped.error);
+  const generation = (bootstrapped.value!.sample as { generation?: unknown }).generation;
+  assert.equal(typeof generation, "string");
+  const installed = await world.invokeAdmin("installReleaseGate");
+  assert.equal(installed.ok, true, installed.error);
+  const verified = await world.invokeAdmin("verifyReleaseGate", {
+    generation,
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  assert.equal(verified.ok, true, verified.error);
+  const records = await world.db.listRecords(SITE);
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
+  const transition = world.guardedTransitions[0];
+  assert.ok(transition, "the fixture has a guarded release transition");
+  const refusal = await world.releasePost(lot.issueId, transition.id);
+  assert.equal(refusal.status, 400);
+  assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
+  assert.equal((installed.value as { installed?: unknown }).installed, true);
+  assert.equal((verified.value as { verified?: unknown }).verified, true);
+  assert.equal(world.validatorPayloads.length, 2);
+  assertValidatorAttempt(world.validatorPayloads[1], world, transition, {
+    issueId: lot.issueId,
+    issueKey: lot.issueKey,
+  });
+});
+
 const RECORDED_CHAINS = (() => {
   const files = readdirSync(FIXTURES).filter((name) => name.endsWith(".json")).sort();
   const result: { file: string; options: WorldOptions }[] = [];
@@ -2069,9 +2183,19 @@ interface ClockAnswer {
   fitAt: string;
 }
 
-const clockAnswers: ClockAnswer[] = [];
+const CLOCK_DATES = ["2027-01-05T00:00:00.000Z", "2027-02-03T23:59:00.000Z"] as const;
 
 async function runClockCase(date: string): Promise<ClockAnswer> {
+  mock.timers.enable({ apis: ["Date"], now: Date.parse(date) });
+  try {
+    return await buildClockAnswer(date);
+  } finally {
+    mock.timers.reset();
+  }
+}
+
+async function buildClockAnswer(date: string): Promise<ClockAnswer> {
+  assert.equal(new Date().toISOString(), date, "the whole chain runs on the mocked judging-window date");
   const world = createWorld({
     fixture: "team-managed-workflow.json",
     projectId: PROJECT_ID,
@@ -2178,8 +2302,9 @@ async function runClockCase(date: string): Promise<ClockAnswer> {
   };
 }
 
-for (const date of ["2027-01-05T00:00:00.000Z", "2027-02-03T23:59:00.000Z"])
-  test(`judging clock ${date} keeps step 1 and the gate unchanged`, async () => {
+test("judging clock keeps step 1 and the gate unchanged at both window edges", async () => {
+  const answers: ClockAnswer[] = [];
+  for (const date of CLOCK_DATES) {
     const answer = await runClockCase(date);
     assert.equal(answer.fitAt, date);
     assert.equal(answer.gate.status, 400);
@@ -2195,11 +2320,10 @@ for (const date of ["2027-01-05T00:00:00.000Z", "2027-02-03T23:59:00.000Z"])
       "REF-100G failed calibration CAL-REF100G-NOV-FAILED.",
       "BAL-01 remains in the traceability window of failed calibration CAL-REF100G-NOV-FAILED.",
     ]);
-    clockAnswers.push(answer);
-    if (clockAnswers.length === 2) {
-      const [first, second] = clockAnswers;
-      assert.deepEqual(second.snapshot, first.snapshot);
-      assert.deepEqual(second.gate, first.gate);
-      assert.deepEqual(second.fit, first.fit);
-    }
-  });
+    answers.push(answer);
+  }
+  const [first, second] = answers;
+  assert.deepEqual(second.snapshot, first.snapshot);
+  assert.deepEqual(second.gate, first.gate);
+  assert.deepEqual(second.fit, first.fit);
+});
