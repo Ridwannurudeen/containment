@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { issuePage } from "./offline.mjs";
 import { openAdminFrame } from "./rehearse.mjs";
 import {
   EXPECTATIONS,
@@ -662,6 +663,35 @@ test("selectors map is well formed and carries the labels read from source", asy
   assert.ok(!opener[1].name.test("Not To Do"));
   assert.ok(selectors.jira.currentStatusButton("In (QA).").every((matcher) => matcher.role === "button"));
   assert.equal(typeof routes.configurePath, "string");
+});
+
+test("simulated Jira work items expose only their manifest reveal controls", async () => {
+  const { selectors } = await import("./selectors.mjs");
+  const require = createRequire(new URL("../../forge/package.json", import.meta.url));
+  const { JSDOM } = require("jsdom");
+  const { queryByRole } = require("@testing-library/dom");
+  const lookback = selectors.jira.revealCalibrationPanel[0];
+  const containment = selectors.jira.revealLotContext[0];
+  for (const [kind, label] of [
+    ["calibration", "Look-back"],
+    ["lot", "Containment Lot"],
+    ["instrument", "Containment Instrument"],
+    [undefined, null],
+  ]) {
+    const issue = { key: "OPS-1", fields: { status: { name: "To Do" } }, _props: new Map([["asfound", { kind }]]) };
+    const { window } = new JSDOM(issuePage(issue));
+    try {
+      const { body } = window.document;
+      const revealLookback = queryByRole(body, lookback.role, { name: lookback.name, exact: lookback.exact });
+      assert.equal(Boolean(revealLookback), kind === "calibration", `Look-back must be absent on ${kind ?? "unmapped"} issues`);
+      const revealContainment = queryByRole(body, containment.role, { name: containment.name });
+      assert.equal(Boolean(revealContainment), kind === "lot" || kind === "instrument");
+      assert.equal((revealLookback ?? revealContainment)?.textContent ?? null, label);
+      assert.equal(body.querySelectorAll("iframe[hidden]").length, label === null ? 0 : 1);
+    } finally {
+      window.close();
+    }
+  }
 });
 
 const sourceFiles = {
