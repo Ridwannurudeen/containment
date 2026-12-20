@@ -25,9 +25,10 @@ import {
   type Client,
 } from "./client.ts";
 import { Lab } from "./Lab.tsx";
+import { canonical } from "./impact-record.ts";
 import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { needsReview, reviewChange } from "./lookback.ts";
-import { PLATFORM_WRITE_ERROR } from "./platform-reply.ts";
+import { PlatformReplyError, PLATFORM_WRITE_ERROR } from "./platform-reply.ts";
 import { ReleaseBlockers } from "./ReleaseBlockers.tsx";
 import { theme } from "./theme.ts";
 import { Walkthrough } from "./Walkthrough.tsx";
@@ -823,6 +824,9 @@ export function App({
       } else {
         try {
           next = await client.request<LabView>("saveRecord", input);
+          if (next.revision === data.revision && !data.records.some(({ ready, record }) =>
+            ready && canonical(record) === canonical(edit.record)))
+            throw new PlatformReplyError(PLATFORM_WRITE_ERROR);
         } catch (cause: unknown) {
           if (!(cause instanceof Error) || cause.name !== "PlatformReplyError") throw cause;
           setStatus({ message: PLATFORM_WRITE_ERROR });

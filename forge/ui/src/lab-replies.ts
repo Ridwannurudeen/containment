@@ -28,8 +28,8 @@ const labView = shape({
   lookBacks: array(either(shape({ failureId: string, report }), shape({ failureId: string, error: string }))),
 });
 const savedRecord: Decoder<Checked<typeof labView>> = (value, payload): value is Checked<typeof labView> =>
-  labView(value) && value.revision !== payload?.revision &&
-  value.records.some(({ record }) => canonical(record) === canonical(payload?.record));
+  labView(value) && value.records.some(({ ready, record }) =>
+    (ready || value.revision !== payload?.revision) && canonical(record) === canonical(payload?.record));
 const measurementPending = shape({ measurementSave: literal("reconciling") });
 const evidenceText = { headline: string, evidence: string };
 const evidencePage = {
@@ -47,7 +47,12 @@ const identity = shape({ calibrationIssueId: string, hash: string, revision: str
 const evidenceChange = { original: identity, superseding: identity };
 const lotIdentity = { lotId: nonblank };
 const heldLot = { ...lotIdentity, held: boolean };
-const heldReceipt = { ...lotIdentity, held: literal(true), released: optional(literal(false)) };
+const heldReceipt = { ...lotIdentity, held: literal(true), released: optional(literal(false)), hash: optString };
+function evidenceReceipt<T extends { lotId: string; hash?: string }>(check: (value: unknown) => value is T): Decoder<T> {
+  const receipt = lotReceipt(check);
+  return (value, payload): value is T =>
+    receipt(value, payload) && (value.hash === undefined || value.hash === payload?.hash);
+}
 const notice = { issueKey: string, customer: string };
 const lotHold = shape({
   ...heldLot, approved: boolean, maySign: boolean,
@@ -131,9 +136,10 @@ export const labReplies = {
     payload?.receipt === undefined ? computed(value) : storedInput(value),
   saveRecord: savedRecord,
   saveMeasurements: either(measurementPending, labView),
-  holdLot: lotReceipt(shape({ ...heldReceipt, approved: boolean, gate: optional(literal("awaiting-approval", "approved")) })),
-  signRelease: lotReceipt(shape({ ...heldReceipt, approved: literal(true), gate: optional(literal("approved")) })),
-  draftNotice: lotReceipt(lotHold),
+  holdLot: evidenceReceipt(shape({ ...heldReceipt, approved: boolean, gate: optional(literal("awaiting-approval", "approved")) })),
+  signRelease: evidenceReceipt(shape({ ...heldReceipt, approved: literal(true), gate: optional(literal("approved")) })),
+  draftNotice: lotReceipt((value): value is Checked<typeof lotHold> =>
+    lotHold(value) && nonblank(value.noticeIssueId) && nonblank(value.noticeIssueKey)),
   recoverNotice: lotReceipt(shape(lotIdentity)),
   withdrawNotice: lotReceipt(shape(lotIdentity)),
   clearStaleHold: lotReceipt(shape(heldLot)),

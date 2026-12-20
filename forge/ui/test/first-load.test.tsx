@@ -14,6 +14,7 @@ import {
   StoragePendingError,
   type Client,
 } from "../src/client.ts";
+import { canonical } from "../src/impact-record.ts";
 import { MODELS, type PanelData } from "../src/Panel.tsx";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -248,11 +249,13 @@ function fixture(sampleId: SampleId = "mass-v2") {
           throw new Error("The lab changed. Reload before saving.");
         if (name === "saveRecord") {
           const record = payload.record as LabRecord;
-          records.find(
+          const entry = records.find(
             (entry) =>
               entry.record.kind === record.kind &&
               entry.record.data.id === record.data.id,
-          )!.record = structuredClone(record);
+          )!;
+          if (canonical(entry.record) !== canonical(record)) version++;
+          entry.record = structuredClone(record);
         } else {
           for (const row of payload.rows as Measurement[]) {
             const index = measurements.findIndex(
@@ -261,8 +264,8 @@ function fixture(sampleId: SampleId = "mass-v2") {
             if (index < 0) measurements.push(row);
             else measurements[index] = row;
           }
+          version++;
         }
-        version++;
       }
       return snapshot() as T;
     },
@@ -893,6 +896,53 @@ test("RC-02: record confirmation requires the edited calibration and a new revis
   }
 });
 
+test("RC-05: genuine same-value record saves still show Saved", async (t) => {
+  for (const [sample, instrumentId, original, equivalent, changed, calibrationId] of [
+    ["mass-v3", "BAL-01", "0.1", "0.10", "0.2", "CAL-BAL01-0608"],
+    ["thermal", "TP-AC1", "0.01", "0.010", "0.02", "CAL-TPAC1-JUN"],
+  ] as const) {
+    await t.test(sample, async () => {
+      const app = fixture(sample);
+      const client = bridged(app, async (name, payload) =>
+        ({ ok: true, value: await app.client.request(name, payload) }));
+      const view = render(<App mode="lab" client={client} />);
+      try {
+        await flush();
+        fireEvent.click(view.getByRole("tab", { name: "Record edit" }));
+        fireEvent.click(view.getByRole("button", { name: "Instruments" }));
+        fireEvent.change(view.getByLabelText("Record", { exact: true }), { target: { value: instrumentId } });
+        const resolution = () => view.getByLabelText("Resolution", { exact: true }) as HTMLInputElement;
+        assert.equal(resolution().value, original);
+        const save = async (changedRevision: boolean) => {
+          const before = app.snapshot().revision;
+          const invoked = app.calls.length;
+          fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+          await flush();
+          assert.equal(app.snapshot().revision !== before, changedRevision);
+          assert.equal(app.calls.slice(invoked).filter(({ name }) => name === "saveRecord").length, 1);
+          assert.ok(view.getByText("Saved. The Look-back tab shows the updated evidence."));
+        };
+        fireEvent.change(resolution(), { target: { value: equivalent } });
+        await save(false);
+        fireEvent.change(resolution(), { target: { value: changed } });
+        await save(true);
+
+        fireEvent.click(view.getByRole("button", { name: "Calibrations" }));
+        fireEvent.change(view.getByLabelText("Record", { exact: true }), { target: { value: calibrationId } });
+        const date = () => view.getByLabelText("Calibration valid until (ISO, optional)") as HTMLInputElement;
+        const validUntil = "2027-01-01T00:00:00.000Z";
+        assert.equal(date().value, "");
+        fireEvent.change(date(), { target: { value: validUntil } });
+        await save(true);
+        assert.equal(date().value, validUntil);
+        await save(false);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+});
+
 test("RC-03: a corrected CSV receipt must contain both submitted readings", async (t) => {
   for (const saved of [false, true]) {
     await t.test(saved ? "saved readings" : "unchanged readings", async (subtest) => {
@@ -1026,6 +1076,128 @@ test("RC-01: an unchanged hold or approval receipt leaves the lot unresolved", a
           }
           await advance(subtest, 20_000);
           assert.deepEqual(invoked, ["panelSnapshot", "onsetCandidates", action, "panelSnapshot"]);
+        } finally {
+          view.unmount();
+          subtest.mock.timers.reset();
+        }
+      });
+    }
+  }
+});
+
+test("RC-06: old approvals cannot confirm a repair or approval for corrected evidence", async (t) => {
+  for (const [sample, lotId, corrections] of [
+    ["mass-v3", "GP-26Q4", { "GP-BAL01-03": 100015, "GP-BAL01-20": 100034 }],
+    ["thermal", "ST-2610", { "AC1-13": 122.5, "AC2-05": 122.5 }],
+  ] as const) {
+    for (const action of ["holdLot", "signRelease"] as const) {
+      for (const receipt of ["old", "matching", "minimal"] as const) {
+        await t.test(`${sample} ${action} ${receipt}`, async (subtest) => {
+          subtest.mock.timers.enable({ apis: ["setTimeout"] });
+          const app = fixture(sample);
+          await app.client.request("holdLot", { lotId });
+          app.flags.secondPerson = true;
+          const prior = await app.client.request<PanelData>("signRelease", { lotId });
+          const lot = (panel: PanelData) => panel.containment!.holds.find((row) => row.lotId === lotId)!;
+          const old = { ...lot(prior), gate: "approved", hash: prior.report!.hash };
+          const rows = Object.entries(corrections).map(([id, value]) => ({
+            ...prior.lab.measurements.find((row) => row.id === id)!, value,
+          }));
+          await app.client.request("saveMeasurements", { rows, revision: prior.revision });
+          const current = app.snapshot();
+          const hash = current.report!.hash;
+          assert.notEqual(hash, old.hash);
+          const repair = action === "holdLot";
+          Object.assign(lot(current), { gate: repair ? "stale" : "awaiting-approval", approved: false, maySign: !repair });
+          let writes = 0;
+          let failedReads = 0;
+          const client = bridged(app, async (name, payload) => {
+            if (name === action) {
+              writes++;
+              assert.equal(payload?.lotId, lotId);
+              assert.equal(payload?.hash, hash);
+              const minimal = { lotId, held: true, approved: !repair };
+              return { ok: true, value: receipt === "old" ? old : receipt === "minimal" ? minimal : {
+                ...lot(current), ...minimal, hash, gate: repair ? "awaiting-approval" : "approved",
+              } };
+            }
+            if (name === "panelSnapshot") {
+              if (!writes) return { ok: true, value: current };
+              failedReads++;
+              return { ok: false, error: "Jira permission denied. Check access and retry." };
+            }
+            return { ok: true, value: await app.client.request(name, payload) };
+          });
+          const view = render(<App mode="panel" client={client} />);
+          try {
+            await flush();
+            const row = view.getByRole("rowheader", { name: lotId }).closest("tr")!;
+            fireEvent.click(within(row).getByRole("button", { name: repair
+              ? `Repair hold on lot ${lotId}` : `Approve release for lot ${lotId}` }));
+            await flush();
+            if (receipt === "old") {
+              assert.ok(within(row).getByRole("alert").textContent?.includes(WRITE_SENTENCE));
+              assert.ok(!view.queryByText(/^The change was saved/));
+              fireEvent.click(within(row).getByRole("button", { name: "Refresh Look-back" }));
+              await flush();
+              assert.match(within(row).getByRole("alert").textContent!, /Jira permission denied/);
+            } else {
+              assert.ok(view.getByText(/^The change was saved, but the refreshed look-back could not be read/));
+            }
+            await advance(subtest, 20_000);
+            assert.equal(writes, 1);
+            assert.equal(failedReads, 1);
+          } finally {
+            view.unmount();
+            subtest.mock.timers.reset();
+          }
+        });
+      }
+    }
+  }
+});
+
+test("RC-07: only a current draft receipt can confirm a notice when refresh fails", async (t) => {
+  for (const [sample, lotId] of [["mass-v3", "GP-26Q2"], ["thermal", "ST-2609"]] as const) {
+    for (const drafted of [false, true]) {
+      await t.test(`${sample} ${drafted ? "drafted" : "unchanged"}`, async (subtest) => {
+        subtest.mock.timers.enable({ apis: ["setTimeout"] });
+        const app = fixture(sample);
+        const lot = (panel: PanelData) => panel.containment!.holds.find((row) => row.lotId === lotId)!;
+        const before = lot(app.snapshot());
+        assert.equal(before.noticeIssueId, undefined);
+        assert.equal(before.noticeIssueKey, undefined);
+        const invoked: string[] = [];
+        const client = bridged(app, async (name, payload) => {
+          invoked.push(name);
+          if (name === "draftNotice") {
+            assert.equal(payload?.lotId, lotId);
+            const value = drafted ? lot(await app.client.request<PanelData>(name, payload)) : before;
+            return { ok: true, value };
+          }
+          if (name === "panelSnapshot" && invoked.includes("draftNotice"))
+            return { ok: false, error: "Jira permission denied. Check access and retry." };
+          return { ok: true, value: await app.client.request(name, payload) };
+        });
+        const view = render(<App mode="panel" client={client} />);
+        try {
+          await flush();
+          const row = view.getByRole("rowheader", { name: lotId }).closest("tr")!;
+          fireEvent.click(within(row).getByRole("button", { name: `Draft notice for lot ${lotId}` }));
+          await flush();
+          if (drafted) {
+            assert.ok(lot(app.snapshot()).noticeIssueKey);
+            assert.ok(view.getByText(/^The change was saved, but the refreshed look-back could not be read/));
+          } else {
+            assert.equal(lot(app.snapshot()).noticeIssueId, undefined);
+            assert.ok(within(row).getByRole("alert").textContent?.includes(WRITE_SENTENCE));
+            assert.ok(!view.queryByText(/^The change was saved/));
+            fireEvent.click(within(row).getByRole("button", { name: "Refresh Look-back" }));
+            await flush();
+            assert.match(within(row).getByRole("alert").textContent!, /Jira permission denied/);
+          }
+          await advance(subtest, 20_000);
+          assert.deepEqual(invoked, ["panelSnapshot", "onsetCandidates", "draftNotice", "panelSnapshot"]);
         } finally {
           view.unmount();
           subtest.mock.timers.reset();

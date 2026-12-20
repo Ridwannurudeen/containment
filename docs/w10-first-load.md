@@ -176,8 +176,11 @@ The shared invoke decoder checks the success envelope and action-specific contra
 ### Write receipt follow-up
 
 - RC-01. Hold and approval require a receipt for the requested lot with the expected state. Clearing a stale hold and withdrawing a notice confirm from the refreshed lot and the named source or draft. The regressions cover the unchanged ST-2610 and GP-26Q4 receipts, a refused refresh, and matching results.
-- RC-02. Record edit shows Saved only when the returned Lab view contains the submitted record at a new revision. Unconfirmed outcomes prompt a reconciliation read. The calibration regression covers an unchanged readback, mismatched fields at a different revision, and matching fields at the old revision.
+- RC-02. Record edit requires a new revision for changed fields and a returned Lab view containing the submitted record. Unconfirmed outcomes prompt a reconciliation read. The calibration regression covers an unchanged readback, mismatched fields at a different revision, and changed fields returned at the old revision.
 - RC-03. A full measurement save reply must contain every submitted reading with the same id, lot, instrument, timestamp and value. The two-row corrected export regression covers an unchanged snapshot and the saved readings.
 - RC-04. Impact confirms attachment only when the Jira upload reply names the submitted HTML file. The regression exercises an empty upload result, an unrelated filename and the matching filename.
+- RC-05. Record edit also confirms a same-revision save when the parsed record matches the ready record in both the starting snapshot and the returned Lab view. The mass-v3 and thermal tests cover equivalent resolutions, changed resolutions and repeated calibration dates.
+- RC-06. Hold and approval receipts that include an evidence hash must match the submitted hash. Both sample tests reject the earlier approval after a correction and a refused refresh. Matching full and minimal receipts still confirm.
+- RC-07. Draft notice receipts require a current draft id and key. Lots without drafts still load. The mass-v3 and thermal tests exercise the unchanged row and the successful draft receipt with a refused refresh.
 
 The regression tests verify a single write per submission in these cases.
