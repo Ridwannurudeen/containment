@@ -914,12 +914,18 @@ export function App({
         return;
       }
       if (!current) return;
-      if (action === "holdLot" && lot?.held)
+      if (action === "holdLot" && lot?.held) {
+        const approved = lot.approved === true && lot.gate === "approved";
         setStatus({
           message: lot.released
-            ? "Hold recorded. Jira shows a release status. A different person must approve the current evidence."
-            : "Lot held. Release needs second-person approval.",
+            ? approved
+              ? "Hold recorded. Jira shows a release status. Second-person approval is recorded for the current evidence."
+              : "Hold recorded. Jira shows a release status. A different person must approve the current evidence."
+            : approved
+              ? "Hold recorded. Second-person approval is recorded for the current evidence."
+              : "Lot held. Release needs second-person approval.",
         });
+      }
       if (action === "signRelease" && lot?.approved)
         setStatus({
           message: lot.released

@@ -669,21 +669,38 @@ for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] a
   }
 }
 
-test("the lot snapshot contract accepts only the explicit authorized correction flag", () => {
+test("the lot snapshot contract accepts only the explicit authorized correction, staleness and approval flags", () => {
   const snapshot = data();
   const reply = { ok: true, value: snapshot };
   assert.deepEqual(decodeReply(labReplies, "panelSnapshot", reply, undefined), reply);
   const [source] = snapshot.lotContext!.sources;
-  Object.assign(source, { heroCorrectionApplied: true });
+  Object.assign(source, { heroCorrectionApplied: true, priorApproval: true });
+  snapshot.containment = {
+    holds: [{
+      lotId: "GP-26Q4", held: true, approved: false, maySign: true, gate: "repair",
+      released: true, evidenceStale: true, priorApproval: true,
+    }],
+  };
   assert.deepEqual(decodeReply(labReplies, "panelSnapshot", reply, undefined), reply);
 
-  for (const invalid of [false, "true"]) {
-    Object.assign(source, { heroCorrectionApplied: invalid });
-    assert.throws(
-      () => decodeReply(labReplies, "panelSnapshot", reply, undefined),
-      { name: "PlatformReplyError", message: PLATFORM_READ_ERROR },
-    );
-  }
+  for (const field of ["heroCorrectionApplied", "priorApproval"] as const)
+    for (const invalid of [false, "true"]) {
+      Object.assign(source, { [field]: invalid });
+      assert.throws(
+        () => decodeReply(labReplies, "panelSnapshot", reply, undefined),
+        { name: "PlatformReplyError", message: PLATFORM_READ_ERROR },
+      );
+      Object.assign(source, { [field]: true });
+    }
+  for (const field of ["evidenceStale", "priorApproval"] as const)
+    for (const invalid of [false, "true"]) {
+      Object.assign(snapshot.containment!.holds[0], { [field]: invalid });
+      assert.throws(
+        () => decodeReply(labReplies, "panelSnapshot", reply, undefined),
+        { name: "PlatformReplyError", message: PLATFORM_READ_ERROR },
+      );
+      Object.assign(snapshot.containment!.holds[0], { [field]: true });
+    }
 });
 
 test("App uses the latest observed lot status, including a localized release ID and delayed refreshes", async () => {
@@ -777,3 +794,51 @@ for (const [action, verb, confirmation] of [
     assert.deepEqual(calls, ["panelSnapshot", action, "panelSnapshot"]);
   });
 }
+
+test("a released lot whose only stale source no longer flags it does not escalate in the lot panel", () => {
+  const done = data();
+  const lot = done.lotContext!;
+  done.settings.releaseStatus = "Done";
+  Object.assign(lot, { status: "Done", approval: "stale", revision: "a".repeat(64), releaseBlocked: true, holdRenewalAvailable: true });
+  const [source] = lot.sources;
+  Object.assign(source, { approval: "stale", hash: undefined, clearable: true, readings: [], approvedSource: false });
+  const view = render(<Panel data={done} openIssue={() => {}} onLotAction={() => {}} />);
+  assert.ok(!view.container.querySelector('.advisory[data-state="released-stale"]'), "element is absent");
+  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality/);
+  assert.match(view.container.textContent!, /no longer flags this lot/);
+  assert.ok(view.getByRole("button", { name: `Clear stale hold from ${source.calibrationId} on lot GP-26Q4` }));
+});
+
+test("App confirmation for Repair hold uses a retained second-person approval", async () => {
+  const before = calibrationData();
+  const lotId = "GP-26Q2";
+  before.containment!.holds = [{
+    lotId, held: true, approved: true, maySign: false, gate: "approved", released: true,
+  }];
+  const after = structuredClone(before);
+  let snapshot = before;
+  const calls: string[] = [];
+  const client: Client = {
+    async request<T>(name: string) {
+      if (name === "onsetCandidates") return { onsetCandidates: [], checkProposals: [] } as T;
+      calls.push(name);
+      if (name === "panelSnapshot") return snapshot as T;
+      assert.equal(name, "holdLot");
+      snapshot = after;
+      return {} as T;
+    },
+    async watch() { return async () => {}; },
+    async notify() {},
+    async openIssue() {},
+    async openLab() {},
+  };
+  const view = render(<App mode="panel" client={client} />);
+  fireEvent.click(await view.findByRole("button", { name: `Repair hold on lot ${lotId}` }));
+  const notice = await view.findByText(/^Hold recorded\. Jira shows a release status\./);
+  assert.equal(
+    notice.textContent,
+    "Hold recorded. Jira shows a release status. Second-person approval is recorded for the current evidence.",
+  );
+  assert.doesNotMatch(view.container.textContent!, /A different person must approve the current evidence/);
+  assert.deepEqual(calls.slice(0, 3), ["panelSnapshot", "holdLot", "panelSnapshot"]);
+});

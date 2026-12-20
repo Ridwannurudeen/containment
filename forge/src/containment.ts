@@ -550,6 +550,10 @@ export interface LotContainmentView {
   gate?: GateStatus;
   /** Whether the verified Jira lot is in a release status. Omitted when unobserved. */
   released?: boolean;
+  /** The saved hold covers older evidence, independently of a damaged Jira hold marker. */
+  evidenceStale?: true;
+  /** A completed second-person signature is recorded on this hold generation. */
+  priorApproval?: true;
   /** Why Approve is unavailable, when it is. */
   reason?: string;
   /** The hold was placed by the fictional fixture technician. */
@@ -1018,6 +1022,8 @@ async function view(
     ),
     ...(hold ? { hash: hold.hash, generation: hold.generation } : {}),
   };
+  if (hold && !current) value.evidenceStale = true;
+  if (hold && holdApprovalRecorded(hold)) value.priorApproval = true;
   const flaggedNow = !!snapshot.report && flaggedLots(snapshot.report).has(lotId);
   if (!hold) value.gate = flaggedNow ? "no-hold" : "clear";
   else {

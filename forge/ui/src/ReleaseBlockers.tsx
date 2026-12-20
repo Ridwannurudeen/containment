@@ -1,5 +1,6 @@
 import { useId } from "react";
 import type { LotContext } from "../../src/service.ts";
+import { reviewGuidance } from "./escalation.ts";
 
 type Source = LotContext["sources"][number];
 
@@ -161,8 +162,13 @@ const STATUS_CLASS: Record<ReleaseStep["status"], string> = {
 export function ReleaseBlockers({ lot, released = false }: { lot: LotContext; released?: boolean }) {
   const id = useId();
   const { readiness, steps } = releaseReadiness(lot, released);
-  const escalate = released && readiness === "blocked" &&
-    lot.sources.some(({ heldSource, approval }) => heldSource && approval === "stale");
+  const escalate = released && readiness === "blocked" && lot.sources.some((source) =>
+    reviewGuidance({
+      released,
+      flagged: source.readings.length > 0 && !source.clearable,
+      evidence: source.approval === "stale" ? "stale" : "current",
+      signed: source.priorApproval === true,
+    }).escalate);
   const headline = HEADLINE[readiness];
   const label = escalate
     ? "This lot is in a release status. Its current evidence requires review."

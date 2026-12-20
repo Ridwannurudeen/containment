@@ -4,6 +4,7 @@ import {
   totalsEqual,
   type CorrectionView,
 } from "../../src/reversal.ts";
+import { RELEASE_ESCALATION, reviewGuidance } from "./escalation.ts";
 import { NO_CUSTOMER } from "./impact-record.ts";
 import { number } from "./lookback.ts";
 
@@ -23,6 +24,10 @@ export interface CurrentEvidence {
   staleHolds: readonly {
     lotId: string;
     generation?: string;
+    /** True when the current evidence still flags the lot (flagged readings under review). */
+    flagged: boolean;
+    /** True when a recorded second-person signature covers the older evidence. */
+    signed: boolean;
     /** True when the lot issue's observed Jira status is a configured release status. */
     released?: boolean;
   }[];
@@ -67,9 +72,6 @@ const verb = (items: readonly string[], one: string, many: string) =>
 
 const amount = (value: number, unit: string) =>
   unit ? `${number(value)} ${unit}` : number(value);
-
-export const RELEASE_ESCALATION =
-  "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
 
 /** Up to `SHOWN` lines, then one line pointing to the rest in the record below. */
 function capped(lines: string[], rest: string) {
@@ -161,34 +163,38 @@ export function decisionDelta(
         ),
       )
     : [];
-  // A lot observed in a release status escalates; the rest keep renewal guidance.
-  const releasedNow = stillStale.filter((lot) =>
-    correction.staleApprovals.some(
-      (approval) =>
-        approval.lotId === lot &&
-        currentHolds.some(
-          (hold) =>
-            hold.lotId === lot &&
-            hold.generation === approval.generation &&
-            hold.released === true,
+  // Escalation, renewal and stale hold clearance come from the one review decision.
+  const escalation: string[] = [];
+  const pendingNow: string[] = [];
+  for (const lot of stillStale) {
+    const hold = currentHolds.find(
+      (entry) =>
+        entry.lotId === lot &&
+        correction.staleApprovals.some(
+          (approval) =>
+            approval.lotId === lot && approval.generation === entry.generation,
         ),
-    ),
-  );
-  const pendingNow = stillStale.filter((lot) => !releasedNow.includes(lot));
+    );
+    if (!hold) continue;
+    const guidance = reviewGuidance({
+      released: hold.released === true,
+      flagged: hold.flagged,
+      evidence: "stale",
+      signed: hold.signed,
+    });
+    if (guidance.escalate) escalation.push(`${lot}: ${RELEASE_ESCALATION}`);
+    else if (guidance.renew) pendingNow.push(lot);
+  }
   const renew =
     pendingNow.length > 0
       ? `On the evidence shown now, ${pendingNow.length === 1 ? `${pendingNow[0]}'s hold or approval is` : `the holds or approvals on ${names(pendingNow)} are`} still for older evidence: renew the hold and approval before release.`
-      : undefined;
-  const escalation =
-    releasedNow.length > 0
-      ? releasedNow.map((lot) => `${lot}: ${RELEASE_ESCALATION}`)
       : undefined;
 
   return {
     changed,
     headline,
     ...(renew ? { renew } : {}),
-    ...(escalation ? { escalation } : {}),
+    ...(escalation.length > 0 ? { escalation } : {}),
     readings: capped(
       correction.changes.map((change) =>
         change.before === undefined

@@ -937,3 +937,33 @@ test("Done evidence review follows restoration, a new hold generation and renewe
   assert.match(view.container.textContent!, /Evidence requirements met/);
   assert.doesNotMatch(view.container.textContent!, /Escalate to Quality|older evidence/);
 });
+
+test("a released lot whose stale source no longer flags it stops escalating and keeps the clear step", () => {
+  const context = lot([source("1", "stale", { clearable: true })], { status: "Done", approval: "stale" });
+  const view = render(<ReleaseBlockers lot={context} released />);
+  const content = view.container.textContent!;
+  assert.match(content, /Blocked\./);
+  assert.match(content, /To do: Clear the stale hold from CAL-1\. It no longer flags lot LOT-9\./);
+  assert.doesNotMatch(content, /Escalate to Quality|This lot is in a release status/);
+});
+
+test("a released lot with no hold and no flagged readings never escalates", () => {
+  const context = lot([], { status: "Done", held: false, approval: "none", releaseBlocked: false });
+  const view = render(<ReleaseBlockers released lot={context} />);
+  assert.match(view.container.textContent!, /Evidence requirements met\. No source calibration flags this lot, and no hold is recorded for it\./);
+  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality/);
+});
+
+test("a damaged held label alone never escalates a released lot with current evidence", async () => {
+  const world = await heroWorld();
+  const lotId = "GP-26Q4";
+  const issueId = lotIssueIdOf(world.records, lotId);
+  const issue = world.items.get(issueId)!;
+  assert.equal(await world.containment.validateRelease(SITE, issueId, "Done"), true);
+  issue.fields.status = { name: "Done", id: "10005" };
+  issue.fields.labels = issue.fields.labels.filter((label) => label !== HELD_LABEL);
+  const after = await readiness(world, lotId);
+  const view = render(<ReleaseBlockers lot={after.context} released />);
+  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality/);
+  assert.match(view.container.textContent!, /Repair the hold for CAL-\S+ before approval\./);
+});

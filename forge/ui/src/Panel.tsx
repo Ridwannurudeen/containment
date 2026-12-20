@@ -31,10 +31,10 @@ import { Challenge, challengeApplies } from "./Challenge.tsx";
 import { CorrectionChanges } from "./Reversal.tsx";
 import {
   decisionDelta,
-  RELEASE_ESCALATION,
   type DecisionDeltaSummary,
   type CurrentEvidence,
 } from "./DecisionDelta.tsx";
+import { RELEASE_ESCALATION, reportFlagsLot, reviewGuidance } from "./escalation.ts";
 import { consequence, date, modelAgreement, needsReview, number, ONSETS } from "./lookback.ts";
 import {
   WhatIf,
@@ -1508,11 +1508,18 @@ export function Panel({
     const source = lot.sources.find((entry) => entry.heldSource);
     // Observed from the lot issue's current Jira status, by name or by stored status id.
     const released = isReleaseStatus(data.settings, lot.status, lot.statusId);
-    const staleSources = lot.sources.filter((entry) => entry.approval === "stale");
+    const staleSources = lot.sources.filter((entry) =>
+      reviewGuidance({
+        released,
+        flagged: entry.readings.length > 0 && !entry.clearable,
+        evidence: entry.approval === "stale" ? "stale" : "current",
+        signed: entry.priorApproval === true,
+      }).escalate,
+    );
     const restricted = lot.revision === undefined ||
       lot.releaseBlocked === undefined ||
       lot.sources.some(({ readingsUnavailable, approval }) => readingsUnavailable || approval === undefined);
-    const escalating = released && (staleSources.length > 0 || lot.approval === "stale");
+    const escalating = staleSources.length > 0;
     // Missing or hidden sources leave a released lot's complete approval state unknown.
     const unknownReview = released && restricted;
     const review = released
@@ -1798,8 +1805,14 @@ export function Panel({
     hash: data.report.hash,
     revision: data.revision,
     staleHolds: (data.containment?.holds ?? [])
-      .filter((hold) => hold.gate === "stale")
-      .map(({ lotId, generation, released }) => ({ lotId, generation, released })),
+      .filter((hold) => hold.evidenceStale === true || hold.gate === "stale")
+      .map(({ lotId, generation, released, priorApproval }) => ({
+        lotId,
+        generation,
+        released,
+        flagged: reportFlagsLot(data.report!, lotId),
+        signed: priorApproval === true,
+      })),
   };
   const latestCorrection = data.containment?.corrections?.at(-1);
   const latestDecision =
@@ -1837,7 +1850,21 @@ export function Panel({
             (entry) => entry.lotId === lotId,
           );
           const released = state?.released === true;
-          const releasedStale = released && state?.gate === "stale";
+          const guidance = state ? reviewGuidance({
+            released,
+            flagged: reportFlagsLot(data.report!, lotId),
+            evidence: state.evidenceStale === true || state.gate === "stale" ? "stale" : "current",
+            signed: state.priorApproval === true,
+          }) : undefined;
+          const releasedStale = released && guidance?.escalate === true;
+          const staleClear = guidance?.clear === true;
+          const gateText = state?.gate
+            ? releasedStale
+              ? RELEASE_ESCALATION
+              : staleClear
+                ? "This source no longer flags the lot. Clear its stale hold."
+                : (released ? RELEASED_GATE_TEXT : GATE_TEXT)[state.gate]
+            : undefined;
           const clearedDraft = state?.obsoleteNotice?.mayWithdraw || state?.obsoleteNotice?.resumeRevision ||
             (!state?.noticeIssueId && state?.withdrawals?.length &&
               !data.report!.customers.some((group) => group.lots.includes(lotId)));
@@ -1849,12 +1876,14 @@ export function Panel({
                   data-gate={state.gate}
                   data-state={releasedStale ? "released-stale" : undefined}
                 >
-                  {(released ? RELEASED_GATE_TEXT : GATE_TEXT)[state.gate]}
+                  {gateText}
                 </p>
               )}
-              {releasedStale && (
+              {(releasedStale || staleClear) && (
                 <>
-                  <p className="muted">Source needing action: {data.calibrationId}.</p>
+                  {releasedStale && (
+                    <p className="muted">Source needing action: {data.calibrationId}.</p>
+                  )}
                   {state?.noticeIssueKey && (
                     <p className="muted">
                       Customer draft {state.noticeIssueKey} is on record. Review it
@@ -1875,13 +1904,15 @@ export function Panel({
                 <p>
                   {releasedStale
                     ? "Hold recorded."
-                    : state.approved
-                      ? "Held · second-person approval recorded"
-                      : state.gate === "stale"
-                        ? "Held · older evidence, a new hold is needed"
-                        : state.gate === "repair"
-                          ? "Held · hold needs repair"
-                          : "Held · awaiting second-person approval"}
+                    : staleClear
+                      ? "Held · source no longer flags this lot"
+                      : state.approved
+                        ? "Held · second-person approval recorded"
+                        : state.gate === "stale"
+                          ? "Held · older evidence, a new hold is needed"
+                          : state.gate === "repair"
+                            ? "Held · hold needs repair"
+                            : "Held · awaiting second-person approval"}
                 </p>
               )}
               {state?.fictionalHolder && (

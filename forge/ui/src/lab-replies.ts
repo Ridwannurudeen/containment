@@ -58,6 +58,7 @@ const lotHold = shape({
   ...heldLot, approved: boolean, maySign: boolean,
   gate: optional(literal("clear", "no-hold", "awaiting-approval", "approved", "stale", "repair")),
   reason: optString, fictionalHolder: optBoolean, released: optBoolean,
+  evidenceStale: optional(literal(true)), priorApproval: optional(literal(true)),
   hash: optString, generation: optString, noticeIssueId: optString, noticeIssueKey: optString,
   noticeUnresolved: optional(literal("interrupted", "unknown")),
   obsoleteNotice: optional(shape({
@@ -110,6 +111,7 @@ const panel = shape({
       ...issue, issueKey: string, calibrationId: string, readings: array(measurementResult),
       heldSource: boolean, approvedSource: boolean, onsetNeedsReapproval: optional(literal(true)),
       heroCorrectionApplied: optional(literal(true)), heroNoticeResolved: optional(literal(true)),
+      priorApproval: optional(literal(true)),
       approval: optional(approval), readingsUnavailable: optBoolean, hash: optString,
       clearable: optional(literal(true)), maySign: optBoolean, signReason: optString,
       instruments: optional(array(instrument)),

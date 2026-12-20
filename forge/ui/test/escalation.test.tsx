@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { LookBackReport } from "../../../shared/engine.ts";
+import { RELEASE_ESCALATION, reportFlagsLot, reviewGuidance } from "../src/escalation.ts";
+
+test("the council escalation wording is exact", () => {
+  assert.equal(
+    RELEASE_ESCALATION,
+    "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.",
+  );
+  assert.doesNotMatch(RELEASE_ESCALATION, /[\u2013\u2014]/);
+});
+
+test("review guidance is exhaustive over released, flagged, evidence and signature facts", () => {
+  const holdStale = "The hold covers older evidence.";
+  const approvalStale = "Approval is stale on the current evidence.";
+  const expected: Record<string, { escalate: boolean; renew: boolean; clear: boolean; stale?: string }> = {
+    "held/unflagged/current/unsigned": { escalate: false, renew: false, clear: false },
+    "held/unflagged/current/signed": { escalate: false, renew: false, clear: false },
+    "held/unflagged/stale/unsigned": { escalate: false, renew: false, clear: true, stale: holdStale },
+    "held/unflagged/stale/signed": { escalate: false, renew: false, clear: true, stale: approvalStale },
+    "held/flagged/current/unsigned": { escalate: false, renew: false, clear: false },
+    "held/flagged/current/signed": { escalate: false, renew: false, clear: false },
+    "held/flagged/stale/unsigned": { escalate: false, renew: true, clear: false, stale: holdStale },
+    "held/flagged/stale/signed": { escalate: false, renew: true, clear: false, stale: approvalStale },
+    "released/unflagged/current/unsigned": { escalate: false, renew: false, clear: false },
+    "released/unflagged/current/signed": { escalate: false, renew: false, clear: false },
+    "released/unflagged/stale/unsigned": { escalate: false, renew: false, clear: true, stale: holdStale },
+    "released/unflagged/stale/signed": { escalate: false, renew: false, clear: true, stale: approvalStale },
+    "released/flagged/current/unsigned": { escalate: false, renew: false, clear: false },
+    "released/flagged/current/signed": { escalate: false, renew: false, clear: false },
+    "released/flagged/stale/unsigned": { escalate: true, renew: false, clear: false, stale: holdStale },
+    "released/flagged/stale/signed": { escalate: true, renew: false, clear: false, stale: approvalStale },
+  };
+  let cases = 0;
+  for (const released of [false, true])
+    for (const flagged of [false, true])
+      for (const evidence of ["current", "stale"] as const)
+        for (const signed of [false, true]) {
+          const key = `${released ? "released" : "held"}/${flagged ? "flagged" : "unflagged"}/${evidence}/${signed ? "signed" : "unsigned"}`;
+          const label = JSON.stringify({ released, flagged, evidence, signed });
+          const result = reviewGuidance({ released, flagged, evidence, signed });
+          assert.deepEqual(result, expected[key], `${key} ${label}`);
+          assert.equal(result.escalate, released && flagged && evidence === "stale", label);
+          assert.equal(result.renew, !released && flagged && evidence === "stale", label);
+          assert.equal(result.clear, !flagged && evidence === "stale", label);
+          assert.ok(
+            [result.escalate, result.renew, result.clear].filter(Boolean).length <= 1,
+            `${label}: escalation, renewal and clearance are exclusive`,
+          );
+          if (evidence === "stale") {
+            assert.equal(result.stale, signed ? approvalStale : holdStale, label);
+            assert.equal(result.stale!.includes("Approval"), signed, label);
+          } else {
+            assert.equal(result.stale, undefined, label);
+          }
+          cases += 1;
+        }
+  assert.equal(cases, 16);
+});
+
+test("reportFlagsLot reads held lots and shipped customer lots only", () => {
+  const report = {
+    held: ["LOT-HELD"],
+    customers: [{ customer: "Fictional Customer B", lots: ["LOT-SHIPPED"] }],
+  } as Pick<LookBackReport, "held" | "customers">;
+  assert.equal(reportFlagsLot(report, "LOT-HELD"), true);
+  assert.equal(reportFlagsLot(report, "LOT-SHIPPED"), true);
+  assert.equal(reportFlagsLot(report, "LOT-CLEAR"), false);
+});

@@ -245,7 +245,7 @@ test("the release clause appears only when this correction is the evidence on sc
   const onScreen: CurrentEvidence = {
     hash: after.hash,
     revision: after.revision,
-    staleHolds: [{ lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4" }],
+    staleHolds: [{ lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", flagged: true, signed: true }],
   };
   const cases: { name: string; current?: CurrentEvidence; renew?: string }[] = [
     {
@@ -263,7 +263,7 @@ test("the release clause appears only when this correction is the evidence on sc
       name: "renewed at another evidence point, stale again under a new hold generation",
       current: {
         ...onScreen,
-        staleHolds: [{ lotId: "GP-26Q4", generation: "renewed-hold-2" }],
+        staleHolds: [{ lotId: "GP-26Q4", generation: "renewed-hold-2", flagged: true, signed: true }],
       },
     },
     {
@@ -278,7 +278,7 @@ test("the release clause appears only when this correction is the evidence on sc
       name: "a different lot is stale now",
       current: {
         ...onScreen,
-        staleHolds: [{ lotId: "GP-26Q3", generation: "fixture-hold-GP-26Q3" }],
+        staleHolds: [{ lotId: "GP-26Q3", generation: "fixture-hold-GP-26Q3", flagged: true, signed: true }],
       },
     },
   ];
@@ -627,7 +627,7 @@ test("on a repeated evidence state only the latest card carries the renew line",
   const current: CurrentEvidence = {
     hash: after.hash,
     revision: after.revision,
-    staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation }],
+    staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation, flagged: true, signed: true }],
   };
   // The older card alone would qualify on hash, revision and generation.
   assert.ok(decisionDelta(forward, current).renew);
@@ -654,7 +654,7 @@ test("a correction that leaves only an unapproved hold stale does not claim no d
   const summary = decisionDelta(correction, {
     hash: after.hash,
     revision: after.revision,
-    staleHolds: [{ lotId: "FX-1", generation: "unapproved-hold-1" }],
+    staleHolds: [{ lotId: "FX-1", generation: "unapproved-hold-1", flagged: true, signed: true }],
   });
   assert.equal(
     summary.headline,
@@ -678,7 +678,7 @@ test("a released lot whose approval this correction made stale shows the escalat
   const onScreen: CurrentEvidence = {
     hash: after.hash,
     revision: after.revision,
-    staleHolds: [{ lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true }],
+    staleHolds: [{ lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true, flagged: true, signed: true }],
   };
   const summary = decisionDelta(correction, onScreen);
   const expected = `GP-26Q4: ${RELEASE_ESCALATION}`;
@@ -723,6 +723,8 @@ test("an unreleased stale lot keeps the renewal guidance and gets no escalation 
         {
           lotId: "GP-26Q4",
           generation: "fixture-hold-GP-26Q4",
+          flagged: true,
+          signed: true,
           ...(released === undefined ? {} : { released }),
         },
       ],
@@ -763,7 +765,7 @@ test("a released lot with current valid approval receives no escalation", () => 
   const quietSummary = decisionDelta(quiet, {
     hash: after.hash,
     revision: after.revision,
-    staleHolds: [{ lotId: "GP-26Q4", generation: "any", released: true }],
+    staleHolds: [{ lotId: "GP-26Q4", generation: "any", released: true, flagged: true, signed: true }],
   });
   assert.equal(quietSummary.escalation, undefined);
   assert.equal(quietSummary.renew, undefined);
@@ -780,7 +782,7 @@ test("a stale approval that is not visible in the current view gets no guidance"
     {
       hash: after.hash,
       revision: after.revision,
-      staleHolds: [{ lotId: "GP-26Q3", generation: "fixture-hold-GP-26Q4", released: true }],
+      staleHolds: [{ lotId: "GP-26Q3", generation: "fixture-hold-GP-26Q4", released: true, flagged: true, signed: true }],
     },
   ];
   for (const current of cases) {
@@ -802,8 +804,8 @@ test("released and unreleased stale approvals stay independently represented", (
     hash: after.hash,
     revision: after.revision,
     staleHolds: [
-      { lotId: "GP-26Q2", generation: "fixture-hold-GP-26Q2" },
-      { lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true },
+      { lotId: "GP-26Q2", generation: "fixture-hold-GP-26Q2", flagged: true, signed: true },
+      { lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true, flagged: true, signed: true },
     ],
   };
   const summary = decisionDelta(correction, mixed);
@@ -815,8 +817,8 @@ test("released and unreleased stale approvals stay independently represented", (
   const both = decisionDelta(correction, {
     ...mixed,
     staleHolds: [
-      { lotId: "GP-26Q2", generation: "fixture-hold-GP-26Q2", released: true },
-      { lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true },
+      { lotId: "GP-26Q2", generation: "fixture-hold-GP-26Q2", released: true, flagged: true, signed: true },
+      { lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true, flagged: true, signed: true },
     ],
   });
   assert.deepEqual(both.escalation, [
@@ -837,7 +839,7 @@ test("escalation follows the same evidence, lot and approval-generation checks a
   const base: CurrentEvidence = {
     hash: after.hash,
     revision: after.revision,
-    staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation, released: true }],
+    staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation, released: true, flagged: true, signed: true }],
   };
   const shown = decisionDelta(correction, base);
   assert.deepEqual(shown.escalation, [`GP-26Q4: ${RELEASE_ESCALATION}`]);
@@ -847,7 +849,7 @@ test("escalation follows the same evidence, lot and approval-generation checks a
       current: {
         hash: before.hash,
         revision: before.revision,
-        staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation, released: true }],
+        staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation, released: true, flagged: true, signed: true }],
       },
     },
     { name: "same hash at another Lab revision", current: { ...base, revision: "8".repeat(64) } },
@@ -858,14 +860,14 @@ test("escalation follows the same evidence, lot and approval-generation checks a
       name: "stale again under an unrelated new hold generation",
       current: {
         ...base,
-        staleHolds: [{ lotId: "GP-26Q4", generation: "renewed-hold-2", released: true }],
+        staleHolds: [{ lotId: "GP-26Q4", generation: "renewed-hold-2", released: true, flagged: true, signed: true }],
       },
     },
     {
       name: "a different lot is stale now",
       current: {
         ...base,
-        staleHolds: [{ lotId: "GP-26Q3", generation: approval.generation, released: true }],
+        staleHolds: [{ lotId: "GP-26Q3", generation: approval.generation, released: true, flagged: true, signed: true }],
       },
     },
   ];

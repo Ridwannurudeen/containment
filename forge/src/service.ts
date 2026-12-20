@@ -63,6 +63,7 @@ import {
   matchesFixtureEvidence,
   matchesLotIssue,
   holdForSource,
+  holdApprovalRecorded,
   holdMarkerMatches,
   lotCauseReports,
   flaggedLots,
@@ -581,6 +582,8 @@ export interface LotContext {
     onsetNeedsReapproval?: true;
     /** The authorized sample evidence confirms the unpinned two-reading exchange. */
     heroCorrectionApplied?: true;
+    /** A completed second-person signature is recorded on this source's hold. */
+    priorApproval?: true;
     /** The authorized sample notice is absent or its latest draft was withdrawn. */
     heroNoticeResolved?: true;
     approval?: LotContext["approval"];
@@ -2194,6 +2197,7 @@ export class LabService {
           ...(hidden.size ? { readingsUnavailable: true } : {}),
           heldSource: !!hold,
           approvedSource: approval === "current",
+          ...(hold && holdApprovalRecorded(hold) ? { priorApproval: true as const } : {}),
           ...(heroCorrectionApplied ? { heroCorrectionApplied: true as const } : {}),
           ...(heroNoticeResolved ? { heroNoticeResolved: true as const } : {}),
           ...(!hidden.size && snapshot.onsetReapprovalIds?.includes(calibration.id)
@@ -2221,6 +2225,7 @@ export class LabService {
           readings: [],
           heldSource: true,
           approvedSource: false,
+          ...(holdApprovalRecorded(hold) ? { priorApproval: true as const } : {}),
           approval: "stale",
           ...actions(hold, "stale"),
         });
