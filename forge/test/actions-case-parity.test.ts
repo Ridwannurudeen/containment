@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createAgentActions } from "../src/actions.ts";
 import {
@@ -17,7 +18,7 @@ import { LabService } from "../src/service.ts";
 
 const SITE = "fictional-site";
 
-async function makeCaseParityFixture() {
+async function makeCaseParityFixture(reviewOverride?: Partial<CaseReview>) {
   const settings: SiteSettings = {
     projectId: "10000",
     issueTypeId: "10001",
@@ -114,7 +115,10 @@ async function makeCaseParityFixture() {
     label: staleLabel,
     issueId: "502",
   };
-  const storedJson = JSON.stringify({ document: doc, reviews: [review, staleReview] });
+  const storedJson = JSON.stringify({
+    document: doc,
+    reviews: reviewOverride ? [{ ...review, ...reviewOverride }] : [review, staleReview],
+  });
 
   const emptyDoc: CaseDocument = {
     ...doc,
@@ -606,6 +610,20 @@ test("imported-case next steps name the case: target for run_lookback, never a J
   assert.match(pass.nextStep, /saved case in Lab/);
 });
 
+test("imported fitness refusal without failed evidence routes to the saved case", async () => {
+  const { actions } = await makeCaseParityFixture();
+  const fit = (await actions(
+    "check_fit_for_use",
+    { instrumentId: "case:pressure-torque-01:TW-202", at: "2020-01-01T00:00:00.000Z" },
+    SITE,
+  )) as { refused: boolean; reasons: string[]; nextStep: string; releaseAuthority: boolean };
+  assert.equal(fit.refused, true);
+  assert.equal(fit.releaseAuthority, false);
+  assert(fit.reasons.some((reason) => reason.includes("no calibration recorded")));
+  assert.match(fit.nextStep, /recorded refusal conditions.*saved case in Lab/);
+  assert.doesNotMatch(fit.nextStep, /Look-back|Containment panel|run_lookback|Jira/);
+});
+
 test("imported-case suspect next steps direct to returned evidence, saved case in Lab or an available case review on populated and empty final pages", async () => {
   const { actions } = await makeCaseParityFixture();
   const reviewRoute = (available: boolean) =>
@@ -728,3 +746,64 @@ test("imported run_lookback keeps populated lookups and omits them when evidence
   assert.match(emptyRun.nextStep, /open the case review in Jira/);
   assert.doesNotMatch(emptyRun.nextStep, /measurementId|lotId|explain_verdict/);
 });
+
+const unavailableReviewCases = [
+  ["hidden review", {}, true],
+  ["unrelated calibration", { calibrationId: "CAL-TW-PASS" }, false],
+  ["unrelated Jira review", { issueId: "503" }, false],
+  ["missing Jira issue", { issueId: "999" }, false],
+] as const;
+
+for (const [scenario, reviewOverride, hideReview] of unavailableReviewCases) {
+  for (const tool of ["list_suspect_results", "explain_verdict"] as const) {
+    test(`RL-18 ${tool} routes a direct imported case URI to Lab when the Jira review is unavailable: ${scenario}`, async () => {
+      const { actions, setHide501, sqlStatements } = await makeCaseParityFixture(reviewOverride);
+      const issueId = "case:pressure-torque-01:CAL-PT-FAIL";
+      const run = (await actions("run_lookback", { issueId }, SITE)) as {
+        continuationHash: string;
+      };
+
+      setHide501(hideReview);
+      const result = (await actions(
+        tool,
+        {
+          issueId,
+          hash: run.continuationHash,
+          ...(tool === "explain_verdict" ? { lotId: "LOT-PT-1" } : {}),
+        },
+        SITE,
+      )) as { releaseAuthority: boolean; release?: unknown; nextStep: string };
+      assert.equal(result.releaseAuthority, false);
+      assert.equal(result.release, undefined);
+      assert.match(result.nextStep, /saved case in Lab/);
+      assert.doesNotMatch(result.nextStep, /case review in Jira|LAB-50[13]|LAB-999/);
+      assert(sqlStatements.every((statement) => /^\s*SELECT\b/i.test(statement)));
+    });
+  }
+}
+
+for (const file of ["agent/prompt.md", "skills/asfound-lookback-review/SKILL.md"]) {
+  test(`RL-19 ${file} accepts a visible imported review key and scopes hypothetical previews to native evidence`, async () => {
+    const { actions } = await makeCaseParityFixture();
+    const issueId = "LAB-501";
+    const run = (await actions("run_lookback", { issueId }, SITE)) as unknown as {
+      source: string;
+      issueKey: string;
+      continuationHash: string;
+    };
+    assert.equal(run.source, "imported-case");
+    assert.equal(run.issueKey, issueId);
+    const result = (await actions(
+      "explain_verdict",
+      { issueId, hash: run.continuationHash, lotId: "LOT-PT-1" },
+      SITE,
+    )) as { release?: unknown; nextStep: string };
+    assert.equal(result.release, undefined);
+    assert.doesNotMatch(result.nextStep, /hypothetical|What-if|Hold|Approve release/);
+
+    const instructions = readFileSync(file, "utf8").replace(/\s+/g, " ");
+    assert.match(instructions, /imported case.{0,160}review key|review key.{0,160}imported case/i);
+    assert.match(instructions, /native.{0,160}(?:hypothetical|preview)|(?:hypothetical|preview).{0,160}native/i);
+    assert.match(instructions, /hypothetical previews? (?:are|is) unavailable for imported cases/i);
+  });
+}

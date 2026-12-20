@@ -81,6 +81,8 @@ type Call = { tool: AgentTool; reply: Reply };
 
 interface ReleaseValue {
   issueKey: string;
+  observedStatus?: { name?: string; id?: string } | null;
+  inReleaseStatus?: boolean | null;
   held: boolean;
   sqlHoldRecorded: boolean;
   jiraHoldMarkerPresent: boolean;
@@ -705,7 +707,7 @@ function reviewChangesFor(previous: LookBackReport, current: LookBackReport) {
 }
 
 const NEXT_STEP_CUE =
-  /Look-back panel|Containment panel|run_lookback|explain_verdict|list_suspect_results|Repair hold|Choose Hold|Approve release|release transition|workflow gate|continuationHash|nextOffset|refusal conditions/i;
+  /Look-back panel|Containment panel|Lab page|run_lookback|explain_verdict|list_suspect_results|Repair hold|Choose Hold|Approve release|release transition|workflow gate|continuationHash|nextOffset|refusal conditions/i;
 const NATIVE_REVIEW_ROUTE =
   "open the Look-back panel on the failed Calibration in Jira to explore or propose an onset change. For Hold, Repair hold or Approve release, open the Look-back panel on the failed Calibration or the Containment panel on the lot (marked Lot); for Clear stale hold, open the Containment panel on the lot (marked Lot) only.";
 
@@ -1359,7 +1361,8 @@ const QUESTIONS: JudgeQuestion[] = [
       assert(value.missingExpiry.includes("REF-B"));
       assert.match(value.limitation, /missing expiry does not establish/);
       assert.match(value.nextStep ?? "", /missing expiry is not a statement of validity/);
-      assert.match(value.nextStep ?? "", /Look-back panel/);
+      assert.match(value.nextStep ?? "", /Lab page/);
+      assert.doesNotMatch(value.nextStep ?? "", /Look-back panel/);
       assert.doesNotMatch(
         `${value.limitation} ${value.nextStep ?? ""}`,
         /\bis (fit|valid|safe)\b/i,
@@ -2313,6 +2316,49 @@ for (const question of QUESTIONS) {
     await question.check(world, calls);
   });
 }
+
+test("rovo eval: a released lot with stale approval returns the exact escalation", async () => {
+  const world = await makeWorld({ settings: { releaseStatusIds: ["10007"] } });
+  const base = await world.expected();
+  await world.setHold("GP-26Q4", {
+    hash: base.report.hash,
+    revision: base.snapshot.revision,
+    signer: "approver-account",
+  });
+  world.items.get(world.issueIdOfLot("GP-26Q4"))!.fields.status = {
+    name: "Freigegeben",
+    id: "10007",
+  };
+  await world.writeValues(Object.fromEntries(MASS_V3_CORRECTIONS));
+  world.resetAudit();
+  const run = await runLookback(world);
+  const reply = await world.invoke("explain_verdict", {
+    issueId: world.failureIssueId,
+    hash: run.continuationHash,
+    lotId: "GP-26Q4",
+  });
+  const audit = world.audit();
+  assert(audit.sql.every((statement) => /^SELECT\b/.test(statement)));
+  assert(audit.requests.every(({ method, path }) =>
+    method === "GET" && !/comment|transition|myself/i.test(path)));
+  assertReplyRubric("explain_verdict", reply);
+  const release = success<ExplainValue>(reply).release!;
+  const action = release.requiredAction;
+  assert.equal(
+    action.summary,
+    "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.",
+  );
+  assert.equal(action.outstanding, true);
+  assert.equal(release.inReleaseStatus, true);
+  assert.deepEqual(release.observedStatus, { name: "Freigegeben", id: "10007" });
+  assert.equal(release.approvalState, "expired");
+  assert.match(release.approvalMatch.staleReason ?? "", /covers earlier evidence/);
+  assert(action.where.includes(`Containment panel on lot ${world.issueKeyOfLot("GP-26Q4")} (marked Lot)`));
+  assert.doesNotMatch(
+    [action.summary, action.where, ...action.steps].join(" "),
+    /Complete the actual Jira release transition|Choose Hold|Repair hold|Approve release/,
+  );
+});
 
 test("rovo eval: list_suspect_results walks every page by continuationHash and refuses after an edit mid-walk", async () => {
   const world = await makeWorld({ copies: 15 });

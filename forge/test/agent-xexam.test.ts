@@ -26,6 +26,7 @@ import {
 } from "../src/database.ts";
 import { Jira, SAMPLE_LABEL, type JiraIssue } from "../src/jira.ts";
 import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
+import { onsetKey } from "../src/onset-key.ts";
 import type { InstallationContext } from "../src/read-auth.ts";
 import type { AcceptedCheck, Lot, SiteSettings } from "../src/records.ts";
 import { LabService, sampleRecords } from "../src/service.ts";
@@ -150,6 +151,8 @@ interface ReleaseValue {
 }
 
 interface RunValue {
+  nextStep: string;
+  onsetNote?: string;
   issueKey: string;
   revision: string;
   continuationHash: string;
@@ -789,7 +792,7 @@ function twoCauseFixture(
       key: entry.issueKey!,
       fields: {
         summary: entry.record.data.id,
-        status: { name: "Done" },
+        status: { name: entry.record.kind === "lot" ? "Open" : "Done" },
         labels: [SAMPLE_LABEL],
         project: { id: settings.projectId },
         issuelinks: [],
@@ -906,6 +909,8 @@ function twoCauseFixture(
     measurements,
     sql,
     requests,
+    service,
+    user,
     invoke: (tool: AgentTool, input: unknown, context: unknown = CONTEXT) =>
       createAgentHandler(tool, actions, () => installation)(input, context) as Promise<Reply>,
   };
@@ -1098,7 +1103,7 @@ test("xexam conflicting holds: a current approval on one source does not release
   assert.match(awaiting.release.requiredAction.where, /LAB-4/);
   assert.equal(
     awaiting.release.requiredAction.where,
-    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Approve release under source calibration LAB-4.",
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: a different person chooses Approve release under source calibration LAB-4.",
   );
   assert.equal(
     awaiting.release.requiredAction.steps[0],
@@ -1165,7 +1170,7 @@ test("xexam conflicting holds: a current approval on one source does not release
   assert.match(selfApproved.release.requiredAction.where, /LAB-4/);
   assert.equal(
     selfApproved.release.requiredAction.where,
-    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Repair hold under source calibration LAB-4, then Approve release.",
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Repair hold under source calibration LAB-4, then Approve release under the same source calibration.",
   );
   assert.equal(
     selfApproved.release.requiredAction.steps[0],
@@ -1219,7 +1224,7 @@ test("xexam conflicting holds: a current approval on one source does not release
   assert.match(unapprovedCause.release.requiredAction.where, /LAB-4/);
   assert.equal(
     unapprovedCause.release.requiredAction.where,
-    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Hold under source calibration LAB-4, then Approve release under source calibration LAB-4.",
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Hold under source calibration LAB-4, then Approve release.",
   );
   assert.equal(
     unapprovedCause.release.requiredAction.steps[0],
@@ -1266,7 +1271,7 @@ test("xexam conflicting holds: a current approval on one source does not release
   assert.match(otherSource.release.requiredAction.summary, /Release is refused for lot LOT-1/);
   assert.equal(
     otherSource.release.requiredAction.where,
-    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-3: choose Hold, then Approve release under source calibration LAB-3.",
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-3: choose Hold under source calibration LAB-3, then Approve release.",
   );
   assert.equal(
     otherSource.release.requiredAction.steps[0],
@@ -1334,7 +1339,7 @@ test("xexam two-cause H1: a lot this source does not flag is still refused while
   assert(release.requiredAction.where.includes("LAB-5"));
   assert.equal(
     release.requiredAction.where,
-    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Hold, then Approve release under source calibration LAB-4.",
+    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Hold under source calibration LAB-4, then Approve release.",
   );
   assert.equal(
     release.requiredAction.steps[0],
@@ -1383,7 +1388,7 @@ test("xexam multi-source hold-and-approve starts at the lot Containment panel ma
   assert.equal(action.code, "hold-and-approve");
   assert.equal(
     action.where,
-    "Containment panel on lot LAB-5 (marked Lot): choose Hold, then Approve release under source calibration LAB-3, LAB-4.",
+    "Containment panel on lot LAB-5 (marked Lot): choose Hold under source calibration LAB-3, then Approve release, then choose Hold under source calibration LAB-4, then Approve release.",
   );
   assert.equal(action.steps[0], "Open the Containment panel on lot LAB-5 (marked Lot).");
   assert(action.steps.includes("Choose Hold under source calibration LAB-3."));
@@ -1408,7 +1413,7 @@ test("xexam native zero-suspect next step names the exact lot and onset destinat
   assert.equal(list.nextOffset, null);
   assert.equal(
     list.nextStep,
-    `No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId to read the lot's recorded approval state; ${NATIVE_REVIEW_ROUTE}`,
+    `No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId (for example lotId LOT-1) to read the lot's recorded approval state; ${NATIVE_REVIEW_ROUTE}`,
   );
   assert.match(list.nextStep ?? "", /Containment panel on the lot \(marked Lot\)/);
   assert.match(list.nextStep ?? "", /Look-back panel on the failed Calibration in Jira to explore or propose an onset change/);
@@ -1448,25 +1453,18 @@ test("xexam orphan Jira hold marker: the action reconciles the existing marker a
     /Reconcile the existing unresolved Jira hold marker on lot LAB-5/,
   );
   assert.doesNotMatch(guidance, /Repair hold/);
-  assert(action.steps.includes("Choose Hold under source calibration LAB-3."));
-  assert(
-    action.steps.some((step) =>
-      step.includes("Approve release under source calibration LAB-3"),
-    ),
-  );
-  assert.match(
-    action.where,
-    /reconcile the existing unresolved Jira hold marker, then choose Hold under source calibration LAB-3/,
-  );
-  assert.equal(
-    action.where,
-    "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-3: reconcile the existing unresolved Jira hold marker, then choose Hold under source calibration LAB-3, then Approve release.",
-  );
-  assert.equal(
-    action.steps[0],
-    "Open the Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-3.",
-  );
-  assertLookBackTargets(`${action.where} ${action.steps.join(" ")}`, "LAB-3");
+  const reconcileIndex = action.steps.findIndex((step) => /reconcile.*marker/i.test(step));
+  assert(reconcileIndex > 0);
+  for (const key of ["LAB-3", "LAB-4"]) {
+    const holdIndex = action.steps.indexOf("Choose Hold under source calibration " + key + ".");
+    assert(holdIndex > reconcileIndex, key);
+    assert(action.steps.slice(holdIndex + 1).some((step) =>
+      step.includes("Approve release under source calibration " + key)));
+    assert(action.where.includes("choose Hold under source calibration " + key));
+  }
+  assert.match(action.where, /^Containment panel on lot LAB-5 \(marked Lot\): reconcile/);
+  assert.equal(action.steps[0], "Open the Containment panel on lot LAB-5 (marked Lot).");
+  assert.doesNotMatch(guidance, /Look-back panel/);
   assert.equal(
     action.whoMayApprove,
     "A Jira user other than the person who places the hold, with permission to edit and comment on lot LAB-5",
@@ -2324,14 +2322,14 @@ test("xexam H1 unaffected query: unheld, unsigned, signed and orphan states rout
       assert.equal(action.outstanding, true, label);
       assert.deepEqual(
         release.conflicts.map(({ code, sourceIssueKey }) => ({ code, sourceIssueKey })),
-        [{ code: "second-person-approval-missing", sourceIssueKey: "LAB-4" }],
+        [{ code: issueId === "LAB-3" ? "other-hold-awaiting" : "second-person-approval-missing", sourceIssueKey: "LAB-4" }],
         label,
       );
       const text = guidance(explained);
       assert.doesNotMatch(text, /source calibration LAB-3|Repair hold|Choose Hold/, label);
       assert.equal(
         action.where,
-        "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: choose Approve release under source calibration LAB-4.",
+        "Containment panel on lot LAB-5 (marked Lot) or the Look-back panel on failed Calibration LAB-4: a different person chooses Approve release under source calibration LAB-4.",
         label,
       );
       assert.equal(
@@ -2665,6 +2663,405 @@ test("xexam stale primary and current unsigned secondary separate Repair hold fr
       release.conflicts.some(({ sourceIssueKey }) => sourceIssueKey === "LAB-3"),
       label,
     );
+  }
+});
+
+const TWO_CAUSE_KEYS = ["LAB-3", "LAB-4"] as const;
+
+type TwoCauseKey = (typeof TWO_CAUSE_KEYS)[number];
+type TwoCauseHold = NonNullable<ContainmentRecord["hold"]>;
+
+async function runTwoCause(app: TwoCause, issueId: TwoCauseKey) {
+  return success<RunValue>(await app.invoke("run_lookback", { issueId }));
+}
+
+async function explainTwoCause(
+  app: TwoCause,
+  issueId: TwoCauseKey,
+  run: RunValue,
+  actor = CONTEXT.principal.accountId,
+) {
+  return success<ExplainedValue>(
+    await app.invoke("explain_verdict", {
+      issueId,
+      hash: run.continuationHash,
+      lotId: "LOT-1",
+    }, { ...CONTEXT, principal: { accountId: actor } }),
+  ).release;
+}
+
+function twoCauseHold(
+  source: TwoCauseKey,
+  run: RunValue,
+  overrides: Partial<TwoCauseHold> = {},
+): TwoCauseHold {
+  return {
+    calibrationIssueId: source === "LAB-3" ? "201" : "202",
+    hash: run.report.hash,
+    revision: run.revision,
+    calculationSemanticsVersion: run.report.calculationSemanticsVersion,
+    generation: source === "LAB-3" ? "g1" : "g2",
+    by: "holder-one",
+    ready: true,
+    ...overrides,
+  };
+}
+
+function twoCauseContainment(hold: TwoCauseHold, additionalHold?: TwoCauseHold): ContainmentRecord {
+  return {
+    version: 1,
+    lotId: "LOT-1",
+    lotIssueId: "301",
+    hold,
+    ...(additionalHold ? { additionalHolds: [additionalHold] } : {}),
+  };
+}
+
+test("RL-13: a historical hold with no remaining flagging source is cleared on the lot panel", async () => {
+  const app = twoCauseFixture({ clearLimit: "BAL-01" });
+  const historical = await runTwoCause(app, "LAB-4");
+  const calibration = app.items.get("202")!;
+  (calibration.properties!.asfound as { data: Calibration }).data.result = "pass";
+  calibration.fields.status.name = "Passed";
+  const current = await runTwoCause(app, "LAB-3");
+  assert.deepEqual(historical.report.held, ["LOT-1"]);
+  assert.deepEqual(current.report.held, []);
+  setTwoCauseHold(
+    app,
+    twoCauseContainment(twoCauseHold("LAB-4", historical, { signer: "reviewer-two" })),
+    "LAB-4",
+  );
+
+  const panel = await app.service.panel(SITE, "301");
+  assert.deepEqual(panel.lotContext?.sources.map(({ issueKey, approval, clearable }) => ({
+    issueKey, approval, clearable,
+  })), [{ issueKey: "LAB-4", approval: "stale", clearable: true }]);
+
+  const { requirement, requiredAction: action } = await explainTwoCause(app, "LAB-3", current);
+  assert.doesNotMatch(requirement, /release needs second-person approval/i);
+  assert.equal(action.code, "clear-stale-hold");
+  assert.equal(action.steps[0], "Open the Containment panel on lot LAB-5 (marked Lot).");
+  assert.match(action.where, /Clear stale hold under source calibration LAB-4/i);
+  assert.doesNotMatch([action.summary, action.where, ...action.steps].join(" "),
+    /Look-back panel|Choose Hold|Repair hold|Approve release/i);
+});
+
+test("RL-13: reconcile an orphan Jira marker without inventing a hold when neither source flags", async () => {
+  const app = twoCauseFixture({ clearLimit: "all" });
+  app.items.get("301")!.fields.labels.push(HELD_LABEL);
+  const panel = await app.service.panel(SITE, "301");
+  assert.deepEqual(panel.lotContext?.sources, []);
+  assert.equal(panel.lotContext?.releaseBlocked, true);
+
+  for (const issueId of TWO_CAUSE_KEYS) {
+    const run = await runTwoCause(app, issueId);
+    assert.deepEqual(run.report.held, [], issueId);
+    const { requirement, requiredAction: action } = await explainTwoCause(app, issueId, run);
+    assert.doesNotMatch(requirement, /release needs second-person approval/i, issueId);
+    const guidance = [action.summary, action.where, ...action.steps].join(" ");
+    assert.equal(action.outstanding, true, issueId);
+    assert.match(action.where, /Containment panel on lot LAB-5 \(marked Lot\)/, issueId);
+    assert.match(guidance, /reconcil\w+ [^.]*marker/i, issueId);
+    assert.doesNotMatch(guidance, /Choose Hold|Repair hold|Approve release|Look-back panel/i, issueId);
+  }
+});
+
+test("RL-14: the original reviewer resumes a primary approval left behind a prior Jira marker", async () => {
+  const app = twoCauseFixture();
+  const run3 = await runTwoCause(app, "LAB-3");
+  const run4 = await runTwoCause(app, "LAB-4");
+  const primary = twoCauseHold("LAB-3", run3);
+  const secondary = twoCauseHold("LAB-4", run4, { signer: "reviewer-two" });
+  const state = twoCauseContainment(primary, secondary);
+  setTwoCauseHold(app, state, "LAB-3");
+
+  // The SQL write finished but the Jira mirror still reflects the prior hold.
+  const reviewer = "reviewer-one";
+  primary.signer = reviewer;
+  primary.privateEvidence = true;
+  primary.ready = false;
+  const panel = await app.service.panel(SITE, "301", undefined, undefined, {
+    actor: reviewer,
+    readIssue: (id) => app.user.issue(id),
+  });
+  assert.equal(panel.lotContext?.releaseBlocked, true);
+  assert.equal(panel.lotContext?.sources.find(({ issueKey }) => issueKey === "LAB-3")?.approval, "resume-approval");
+
+  for (const [issueId, run] of [["LAB-3", run3], ["LAB-4", run4]] as const) {
+    const { requiredAction: action } = await explainTwoCause(app, issueId, run, reviewer);
+    const guidance = [action.summary, action.where, ...action.steps].join(" ");
+    assert.equal(action.code, "resume-approval", issueId);
+    assert.match(guidance, /reviewer who started/i, issueId);
+    assert.match(action.steps.join(" "), /Approve release under source calibration LAB-3/i, issueId);
+    assert.match(action.steps.join(" "), /refresh|reassess/i, issueId);
+    assert.doesNotMatch(guidance, /Repair hold|Choose Hold|Approve release under source calibration LAB-4/i, issueId);
+    assert.doesNotMatch(action.steps.join(" "), /perform the (?:actual )?(?:Jira )?release transition/i, issueId);
+  }
+});
+
+test("xexam restoring the primary Jira marker preserves a current signed approval", async () => {
+  const app = twoCauseFixture();
+  const run3 = await runTwoCause(app, "LAB-3");
+  const run4 = await runTwoCause(app, "LAB-4");
+  const primary = twoCauseHold("LAB-3", run3, { signer: "reviewer-one" });
+  const secondary = twoCauseHold("LAB-4", run4, { signer: "reviewer-two" });
+  setTwoCauseHold(app, twoCauseContainment(primary, secondary), "LAB-3");
+  delete app.items.get("301")!.properties!["asfound-containment"];
+
+  for (const [issueId, run] of [["LAB-3", run3], ["LAB-4", run4]] as const) {
+    const { approvalMatch, requiredAction: action } = await explainTwoCause(app, issueId, run);
+    const guidance = [action.summary, action.where, ...action.steps].join(" ");
+    assert.equal(approvalMatch.hashMatches, true, issueId);
+    assert.equal(action.outstanding, true, issueId);
+    assert.equal(action.whoMayApprove, null, issueId);
+    assert.match(action.where, /Containment panel on lot LAB-5 \(marked Lot\)/, issueId);
+    assert.match(action.steps.join(" "), /Repair hold under source calibration LAB-3.*refresh/i, issueId);
+    assert.doesNotMatch(guidance, /Repair hold under source calibration LAB-4|Approve release|Choose Hold/i, issueId);
+  }
+});
+
+test("xexam a mismatched historical primary marker blocks placing the active secondary hold", async () => {
+  const app = twoCauseFixture({ clearLimit: "BAL-01" });
+  const run3 = await runTwoCause(app, "LAB-3");
+  const run4 = await runTwoCause(app, "LAB-4");
+  assert.deepEqual(run3.report.held, []);
+  assert.deepEqual(run4.report.held, ["LOT-1"]);
+  const historical = twoCauseHold("LAB-3", run3, { signer: "reviewer-one" });
+  setTwoCauseHold(app, twoCauseContainment(historical), "LAB-3");
+  delete app.items.get("301")!.properties!["asfound-containment"];
+
+  for (const [issueId, run] of [["LAB-3", run3], ["LAB-4", run4]] as const) {
+    const { requiredAction: action } = await explainTwoCause(app, issueId, run);
+    const guidance = [action.summary, action.where, ...action.steps].join(" ");
+    assert.equal(action.outstanding, true, issueId);
+    assert.equal(action.whoMayApprove, null, issueId);
+    assert.match(action.where, /Containment panel on lot LAB-5 \(marked Lot\)/, issueId);
+    assert.match(guidance, /marker[^.]*reconcil/i, issueId);
+    assert.match(guidance, /refresh/i, issueId);
+    assert.doesNotMatch(guidance, /Choose Hold|Repair hold|Approve release|Clear stale hold/i, issueId);
+  }
+});
+
+test("xexam unconfirmed workflow protection and mismatched lot identity block Containment actions", async () => {
+  for (const [condition, finding] of [
+    ["release check", /workflow protection check is unconfirmed/i],
+    ["lot mismatch", /does not match this lot/i],
+  ] as const) {
+    const app = twoCauseFixture();
+    const run3 = await runTwoCause(app, "LAB-3");
+    const run4 = await runTwoCause(app, "LAB-4");
+    const primary = twoCauseHold("LAB-3", run3, { signer: "reviewer-one" });
+    const state = twoCauseContainment(primary);
+    setTwoCauseHold(app, state, "LAB-3");
+    if (condition === "release check") {
+      state.releaseCheck = { reference: "release-reference", statusId: "10007", holdGeneration: primary.generation };
+    } else {
+      state.lotId = "LOT-OTHER";
+    }
+
+    for (const [issueId, run] of [["LAB-3", run3], ["LAB-4", run4]] as const) {
+      const { requiredAction: action } = await explainTwoCause(app, issueId, run);
+      const guidance = [action.summary, action.where, ...action.steps].join(" ");
+      assert.equal(action.outstanding, true, issueId);
+      assert.equal(action.whoMayApprove, null, issueId);
+      assert.equal(action.where, "Jira issue LAB-5", issueId);
+      assert.match(guidance, finding, issueId);
+      assert.doesNotMatch(guidance, /Choose Hold|Repair hold|Approve release|Clear stale hold/i, issueId);
+    }
+  }
+});
+
+test("xexam an invalid interrupted fictional approval needs reconciliation before hold actions", async () => {
+  const app = twoCauseFixture();
+  const run3 = await runTwoCause(app, "LAB-3");
+  const run4 = await runTwoCause(app, "LAB-4");
+  const interrupted = twoCauseHold("LAB-3", run3, {
+    by: FIXTURE_HOLDER,
+    signer: "reviewer-one",
+    ready: false,
+  });
+  setTwoCauseHold(app, twoCauseContainment(interrupted), "LAB-3");
+
+  for (const [issueId, run] of [["LAB-3", run3], ["LAB-4", run4]] as const) {
+    const { requiredAction: action } = await explainTwoCause(app, issueId, run, "reviewer-one");
+    const guidance = [action.summary, action.where, ...action.steps].join(" ");
+    assert.equal(action.outstanding, true, issueId);
+    assert.equal(action.whoMayApprove, null, issueId);
+    assert.match(guidance, /reconcil|administrator/i, issueId);
+    assert.doesNotMatch(guidance, /Choose Hold|Repair hold|Approve release|Clear stale hold/i, issueId);
+  }
+});
+
+const mixedOutstandingCases = [
+  ["both awaiting", "awaiting", "awaiting"],
+  ["awaiting primary and interrupted secondary", "awaiting", "interrupted"],
+  ["interrupted primary and awaiting secondary", "interrupted", "awaiting"],
+  ["stale primary and missing secondary", "stale", "missing"],
+  ["missing primary and stale secondary", "missing", "stale"],
+  ["missing primary and awaiting secondary", "missing", "awaiting"],
+  ["awaiting primary and missing secondary", "awaiting", "missing"],
+] as const;
+
+for (const [label, primary, secondary] of mixedOutstandingCases) {
+  test("RL-15: lot directions cover every outstanding cause for " + label, async () => {
+    const app = twoCauseFixture();
+    const run3 = await runTwoCause(app, "LAB-3");
+    const run4 = await runTwoCause(app, "LAB-4");
+    const hold = (
+      key: TwoCauseKey,
+      run: RunValue,
+      state: "awaiting" | "interrupted" | "stale" | "missing",
+    ) => state === "missing" ? undefined : twoCauseHold(key, run, {
+      ...(state === "stale" ? { hash: "0".repeat(64), signer: "reviewer-two" } : {}),
+      ...(state === "interrupted" ? { ready: false, signer: "reviewer-two" } : {}),
+    });
+    const firstHold = hold("LAB-3", run3, primary);
+    const secondHold = hold("LAB-4", run4, secondary);
+    if (firstHold) setTwoCauseHold(app, twoCauseContainment(firstHold, secondHold), "LAB-3");
+    else if (secondHold) setTwoCauseHold(app, twoCauseContainment(secondHold), "LAB-4");
+
+    const panel = await app.service.panel(SITE, "301", undefined, undefined, {
+      actor: "reviewer-two",
+      readIssue: (id) => app.user.issue(id),
+    });
+    const panelStates = { awaiting: "awaiting", interrupted: "resume-approval", stale: "stale", missing: "none" };
+    assert.deepEqual(panel.lotContext?.sources.map(({ issueKey, approval }) => [issueKey, approval]), [
+      ["LAB-3", panelStates[primary]], ["LAB-4", panelStates[secondary]],
+    ]);
+
+    const first = await explainTwoCause(app, "LAB-3", run3, "reviewer-two");
+    const second = await explainTwoCause(app, "LAB-4", run4, "reviewer-two");
+    assert.deepEqual(first.requiredAction.steps, second.requiredAction.steps);
+    assert.equal(first.requiredAction.where, second.requiredAction.where);
+    const { requiredAction: action } = first;
+    assert.equal(action.outstanding, true);
+    assert.equal(action.steps[0], "Open the Containment panel on lot LAB-5 (marked Lot).");
+    for (const [key, state] of [["LAB-3", primary], ["LAB-4", secondary]] as const) {
+      const expected = state === "stale" ? "Repair hold" : state === "missing" ? "Choose Hold" : "Approve release";
+      const step = action.steps.find((line) => new RegExp(
+        expected + " under source calibration (?:LAB-3, )?" + key,
+        "i",
+      ).test(line));
+      assert(step, key + " needs " + expected);
+      if (state === "interrupted") assert.match(step, /reviewer who started|resume/i);
+      if (state === "awaiting") assert.match(step, /different person|second.person/i);
+    }
+    if (
+      (primary === "missing" && secondary === "awaiting") ||
+      (primary === "awaiting" && secondary === "missing")
+    ) {
+      const missingKey = primary === "missing" ? "LAB-3" : "LAB-4";
+      const heldKey = primary === "missing" ? "LAB-4" : "LAB-3";
+      const holdTargets = action.summary.match(
+        /(?:place a hold|choose Hold|a hold must be placed) ([^.]+)/i,
+      )?.[1].split(/, then /i)[0];
+      assert(holdTargets && holdTargets.includes(missingKey), action.summary);
+      assert(!holdTargets.includes(heldKey), action.summary);
+    }
+    if (primary === "interrupted" || secondary === "interrupted") {
+      const lastStep = action.steps.at(-1) ?? "";
+      assert.match(lastStep, /refresh|reassess/i);
+      assert.doesNotMatch(lastStep, /perform the (?:actual )?(?:Jira )?release transition/i);
+    }
+  });
+}
+
+test("RL-16: approvalMatch keeps the queried evidence identity when only another source is stale", async () => {
+  const app = twoCauseFixture({ clearLimit: "BAL-01" });
+  const run3 = await runTwoCause(app, "LAB-3");
+  const run4 = await runTwoCause(app, "LAB-4");
+  const recordedHash = "0".repeat(64);
+  setTwoCauseHold(
+    app,
+    twoCauseContainment(twoCauseHold("LAB-4", run4, { hash: recordedHash, signer: "reviewer-two" })),
+    "LAB-4",
+  );
+
+  const unaffected = await explainTwoCause(app, "LAB-3", run3);
+  assert.equal(unaffected.approvalMatch.recorded, null);
+  assert.equal(unaffected.approvalMatch.current.hash, run3.report.hash);
+  assert.equal(unaffected.approvalMatch.staleReason, undefined);
+  const staleHold = unaffected.holds.find(({ sourceIssueKey }) => sourceIssueKey === "LAB-4");
+  assert.match(staleHold?.staleReason ?? "", new RegExp(recordedHash));
+  assert(unaffected.conflicts.some(({ sourceIssueKey }) => sourceIssueKey === "LAB-4"));
+  assert.match(unaffected.requiredAction.where, /Repair hold under source calibration LAB-4/);
+
+  const affected = await explainTwoCause(app, "LAB-4", run4);
+  assert.equal(affected.approvalMatch.recorded?.hash, recordedHash);
+  assert.equal(affected.approvalMatch.current.hash, run4.report.hash);
+  assert.match(affected.approvalMatch.staleReason ?? "", new RegExp(recordedHash));
+});
+
+for (const needsOnsetReapproval of [false, true]) {
+  const title = needsOnsetReapproval
+    ? "with saved onset reapproval"
+    : "without a saved onset";
+
+  test("RL-17: empty native runs omit impossible lookups " + title, async () => {
+    for (const issueId of TWO_CAUSE_KEYS) {
+      const app = twoCauseFixture();
+      app.measurements.length = 0;
+      if (needsOnsetReapproval) {
+        const failure = issueId === "LAB-3" ? "CAL-FAIL-1" : "CAL-FAIL-2";
+        const key = onsetKey(failure);
+        app.items.set("401", {
+          id: "401",
+          key: "LAB-6",
+          fields: {
+            summary: "Fictional quality review of maintenance history",
+            project: { id: "10000" },
+            status: { name: "Open" },
+            labels: [],
+            issuelinks: [],
+          },
+        });
+        app.holds.set(key, {
+          version: 1,
+          lotId: "onset",
+          lotIssueId: key,
+          onset: {
+            applied: {
+              date: "2026-07-14T09:00:00.000Z",
+              issueId: "401",
+              issueKey: "LAB-6",
+              proposedBy: "onset-proposer",
+              approvedBy: "previous-reviewer",
+              approverGroup: "Previous Quality Reviewers",
+            },
+          },
+        });
+      }
+      const run = await runTwoCause(app, issueId);
+      assert.equal(run.report.results.length, 0, issueId);
+      if (needsOnsetReapproval) {
+        assert.match(run.onsetNote ?? "", /re-approval under the current approval rules/i);
+        assert.match(run.nextStep, new RegExp("Look-back panel on the failed Calibration " + issueId), issueId);
+        assert.match(run.nextStep, /re-approv/i, issueId);
+      }
+      assert.doesNotMatch(run.nextStep, /explain_verdict|lotId|measurementId/i, issueId);
+    }
+  });
+}
+
+test("RL-17: a conforming native run uses report results for its followable lookup", async () => {
+  for (const issueId of TWO_CAUSE_KEYS) {
+    const conforming = twoCauseFixture({ clearLimit: "all" });
+    const run = await runTwoCause(conforming, issueId);
+    assert(run.report.results.length > 0, issueId);
+    assert.deepEqual(run.report.held, [], issueId);
+    assert.match(run.nextStep, /report\.results/, issueId);
+    const example = run.report.results.find((row) =>
+      run.nextStep.includes("lotId " + row.lot) ||
+      run.nextStep.includes("measurementId " + row.measurementId));
+    assert(example, issueId);
+    const lookup = run.nextStep.includes("lotId " + example.lot)
+      ? { lotId: example.lot } : { measurementId: example.measurementId };
+    const followed = success<ExplainedValue>(await conforming.invoke("explain_verdict", {
+      issueId,
+      hash: run.continuationHash,
+      ...lookup,
+    }));
+    assert(followed.results.some(({ measurementId }) => measurementId === example.measurementId), issueId);
   }
 });
 
