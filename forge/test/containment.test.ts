@@ -165,6 +165,9 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
     async releaseLease(_site: string, name: string, owner: string) {
       if (leases.get(name) === owner) leases.delete(name);
     },
+    async releaseLeaseAndCheckOwner(_site: string, name: string, owner: string) {
+      return leases.get(name) === owner && leases.delete(name);
+    },
     async queueReleaseGuard(
       _site: string,
       guard: { issueId: string; changeId: string; from: string },

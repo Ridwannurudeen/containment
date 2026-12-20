@@ -1104,6 +1104,18 @@ footer {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+@media screen {
+  .impact-confirmers {
+    list-style: none;
+    padding-inline-start: 0;
+  }
+}
+.impact-confirmer > .hash {
+  margin-inline-start: 1em;
+}
+.impact-confirmer summary {
+  color: inherit;
+}
 @media print {
   body,
   .notebook {
@@ -1115,8 +1127,12 @@ footer {
   .notebook > :not(.notebook-content),
   .notebook-content > :not(.impact-record),
   .impact-record > :not(details),
-  .impact-record summary {
+  .impact-record summary,
+  .impact-confirmer {
     display: none;
+  }
+  .impact-confirmer-print[hidden] {
+    display: inline;
   }
   .impact-record {
     margin: 0;

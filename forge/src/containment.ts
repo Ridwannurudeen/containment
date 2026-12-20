@@ -701,6 +701,7 @@ type Store = Pick<
   | "putContainment"
   | "acquireLease"
   | "releaseLease"
+  | "releaseLeaseAndCheckOwner"
   | "queueReleaseGuard"
   | "listReleaseGuards"
   | "completeReleaseGuard"
@@ -2554,12 +2555,25 @@ export class ContainmentService {
     // The status filter comes first: a transition the gate ignores takes no lease.
     const settings = await this.db.getSettings(site);
     if (!isReleaseStatus(settings, targetStatus, targetStatusId)) return true;
-    return this.locked(
-      site,
-      () => this.releaseAllowed(site, lotIssueId, targetStatus, { onStale, statusId: targetStatusId }),
-      300,
-      userLeaseWaitMs(started, this.leaseWaitMs),
-    );
+    const owner = randomUUID();
+    if (!(await acquireSampleLease(this.db, site, owner, 300, userLeaseWaitMs(started, this.leaseWaitMs))))
+      throw appError(APP_ERROR_CODE,
+        "Lab setup or another operation is running; retry shortly.",
+      );
+    let allowed = false;
+    try {
+      allowed = await this.releaseAllowed(site, lotIssueId, targetStatus, { onStale, statusId: targetStatusId });
+    } finally {
+      if (!allowed) await this.db.releaseLease(site, "sample", owner);
+    }
+    // A DELETE before replying leaves no evidence of an intervening writer.
+    // Re-reading the Lab after unlock can mix separate reads across a save.
+    // Instead fence the locked verdict with one SQL read, without keeping the
+    // Lab locked on interrupted Jira transitions. After that read Jira can
+    // still commit later. The issue update guard checks the committed status.
+    if (allowed && !(await this.db.releaseLeaseAndCheckOwner(site, "sample", owner)))
+      throw appError(APP_ERROR_CODE, "The lab changed during release verification. Retry shortly.");
+    return allowed;
   }
 
   /**

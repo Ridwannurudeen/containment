@@ -41,6 +41,41 @@
           </button>
         </div>
         <div id="preview-report" hidden></div>
+        <template id="preview-exchange-template">
+          <details class="preview-exchange">
+            <summary>Choose two readings</summary>
+            <p class="subtle">Preview only, nothing saved. Uses the original fictional sample under Step change.</p>
+            <div class="actions" role="group" aria-label="Example exchanges">
+              <button type="button" data-partner="GP-BAL01-18">03 ↔ 18 (control)</button>
+              <button type="button" data-partner="GP-BAL01-17">03 ↔ 17</button>
+              <button type="button" data-partner="GP-BAL01-20">03 ↔ 20 (canonical example)</button>
+            </div>
+            <div class="preview-exchange-fields">
+              <div class="field">
+                <label for="preview-first-reading">First reading</label>
+                <select id="preview-first-reading"></select>
+              </div>
+              <div class="field">
+                <label for="preview-second-reading">Second reading</label>
+                <select id="preview-second-reading"></select>
+              </div>
+            </div>
+            <div class="actions">
+              <button type="button" id="preview-exchange-recalculate">Recalculate exchange</button>
+              <button type="button" id="preview-exchange-reset" class="link">Use canonical example</button>
+            </div>
+            <p class="subtle">
+              Of 151 exchanges, 97 keep every verdict, 52 change which readings are
+              flagged, and 16 change the shipped customer list. The 16 are included
+              in the 52.
+            </p>
+            <p class="subtle">
+              Renewing a hold after any saved exchange other than 03 ↔ 20 needs a second person.
+            </p>
+            <p role="status"></p>
+            <p role="alert"></p>
+          </details>
+        </template>
       </section>
       <form id="settings-form">
         <fieldset id="settings-fields" disabled>
