@@ -63,6 +63,7 @@ export const UNAPPROVED_LABEL = "asfound-release-unapproved";
 const SUPERSEDED_NOTICE_LABEL = "asfound-notice-superseded";
 const WITHDRAWN_NOTICE_LABEL = "asfound-notice-withdrawn";
 const STALE_WITHDRAWAL = "A withdrawal started against previous evidence. Reconcile it from the current Look-back panel.";
+const UNVERIFIED_WITHDRAWAL = "The saved withdrawal could not be verified. Reconcile the draft in Jira, then refresh Look-back.";
 
 /**
  * The fixture holder of the sample lot hold. It is not a Jira account: the
@@ -456,7 +457,8 @@ function matchesNoticeIssue(
 ): boolean {
   return (
     issue.id === notice.issueId &&
-    issue.fields.project.id === projectId &&
+    issue.fields.project?.id === projectId &&
+    Array.isArray(issue.fields.labels) &&
     issue.fields.labels.includes(notice.label) &&
     issue.fields.labels.includes(SAMPLE_LABEL) &&
     canonical(issue.properties?.["asfound-notice"]) ===
@@ -468,10 +470,60 @@ function withdrawalEvidence({ original, superseding }: NoticeWithdrawal) {
   return { version: 1, original, superseding };
 }
 
+function matchesWithdrawalProperty(issue: JiraIssue, entry: StoredWithdrawal) {
+  return canonical(issue.properties?.["asfound-notice-withdrawal"]) === canonical(withdrawalEvidence(entry));
+}
+
 function matchesWithdrawal(issue: JiraIssue, state: ContainmentRecord, entry: StoredWithdrawal, projectId: string) {
   return matchesNoticeIssue(issue, state, { ...entry.original, issueId: entry.issueId, label: entry.label }, projectId) &&
-    issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL) &&
-    canonical(issue.properties?.["asfound-notice-withdrawal"]) === canonical(withdrawalEvidence(entry));
+    issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL) && matchesWithdrawalProperty(issue, entry);
+}
+
+function withdrawalReconciliation(issue: JiraIssue, entry: StoredWithdrawal) {
+  return !issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL) &&
+    !issue.fields.labels.includes(SUPERSEDED_NOTICE_LABEL) && matchesWithdrawalProperty(issue, entry)
+    ? `Open the draft in Jira, restore its ${WITHDRAWN_NOTICE_LABEL} label, then refresh Look-back.`
+    : UNVERIFIED_WITHDRAWAL;
+}
+
+function latestNoticeWithdrawal(state: ContainmentRecord, notice: NoticeDraft) {
+  return state.withdrawals?.find(({ issueId, label, original }) =>
+    issueId === notice.issueId && label === notice.label &&
+    original.calibrationIssueId === notice.calibrationIssueId &&
+    original.hash === notice.hash && original.revision === notice.revision);
+}
+
+async function pendingNoticeMatches(state: ContainmentRecord, notice: NoticeDraft, jira: Jira, projectId: string) {
+  if (!notice.issueId) return notice.pending === true;
+  try {
+    const issue = await jira.issue(notice.issueId);
+    return matchesNoticeIssue(issue, state, { ...notice, issueId: notice.issueId }, projectId) &&
+      !issue.fields.labels.includes(SUPERSEDED_NOTICE_LABEL) && !issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL);
+  } catch (error: unknown) {
+    if (error instanceof JiraError && [403, 404].includes(error.status)) return false;
+    throw error;
+  }
+}
+
+/** Proves notice review complete without projecting the draft into a different lot's panel. */
+export async function noticeReviewResolved(
+  state: ContainmentRecord | undefined,
+  calibrationIssueId: string,
+  projectId: string,
+  readIssue: (id: string) => Promise<JiraIssue>,
+): Promise<boolean> {
+  const notice = state?.notice;
+  if (!state || !notice) return !state?.withdrawals?.length;
+  if (notice.calibrationIssueId !== calibrationIssueId) return false;
+  if (!notice.ready) return !notice.pending && !notice.issueId && !state.withdrawals?.length;
+  const withdrawal = latestNoticeWithdrawal(state, notice);
+  if (!withdrawal) return false;
+  try {
+    return matchesWithdrawal(await readIssue(withdrawal.issueId), state, withdrawal, projectId);
+  } catch (error: unknown) {
+    if (error instanceof EvidenceUnavailable) return false;
+    throw error;
+  }
 }
 
 /**
@@ -496,8 +548,8 @@ export interface LotContainmentView {
   approved: boolean;
   maySign: boolean;
   gate?: GateStatus;
-  /** The lot issue's current Jira status is a configured release status. */
-  released?: true;
+  /** Whether the verified Jira lot is in a release status. Omitted when unobserved. */
+  released?: boolean;
   /** Why Approve is unavailable, when it is. */
   reason?: string;
   /** The hold was placed by the fictional fixture technician. */
@@ -506,6 +558,8 @@ export interface LotContainmentView {
   generation?: string;
   noticeIssueId?: string;
   noticeIssueKey?: string;
+  /** The latest draft has no exposed issue or confirmed withdrawal. */
+  noticeUnresolved?: "interrupted" | "unknown";
   obsoleteNotice?: { issueId: string; issueKey: string; mayWithdraw: boolean; withdrawalReason?: string; resumeRevision?: string };
   withdrawals?: NoticeWithdrawal[];
 }
@@ -647,6 +701,7 @@ type Store = Pick<
   | "putContainment"
   | "acquireLease"
   | "releaseLease"
+  | "releaseLeaseAndCheckOwner"
   | "queueReleaseGuard"
   | "listReleaseGuards"
   | "completeReleaseGuard"
@@ -987,12 +1042,13 @@ async function view(
               : "This hold already has second-person approval from someone else.";
     }
   }
-  const notice = state?.notice;
+  const notice = state?.notice?.calibrationIssueId === calibrationIssueId ? state.notice : undefined;
+  const latestWithdrawal = state && notice?.ready ? latestNoticeWithdrawal(state, notice) : undefined;
   const withdrawals = (await Promise.all(
     (state?.withdrawals ?? []).map(async (entry) => {
       if (entry.original.calibrationIssueId !== calibrationIssueId || !(await visibleTo(access, entry.issueId)))
         return undefined;
-      if (!entry.ready) {
+      if (!entry.ready || entry === latestWithdrawal) {
         try {
           if (!matchesWithdrawal(await jira.issue(entry.issueId), state!, entry, snapshot.settings.projectId))
             return undefined;
@@ -1006,29 +1062,45 @@ async function view(
     }),
   )).filter((entry) => entry !== undefined);
   if (withdrawals.length) value.withdrawals = withdrawals;
-  if (
-    !state ||
-    !notice?.ready ||
-    !notice.issueId ||
-    notice.calibrationIssueId !== calibrationIssueId ||
-    withdrawals.some(({ issueId }) => issueId === notice.issueId)
-  )
+  if (!state || !notice) {
+    if (withdrawals.length) value.noticeUnresolved = "unknown";
     return value;
+  }
+  if (!notice.ready) {
+    if (notice.pending || notice.issueId) {
+      const recoverable = (!notice.issueId || await visibleTo(access, notice.issueId)) &&
+        await pendingNoticeMatches(state, notice, jira, snapshot.settings.projectId);
+      value.noticeUnresolved = recoverable ? "interrupted" : "unknown";
+    } else if (withdrawals.length) value.noticeUnresolved = "unknown";
+    return value;
+  }
+  if (latestWithdrawal && withdrawals.some(({ issueId }) => issueId === latestWithdrawal.issueId))
+    return value;
+  value.noticeUnresolved = "unknown";
+  if (!notice.issueId || !(await visibleTo(access, notice.issueId))) return value;
   const pending = state.withdrawals?.find(({ issueId }) => issueId === notice.issueId);
   const active = !pending && matchesEvidence(notice, calibrationIssueId, snapshot);
-  if (!active && !(await visibleTo(access, notice.issueId))) return value;
   try {
     const issue = await jira.issue(notice.issueId);
     if (
-      !issue.fields.labels.includes(SUPERSEDED_NOTICE_LABEL) &&
       matchesNoticeIssue(
         issue,
         state,
         { ...notice, issueId: notice.issueId },
         snapshot.settings.projectId,
-      )
+      ) && !issue.fields.labels.includes(SUPERSEDED_NOTICE_LABEL)
     ) {
-      if (active && !issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL)) {
+      if (pending?.ready) {
+        value.obsoleteNotice = {
+          issueId: issue.id,
+          issueKey: issue.key,
+          mayWithdraw: false,
+          withdrawalReason: pending === latestWithdrawal
+            ? withdrawalReconciliation(issue, pending)
+            : UNVERIFIED_WITHDRAWAL,
+        };
+      } else if (active && !issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL)) {
+        delete value.noticeUnresolved;
         value.noticeIssueId = issue.id;
         value.noticeIssueKey = issue.key;
       } else if (snapshot.report && !active) {
@@ -1036,6 +1108,7 @@ async function view(
         const stale = !marked && pending && !matchesEvidence(pending.superseding, calibrationIssueId, snapshot);
         const customer = pending?.customer ?? await noticeCustomer(notice, lotId, originalRun);
         const shipmentCleared = typeof customer === "string" && !flagsShipment(snapshot.report, lotId, customer);
+        delete value.noticeUnresolved;
         value.obsoleteNotice = {
           issueId: issue.id,
           issueKey: issue.key,
@@ -1444,11 +1517,13 @@ export class ContainmentService {
             state?.notice,
             this.db.getRun?.bind(this.db, site),
           );
-          const historicalLot =
-            historical && !historical.notice.ready ? lot.id : undefined;
-          if (historical && !historical.notice.ready && historical.notice.issueId)
-            await access?.readIssue(historical.notice.issueId);
-          if (!snapshot.report) return { historicalLot };
+          const pendingHistorical = historical && !historical.notice.ready ? historical.notice : undefined;
+          if (pendingHistorical?.issueId) await access?.readIssue(pendingHistorical.issueId);
+          if (!snapshot.report) return {
+            historicalLot: state && pendingHistorical &&
+              await pendingNoticeMatches(state, pendingHistorical, this.jira, snapshot.settings.projectId)
+              ? lot.id : undefined,
+          };
           const value = await view(
             state,
             lot.id,
@@ -1459,6 +1534,7 @@ export class ContainmentService {
             access,
             this.db.getRun?.bind(this.db, site),
           );
+          const historicalLot = pendingHistorical && value.noticeUnresolved === "interrupted" ? lot.id : undefined;
           const hold = holdForSource(state, calibrationIssueId);
           if (state && hold && lot.issueId) {
             const issue = await this.jira.issue(lot.issueId).catch((error: unknown) => {
@@ -1481,8 +1557,9 @@ export class ContainmentService {
               value.reason = "The Jira lot work item no longer identifies this lab record. Check the lot work item before approving.";
               return { value, historicalLot };
             }
-            if (isReleaseStatus(snapshot.settings, issue.fields.status.name, issue.fields.status.id))
-              value.released = true;
+            const statusName = issue.fields.status.name ?? "";
+            const released = isReleaseStatus(snapshot.settings, statusName, issue.fields.status.id);
+            if (released || statusName.trim()) value.released = released;
             const matching = matchesHoldEvidence(hold, calibrationIssueId, snapshot);
             const labeled = issue.fields.labels.includes(HELD_LABEL);
             if (!holdMarkerMatches(state, issue, snapshot)) {
@@ -1990,11 +2067,15 @@ export class ContainmentService {
       await authorize(noticeIssueId);
       if (resumeRevision !== undefined && withdrawal?.superseding.revision !== resumeRevision)
         throw appError(APP_ERROR_CODE, "The pending withdrawal changed. Refresh the Look-back panel.");
-      if (withdrawal?.ready) return { lotId };
       const reference = withdrawal
         ? { ...withdrawal.original, label: withdrawal.label, issueId: noticeIssueId }
         : { ...notice!, issueId: noticeIssueId };
       const draft = await this.noticeIssue(state, reference, snapshot.settings.projectId);
+      if (withdrawal?.ready) {
+        if (!matchesWithdrawal(draft, state, withdrawal, snapshot.settings.projectId))
+          throw appError(APP_ERROR_CODE, withdrawalReconciliation(draft, withdrawal));
+        return { lotId };
+      }
       const marked = draft.fields.labels.includes(WITHDRAWN_NOTICE_LABEL);
       const customer = withdrawal?.customer ?? await noticeCustomer(notice!, lotId, this.db.getRun?.bind(this.db, site));
       if (customer === undefined)
@@ -2474,12 +2555,25 @@ export class ContainmentService {
     // The status filter comes first: a transition the gate ignores takes no lease.
     const settings = await this.db.getSettings(site);
     if (!isReleaseStatus(settings, targetStatus, targetStatusId)) return true;
-    return this.locked(
-      site,
-      () => this.releaseAllowed(site, lotIssueId, targetStatus, { onStale, statusId: targetStatusId }),
-      300,
-      userLeaseWaitMs(started, this.leaseWaitMs),
-    );
+    const owner = randomUUID();
+    if (!(await acquireSampleLease(this.db, site, owner, 300, userLeaseWaitMs(started, this.leaseWaitMs))))
+      throw appError(APP_ERROR_CODE,
+        "Lab setup or another operation is running; retry shortly.",
+      );
+    let allowed = false;
+    try {
+      allowed = await this.releaseAllowed(site, lotIssueId, targetStatus, { onStale, statusId: targetStatusId });
+    } finally {
+      if (!allowed) await this.db.releaseLease(site, "sample", owner);
+    }
+    // A DELETE before replying leaves no evidence of an intervening writer.
+    // Re-reading the Lab after unlock can mix separate reads across a save.
+    // Instead fence the locked verdict with one SQL read, without keeping the
+    // Lab locked on interrupted Jira transitions. After that read Jira can
+    // still commit later. The issue update guard checks the committed status.
+    if (allowed && !(await this.db.releaseLeaseAndCheckOwner(site, "sample", owner)))
+      throw appError(APP_ERROR_CODE, "The lab changed during release verification. Retry shortly.");
+    return allowed;
   }
 
   /**

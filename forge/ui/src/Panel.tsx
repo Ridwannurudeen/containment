@@ -1800,7 +1800,7 @@ export function Panel({
                 >
                   {state?.held ? "Repair hold" : "Hold"}
                 </button>
-                {!clearedDraft && <button
+                {!clearedDraft && state?.noticeUnresolved !== "unknown" && <button
                   type="button"
                   aria-label={`Draft notice for lot ${lotId}`}
                   disabled={!onContainment || !state}

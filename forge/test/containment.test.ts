@@ -165,6 +165,9 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
     async releaseLease(_site: string, name: string, owner: string) {
       if (leases.get(name) === owner) leases.delete(name);
     },
+    async releaseLeaseAndCheckOwner(_site: string, name: string, owner: string) {
+      return leases.get(name) === owner && leases.delete(name);
+    },
     async queueReleaseGuard(
       _site: string,
       guard: { issueId: string; changeId: string; from: string },
@@ -1321,6 +1324,38 @@ test("an unfinished historical notice is not disclosed to a caller who cannot re
     f.service.recoverNotice(SITE, f.failure.issueId, f.lot.id, f.panel.revision, async () => {}, hidden),
     EvidenceUnavailable,
   );
+});
+
+test("WE-14: a known historical draft with unavailable labels stays unknown until restored", async (t) => {
+  const { f, original } = await interruptedHistorical();
+  const access = {
+    async verifySnapshot() {},
+    readIssue: (id: string) => f.jira.issue(id),
+  };
+  const read = () => f.service.snapshot(SITE, f.failure.issueId, HOLDER, f.panel.revision, access);
+  const recover = () =>
+    f.service.recoverNotice(SITE, f.failure.issueId, f.lot.id, f.panel.revision, async () => {}, access);
+  const labels = original.fields.labels;
+  for (const shape of ["null", "absent"] as const) {
+    await t.test(shape, async () => {
+      if (shape === "null") Object.assign(original.fields, { labels: null });
+      else Reflect.deleteProperty(original.fields, "labels");
+      try {
+        const snapshot = await read();
+        await assert.rejects(recover(), /notice work item no longer identifies this engine draft/i);
+        assert.deepEqual({
+          recovery: snapshot.historicalNoticeLots,
+          draft: snapshot.holds.find(({ lotId }) => lotId === f.lot.id)?.noticeUnresolved,
+        }, { recovery: undefined, draft: "unknown" });
+      } finally {
+        original.fields.labels = labels;
+      }
+    });
+  }
+  assert.deepEqual((await read()).historicalNoticeLots, [f.lot.id]);
+  assert.deepEqual(await recover(), { lotId: f.lot.id });
+  assert.equal((await read()).historicalNoticeLots, undefined);
+  assert.equal(f.creates, 1);
 });
 
 test("the calibration behind a superseded notice is verified as a decision source", async () => {
@@ -3380,14 +3415,16 @@ test("a held lot view reports release only from the lot's Jira status, never fro
     )!;
   await f.containment.hold(SITE, f.failure.issueId, f.lot.id, start.report!.hash, HOLDER);
   assert.equal((await calibrationHold()).gate, "awaiting-approval");
-  assert.equal((await calibrationHold()).released, undefined, "a held lot outside a release status is not released");
+  assert.equal((await calibrationHold()).released, false, "a held lot outside a release status is not released");
   await f.containment.sign(SITE, f.failure.issueId, f.lot.id, start.report!.hash, SIGNER);
   assert.equal((await calibrationHold()).gate, "approved");
-  assert.equal((await calibrationHold()).released, undefined, "an approval is not a release");
+  assert.equal((await calibrationHold()).released, false, "an approval is not a release");
   lotIssue.fields.status = { name: "Done" };
   assert.equal((await calibrationHold()).released, true);
   lotIssue.fields.status = { name: "Held" };
-  assert.equal((await calibrationHold()).released, undefined, "leaving the release status clears release");
+  assert.equal((await calibrationHold()).released, false, "leaving the release status clears release");
+  Reflect.deleteProperty(lotIssue.fields.status, "name");
+  assert.equal((await calibrationHold()).released, undefined, "a missing Jira status remains unknown");
   lotIssue.fields.status = { name: "Done" };
   const panelUnderLease = f.lab.panelUnderLease.bind(f.lab);
   let armLotRead = true;
@@ -4856,6 +4893,29 @@ test("clearStaleHold releases a lot when NoCurrentFailure clears its sole cause,
   assert.equal(await secondaryOnly.release(), true);
 });
 
+test("RL-25: two stale holds clear in either order without approval after both flags are gone", async () => {
+  for (const firstIsPrimary of [true, false]) {
+    const t = twoCauses();
+    const [first, second] = firstIsPrimary ? [t.first, t.second.issueId] : [t.second.issueId, t.first];
+    await t.hold(t.first, HOLDER);
+    await t.hold(t.second.issueId, JUDGE);
+    t.passed.add(first);
+    await assert.rejects(t.clear(first), new RegExp(RELEASE_APPROVAL_REQUIRED.slice(0, 20)));
+    t.passed.add(second);
+
+    assert.deepEqual(await t.clear(first), { lotId: "GP-26Q4", held: true });
+    const remaining = t.f.states.get(t.lotIssueId)!;
+    assert.equal(remaining.hold?.calibrationIssueId, second);
+    assert.equal(remaining.hold?.signer, undefined);
+    assert.equal(remaining.additionalHolds, undefined);
+    assert.deepEqual(await t.clear(second), { lotId: "GP-26Q4", held: false });
+    assert.equal(t.f.states.get(t.lotIssueId)?.hold, undefined);
+    const issue = t.f.issues.get(t.lotIssueId)!;
+    assert(!issue.fields.labels.includes(HELD_LABEL));
+    assert(!Object.hasOwn(issue.properties ?? {}, "asfound-containment"));
+  }
+});
+
 test("clearStaleHold refuses an unheld second flagging cause and an in-flight release check", async () => {
   const t = twoCauses();
   await t.hold(t.first, HOLDER);
@@ -5438,7 +5498,7 @@ test("the revert guard and the lot snapshot use the stored release status id rul
   delete snapshot.panel.settings.releaseStatusIds;
   const fallback = await lotHold();
   assert.equal(fallback.gate, "approved");
-  assert.equal(fallback.released, undefined, "a missing id list falls back to the name match");
+  assert.equal(fallback.released, false, "a missing id list falls back to the name match");
   lotIssue.fields.status = { name: "Erledigt" };
   assert.equal((await lotHold()).released, true, "the name match still reports release");
 });

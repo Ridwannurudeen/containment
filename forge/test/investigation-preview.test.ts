@@ -470,6 +470,30 @@ describe("Configure selected reading exchange", () => {
     assert.deepEqual(app.jiraCalls, []);
   });
 
+  for (const payload of [null, false, 0, ""]) {
+    test(`FP-03 refuses the explicit body ${JSON.stringify(payload)} at the resolver boundary`, async () => {
+      const app = previewResolver();
+      const response = await app.invoke("previewInvestigation", payload);
+      assert.equal(response.ok, false);
+      assert.equal(response.value === undefined, true);
+      assert.equal(response.error, "Invalid request.");
+      const denied = previewResolver({ allowAdmin: false });
+      assert.deepEqual(await denied.invoke("previewInvestigation", payload), {
+        ok: false,
+        error: "Jira administrator permission is required.",
+      });
+      const wrongSite = await app.invoke("previewInvestigation", payload, "not a site!");
+      assert.equal(wrongSite.ok, false);
+      assert.match(wrongSite.error ?? "", /installation context could not be verified/i);
+      const omitted = await app.invoke("previewInvestigation");
+      const empty = await app.invoke("previewInvestigation", {});
+      assert.equal(omitted.ok, true, omitted.error);
+      assert.deepEqual(empty, omitted);
+      assert.deepEqual(app.reads, Array(4).fill("requireAdmin"));
+      assert.deepEqual([...app.sqlCalls, ...app.jiraCalls, ...denied.sqlCalls, ...denied.jiraCalls], []);
+    });
+  }
+
   test("selected exchanges require a trusted site and Jira administrator", async () => {
     const denied = previewResolver({ allowAdmin: false });
     assert.deepEqual(await denied.invoke("previewInvestigation", { exchange }), {
