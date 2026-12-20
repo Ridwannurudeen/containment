@@ -291,7 +291,11 @@ test("case import is available in Lab before the sample is created", async () =>
     name: "No sample lab is set up",
   });
   assert(
-    view.getByText(`No sample lab is set up. ${EMPTY_LAB_COPY}`),
+    view.getByText("No sample lab is set up. Follow the setup steps below."),
+  );
+  assert.equal(
+    view.container.textContent!.split(EMPTY_LAB_COPY).length - 1,
+    1,
   );
   assert.ok(view.queryByText(/Use Record edit/) === null);
   assert.ok(view.queryByText(/configuration/) === null);
@@ -302,6 +306,45 @@ test("case import is available in Lab before the sample is created", async () =>
   await open(view);
   assert(view.getByLabelText("Case JSON"));
   assert.equal(app.calls.filter((call) => call.name === "listCases").length, 1);
+});
+
+test("a populated Lab keeps Import case above the notebook", async () => {
+  const app = fixture();
+  const failureId = app.saved.calibrationId!;
+  const report = app.saved.report!;
+  const view = render(
+    <Lab
+      data={{
+        revision: app.saved.revision,
+        settings: {
+          projectId: "10000",
+          issueTypeId: "10001",
+          linkTypeId: "10002",
+          policy: "step",
+          writeBack: "none",
+          recordsMode: "jira",
+        },
+        records: [],
+        lab: app.saved.lab,
+        failures: [{ id: failureId, issueId: "30000" }],
+        lookBacks: [{ failureId, report }],
+      }}
+      busy={false}
+      epoch={0}
+      onDirty={() => {}}
+      saveRecord={async () => {}}
+      saveMeasurements={async () => {}}
+      openIssue={() => {}}
+      client={app.client}
+    />,
+  );
+  fireEvent.click(view.getByRole("button", { name: "Import case" }));
+  await view.findByRole("button", { name: "Open Pressure review" });
+  const entry = view.getByRole("heading", { name: "Import case", level: 2 });
+  const tabs = view.getByRole("tablist", { name: "Lab views" });
+  const heading = view.getByRole("heading", { name: /^Look-back:/ });
+  assert(entry.compareDocumentPosition(tabs) & 4);
+  assert(entry.compareDocumentPosition(heading) & 4);
 });
 
 test("a refused sample snapshot leaves independent cases available in Lab", async () => {

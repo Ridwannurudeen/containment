@@ -63,6 +63,7 @@ function unchangedTotals(
         ),
       ] as const,
   );
+  if (verdicts.slice(0, 3).some(([, row]) => !row)) return undefined;
   if (verdicts.some(([, row]) => row && row.saved !== row.proposed))
     return undefined;
   const review = rows.find((row) => row.label === "Measurements needing review");

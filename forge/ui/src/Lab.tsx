@@ -23,7 +23,7 @@ const TABS: [Tab, string][] = [
   ["edit", "Record edit"],
   ["csv", "CSV import"],
 ];
-/** How an empty Lab names the one setup path, shared with the page header. */
+/** How an empty Lab card names the one setup path. */
 export const EMPTY_LAB_GUIDANCE =
   "A Jira admin opens Apps > Manage apps > Containment > Configure and chooses Run guided setup. To use your own records, open Import case below.";
 
@@ -104,6 +104,10 @@ export function Lab({
   loading?: boolean;
   caseRefreshVersion?: number;
 }) {
+  const emptyLab = data?.lab.instruments.length === 0;
+  const caseImport = props.client && (
+    <CaseImport client={props.client} refreshVersion={caseRefreshVersion} />
+  );
   return (
     <>
       <header>
@@ -124,6 +128,7 @@ export function Lab({
           </p>
         )}
       </header>
+      {!emptyLab && caseImport}
       {data ? (
         <SampleLab {...props} data={data} />
       ) : loading ? (
@@ -133,9 +138,7 @@ export function Lab({
           <div />
         </div>
       ) : null}
-      {props.client && (
-        <CaseImport client={props.client} refreshVersion={caseRefreshVersion} />
-      )}
+      {emptyLab && caseImport}
     </>
   );
 }
