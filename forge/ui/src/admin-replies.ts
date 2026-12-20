@@ -52,6 +52,11 @@ export const adminReplies = {
     selfTest(value) && value.ok === (value.reference.ok && value.checks.every((row) => row.ok)),
   prepareStorage: empty,
   projectDetails: shape({ issueTypes: array(idName) }),
+  createProject: shape({ project: shape({
+    id: (value: unknown): value is string => string(value) && /^[1-9]\d{0,19}$/.test(value),
+    key: (value: unknown): value is string => string(value) && /^[A-Z][A-Z0-9]{1,9}$/.test(value),
+    name: nonblank,
+  }) }),
   preflightWorkflow: shape({ compatible: boolean, ...message }),
   saveSettings: shape(message),
   installReleaseGate: shape({

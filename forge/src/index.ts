@@ -18,6 +18,7 @@ import { reportForCalibration } from "./core.ts";
 import { Database, StoragePendingError, type MappedRecord } from "./database.ts";
 import { Jira, JiraError, PRIVATE_LOT_CUSTOMER } from "./jira.ts";
 import { createPrivacyHandler } from "./privacy.ts";
+import { createFreshSpace, type FreshSpaceDependencies } from "./space-create.ts";
 import {
   ContainmentService,
   FIXTURE_HOLDER,
@@ -111,6 +112,7 @@ interface AdminDependencies {
     LabService,
     "configure" | "createSample" | "resetSample" | "run"
   >;
+  freshSpace?: FreshSpaceDependencies;
   appContext(): InstallationContext;
   recordsMode: SiteSettings["recordsMode"];
   /** The samples Create offers. */
@@ -353,6 +355,13 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       issueTypes: (project.issueTypes ?? []).filter((entry) => !entry.subtask),
     };
   });
+  const { freshSpace } = dependencies;
+  if (freshSpace)
+    define("createProject", async (site, input) => {
+      if (Object.keys(payloadObject(input)).length !== 0)
+        throw appError(APP_ERROR_CODE, "Create a fresh software space from Configure.");
+      return { project: await createFreshSpace(freshSpace, site) };
+    });
   define("saveSettings", async (site, input, started) => {
     const { settingsVersion: expectedVersion, ...payload } = payloadObject(input);
     if (typeof payload.projectId !== "string" || !/^\d+$/.test(payload.projectId))
@@ -1392,6 +1401,7 @@ export const handler = createAdminResolver({
   jira: user,
   user,
   service,
+  freshSpace: { db, jira: user },
   appContext: runtimeContext,
   recordsMode:
     process.env.ASFOUND_RECORDS === "forge-storage" ? "forge-storage" : "jira",

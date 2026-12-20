@@ -48,7 +48,7 @@ At the start of each checkpoint, if `master` has moved, run `git merge master`. 
 **Scopes:**
 - Prefer no new scopes. Each new scope forces admin re-consent on every install.
 - If a checkpoint truly needs one (for example `storage:app`), add it, and list it with the reason under "Scope changes" in the report.
-- Never add `manage:jira-configuration` or `manage:jira-project`: use existing work-item types and an admin-chosen software space.
+- Keep `manage:jira-configuration` out. Use existing work-item types and an admin-chosen software space. The owner approved `manage:jira-project` solely for the opt-in fresh software space action, subject to all staging admission checks passing.
 
 **Dependencies:**
 - Pin exact versions.

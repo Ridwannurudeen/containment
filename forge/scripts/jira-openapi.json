@@ -44,6 +44,13 @@
         "path": "/rest/api/3/issue/{issueIdOrKey}/properties/{propertyKey}",
         "retrievedAt": "2026-12-15T08:50:06.265Z",
         "sourceSha256": "22bda8b2bf17359a4bbfde48414e04d74cc6ffc4315eec5d7f1284fb369fce09"
+      },
+      {
+        "path": "/rest/api/3/project",
+        "sourceCache": "Forge Permissions Linter local Jira Swagger cache",
+        "cachedSpecVersion": "1001.0.0-SNAPSHOT-3a6bfb9ad46b0eafc8a6203b2f1951b8dc56e9f1",
+        "cacheSha256": "1f9b40b5ed1e5d94e2d29d9e754e68ffefcb6dfebd136955948177f1108560f0",
+        "metadataSha256": "6589090a39c23d12c9337dbf26b9cd950f11c9d24bf837a25fe45aa6e853b03c"
       }
     ]
   },
@@ -143,6 +150,39 @@
               "read:project-category:jira",
               "read:project-version:jira",
               "read:project.component:jira"
+            ],
+            "state": "Beta"
+          }
+        ]
+      }
+    },
+    "/rest/api/3/project": {
+      "post": {
+        "operationId": "createProject",
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "OAuth2": [
+              "manage:jira-configuration"
+            ]
+          },
+          {}
+        ],
+        "x-atlassian-oauth2-scopes": [
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "manage:jira-configuration"
+            ],
+            "state": "Current"
+          },
+          {
+            "scheme": "OAuth2",
+            "scopes": [
+              "write:project:jira",
+              "read:project:jira"
             ],
             "state": "Beta"
           }

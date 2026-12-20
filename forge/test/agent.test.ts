@@ -116,6 +116,7 @@ test("the native release retains only Jira, Graph and privacy scopes", () => {
     "read:jira-work",
     "read:jira-user",
     "write:jira-work",
+    "manage:jira-project",
     "read:workflow:jira",
     "read:project:jira",
     "write:workflow:jira",
