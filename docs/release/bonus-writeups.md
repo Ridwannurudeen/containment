@@ -53,9 +53,9 @@ Every action is read-only (`actionVerb: GET`) [2]. The agent can explain the rec
 
 The two-reading correction leaves verdict totals unchanged. Customer B leaves review and GP-26Q4 goes from 7 to 8 results needing review [10]. The handler tests cover the source evidence and the stale GP-26Q4 approval [25]. Cite an actual Rovo answer only if the owner confirms the response on the judged build.
 
-The agent reads under the asking person's own Jira access. User-scoped Jira checks gate the evidence before any protected data is read, and holder and approver IDs are left out of replies [9].
+The agent reads under the asking person's own Jira access. User-scoped Jira checks must pass before any protected evidence is returned, and holder and approver IDs are left out of replies [9].
 
-An offline evaluation suite puts 34 judge-style questions to the agent's real handlers over the fictional sample [25]. Successful replies must cite the evidence revision, give a concrete next step and state `saved: false`. Denials return an error without a result. The tests check that replies omit account IDs and unauthorized action claims. The suite audits that every SQL statement is a read and every Jira request is a GET without comment or transition paths. A separate test walks `list_suspect_results` across pages by `continuationHash` and refuses to continue after an edit mid-walk [25].
+An offline evaluation suite puts 34 judge-style questions to the agent's real handlers over the mass-v3 and thermal sample fixtures [25]. Successful replies must cite the evidence revision, give a concrete next step and state `saved: false`. Denials return an error without a result. The tests check that replies omit account IDs and unauthorized action claims. The suite audits that every SQL statement is a read and every Jira request is a GET without comment or transition paths. A separate test walks `list_suspect_results` across pages by `continuationHash` and refuses to continue after an edit mid-walk [25].
 
 [OWNER: add one sentence and a timestamp for where the agent appears in the video.]
 
