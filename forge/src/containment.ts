@@ -663,7 +663,7 @@ type Store = Pick<
   | "queueReleaseGuard"
   | "listReleaseGuards"
   | "completeReleaseGuard"
-> & Partial<Pick<Database, "getRun" | "getCaseReviewTarget" | "getImportedCase" | "hasNativeLot" | "hasCaseReviewHistory">>;
+> & Partial<Pick<Database, "getRun" | "getCaseReviewTarget" | "getImportedCase" | "hasNativeLot" | "hasCaseReviewHistory" | "hasUnresolvedCaseReview">>;
 type Authorize = (
   issueId: string,
   action: "edit" | "transition" | "link",
@@ -2472,7 +2472,7 @@ export class ContainmentService {
         if (issue.id !== lotIssueId || !issue.properties) return false;
         if (hasLotHoldMarker(issue)) return false;
         if (await this.db.hasCaseReviewHistory?.() && !(await this.db.hasNativeLot?.(site, lotIssueId)))
-          return (await this.importedReviewAllowed(site, lotIssueId, onStale)) ?? true;
+          return (await this.importedReviewAllowed(site, lotIssueId, onStale, () => Promise.resolve(issue))) ?? true;
         return true;
       }
       const state = await this.db.getContainment(site, lotIssueId);
@@ -2494,11 +2494,9 @@ export class ContainmentService {
     if (!native && this.db.getCaseReviewTarget &&
         (settings || await this.db.hasCaseReviewHistory?.()) &&
         !(await this.db.hasNativeLot?.(site, lotIssueId))) {
-      const verifyIssue = release ? async () => {
-        const issue = await this.jira.issue(lotIssueId);
-        return issue.id === lotIssueId && !hasLotHoldMarker(issue);
-      } : undefined;
-      const review = await this.importedReviewAllowed(site, lotIssueId, onStale, verifyIssue);
+      const review = await this.importedReviewAllowed(
+        site, lotIssueId, onStale, () => this.jira.issue(lotIssueId), release ? hasLotHoldMarker : undefined,
+      );
       if (review !== undefined) return review;
     }
     if (!release) return true;
@@ -2526,13 +2524,17 @@ export class ContainmentService {
   private async importedReviewAllowed(
     site: string,
     issueId: string,
-    onStale?: (reason: string, context?: ReleaseRefusalContext) => void,
-    verifyIssue?: () => Promise<boolean>,
+    onStale: ((reason: string, context?: ReleaseRefusalContext) => void) | undefined,
+    readIssue: () => Promise<JiraIssue>,
+    verifyHold?: (issue: JiraIssue) => boolean,
   ): Promise<boolean | undefined> {
     const getCaseReviewTarget = this.db.getCaseReviewTarget?.bind(this.db);
     const getImportedCase = this.db.getImportedCase?.bind(this.db);
+    const hasUnresolvedCaseReview = this.db.hasUnresolvedCaseReview?.bind(this.db);
     if (!getCaseReviewTarget || !getImportedCase) return undefined;
-    const decision = await caseReviewDecision({ getCaseReviewTarget, getImportedCase }, site, issueId, verifyIssue);
+    const decision = await caseReviewDecision(
+      { getCaseReviewTarget, getImportedCase, hasUnresolvedCaseReview }, site, issueId, readIssue, verifyHold,
+    );
     if (!decision) return undefined;
     if (decision === "current") return true;
     if (decision === "native-refusal") return false;

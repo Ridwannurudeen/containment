@@ -139,6 +139,8 @@ export interface CaseReview {
   label: string;
   issueId?: string;
   jiraIdentityUnverified?: true;
+  jiraCreation?: "prepared" | "sending";
+  jiraReceipt?: true;
   jiraStale?: true;
 }
 
@@ -743,16 +745,35 @@ export function previewCase(
 export type CaseReviewDecision = "current" | "stale" | "unavailable" | "native-refusal";
 
 export async function caseReviewDecision(
-  store: Pick<Database, "getCaseReviewTarget" | "getImportedCase">,
+  store: Pick<Database, "getCaseReviewTarget" | "getImportedCase"> &
+    Partial<Pick<Database, "hasUnresolvedCaseReview">>,
   site: string,
   issueId: string,
-  verifyIssue?: () => Promise<boolean>,
+  readIssue: () => Promise<JiraIssue>,
+  hasNativeHold?: (issue: JiraIssue) => boolean,
 ): Promise<CaseReviewDecision | undefined> {
   try {
     const target = await store.getCaseReviewTarget(site, issueId);
     if (!target) return undefined;
-    if (target === "pending") return "unavailable";
-    if (verifyIssue && !await verifyIssue()) return "native-refusal";
+    if (target === "unavailable") return "unavailable";
+    if (target === "unindexed" && await store.hasUnresolvedCaseReview?.(site, issueId))
+      return "unavailable";
+    if (target === "pending" || target === "unindexed") {
+      // Mutable Jira fields can narrow the scope of a refusal. They cannot
+      // turn a search result into an acknowledged Jira identity.
+      const issue = await readIssue();
+      if (issue.id !== issueId) return "unavailable";
+      const ref = caseReviewDescription(issue);
+      if (!ref?.revision || !ref.reportHash) return undefined;
+      if (!store.hasUnresolvedCaseReview || await store.hasUnresolvedCaseReview(
+        site, issueId, { ...ref, revision: ref.revision, reportHash: ref.reportHash },
+      )) return "unavailable";
+      return undefined;
+    }
+    if (hasNativeHold) {
+      const issue = await readIssue();
+      if (issue.id !== issueId || hasNativeHold(issue)) return "native-refusal";
+    }
 
     const { projectId, caseId, claimLabel } = target;
     const saved = await store.getImportedCase(site, projectId, caseId);
@@ -810,6 +831,10 @@ export function extractCaseReviewRef(
 ): { caseId: string; calibrationId: string; revision?: string; reportHash?: string } | undefined {
   if (!Array.isArray(issue.fields.labels) || !issue.fields.labels.includes("asfound-case-review"))
     return undefined;
+  return caseReviewDescription(issue);
+}
+
+function caseReviewDescription(issue: Pick<JiraIssue, "fields">) {
   const description = issue.fields.description as AdfNode | undefined;
   const lines = Array.isArray(description?.content)
     ? description.content.flatMap((node) =>
@@ -841,13 +866,14 @@ function viewCase(
   reviews: CaseReview[] = [],
 ): CaseView {
   const { preview, lab, report, calibrationId } = evaluated;
+  const visibleReviews = reviews.filter(({ jiraCreation }) => jiraCreation !== "prepared");
   return {
     ...preview,
     lab,
     revision,
     ...(report ? { report, calibrationId } : {}),
-    ...(reviews.length ? {
-      reviews: reviews.slice().reverse().map(({ revision: reviewed, calibrationId, reportHash, issueId, jiraStale }) => {
+    ...(visibleReviews.length ? {
+      reviews: visibleReviews.reverse().map(({ revision: reviewed, calibrationId, reportHash, issueId, jiraStale }) => {
         const stale = reviewed !== revision || evaluated.reportHashes.get(calibrationId) !== reportHash;
         return {
           revision: reviewed, calibrationId, reportHash,
@@ -979,7 +1005,7 @@ interface CaseDependencies {
   db: Pick<
     Database,
     "getImportedCase" | "insertImportedCase" | "updateImportedCase"
-  > & Partial<Pick<Database, "writeCaseReviewClaim" | "bindCaseReview" | "clearCaseReviewClaim" | "getVerifiedCaseReviewIssue">>;
+  > & Partial<Pick<Database, "writeCaseReviewClaim" | "bindCaseReview" | "clearCaseReviewClaim" | "getVerifiedCaseReviewIssue" | "rememberUnverifiedCaseReview">>;
   user: Pick<Jira, "requirePermission">;
   reviewJira: Pick<Jira, "caseLabUrl" | "createCaseReview" | "findCaseReview" | "issue" | "addLabel">;
   labPath(projectKey: string): string;
@@ -1234,7 +1260,13 @@ export function createCaseHandlers({
             if (!db.getVerifiedCaseReviewIssue)
               throw appError(APP_ERROR_CODE, "Jira review identity storage is unavailable.");
             const acknowledged = await db.getVerifiedCaseReviewIssue(site, projectId, caseId, review.label);
-            if (acknowledged) return readEvidenceIssue(reviewJira, projectId, acknowledged);
+            if (acknowledged) {
+              if (!db.writeCaseReviewClaim || !db.bindCaseReview)
+                throw appError(APP_ERROR_CODE, "Jira review identity storage is unavailable.");
+              await db.writeCaseReviewClaim(site, projectId, caseId, review.label);
+              await db.bindCaseReview(site, projectId, caseId, review.label, acknowledged);
+              return readEvidenceIssue(reviewJira, projectId, acknowledged);
+            }
             // Search can restore the Lab reference and label. It cannot certify
             // closure identity when the create response and its Jira ID were lost.
             const candidate = await reviewJira.findCaseReview(projectId, review.label);
@@ -1263,31 +1295,52 @@ export function createCaseHandlers({
           };
           const confirmReview = async (label: string, issueId: string, current: typeof saved) => {
             const claim = current.reviews.find((entry) => entry.label === label);
-            if (!claim || (claim.issueId && claim.issueId !== issueId))
+            if (!claim || !db.getVerifiedCaseReviewIssue)
               throw appError(APP_ERROR_CODE, "The saved Jira review claim changed. Reload the case before continuing.");
-            if (claim.issueId) return current;
-            if (!db.getVerifiedCaseReviewIssue)
-              throw appError(APP_ERROR_CODE, "Jira review identity storage is unavailable.");
             const verified = await db.getVerifiedCaseReviewIssue(site, projectId, caseId, label);
-            if (verified !== undefined && verified !== issueId)
+            if ((verified !== undefined && verified !== issueId) ||
+              (!verified && claim.issueId && claim.issueId !== issueId))
               throw appError(APP_ERROR_CODE, "The Jira review identity could not be verified.");
-            const reviews = current.reviews.map((entry) =>
-              entry.label === label ? {
-                ...entry, issueId, ...(verified ? {} : { jiraIdentityUnverified: true as const }),
-              } : entry);
-            await replace(current, parseCase(current.json), current.revision, reviews);
+            if (claim.issueId === issueId && (!verified || claim.jiraReceipt)) return current;
+            if (!verified) {
+              if (!db.rememberUnverifiedCaseReview)
+                throw appError(APP_ERROR_CODE, "Jira review identity storage is unavailable.");
+              await db.rememberUnverifiedCaseReview(site, projectId, caseId, label, issueId);
+            }
+            const reviews = current.reviews.map((entry) => {
+              if (entry.label !== label) return entry;
+              const { jiraIdentityUnverified: _unverified, jiraCreation: _creation, ...previous } = entry;
+              return {
+                ...previous, issueId,
+                ...(verified ? { jiraReceipt: true as const } : { jiraIdentityUnverified: true as const }),
+                ...(entry.issueId === issueId ? {} : { jiraStale: undefined }),
+              };
+            });
+            try {
+              await replace(current, parseCase(current.json), current.revision, reviews);
+            } catch (error: unknown) {
+              // An amendment may already have saved this reference. The SQL
+              // receipt still authorizes it if the optional provenance update
+              // loses its acknowledgement or races another case write.
+              if (!verified || claim.issueId !== issueId) throw error;
+              const latest = await refreshSaved();
+              if (!latest.reviews.some((entry) => entry.label === label && entry.issueId === issueId)) throw error;
+              return latest;
+            }
             return refreshSaved();
           };
           const syncStale = async (review: CaseReview, current: typeof saved) => {
-            const issue = review.issueId
-              ? await readEvidenceIssue(reviewJira, projectId, review.issueId)
-              : await recoverReviewIssue(review);
+            if (review.jiraCreation === "prepared") return;
+            const acknowledged = await db.getVerifiedCaseReviewIssue?.(site, projectId, caseId, review.label);
+            const issue = !review.issueId || (acknowledged && !review.jiraReceipt)
+              ? await recoverReviewIssue(review)
+              : await readEvidenceIssue(reviewJira, projectId, review.issueId);
             await user.requirePermission(projectId, "EDIT_ISSUES", issue.id);
             await verifySpace();
-            if (!review.issueId) current = await confirmReview(review.label, issue.id, current);
+            current = await confirmReview(review.label, issue.id, current);
             if (!issue.fields.labels.includes(CASE_REVIEW_STALE_LABEL))
               await reviewJira.addLabel(issue.id, CASE_REVIEW_STALE_LABEL);
-            if (review.jiraStale) return;
+            if (current.reviews.find((entry) => entry.label === review.label)?.jiraStale) return;
             await replace(
               current, parseCase(current.json), current.revision,
               current.reviews.map((entry) => entry.label === review.label ? { ...entry, jiraStale: true } : entry),
@@ -1319,12 +1372,13 @@ export function createCaseHandlers({
             let claim = saved.reviews.find((entry) =>
               entry.revision === saved.revision && entry.calibrationId === calibrationId &&
               entry.reportHash === report.hash);
-            if (claim?.issueId)
+            if (claim?.issueId && (claim.jiraReceipt ||
+              !await db.getVerifiedCaseReviewIssue?.(site, projectId, caseId, claim.label)))
               return { ok: true as const, value: checkedResponse(viewCase(evaluated, saved.revision, saved.reviews)) };
-            if (name === "checkCaseReview" && !claim)
+            if (name === "checkCaseReview" && (!claim || claim.jiraCreation === "prepared"))
               throw appError(APP_ERROR_CODE, "This review claim is no longer available. Reload the case before creating a new review.");
             let issueId: string;
-            if (claim) {
+            if (claim && claim.jiraCreation !== "prepared") {
               ({ id: issueId } = await recoverReviewIssue(claim));
             } else {
               const href = await reviewJira.caseLabUrl(projectId, labPath);
@@ -1352,20 +1406,38 @@ export function createCaseHandlers({
                 }],
               };
               assertValidEvidenceBody(description);
-              claim = { revision: saved.revision, calibrationId, reportHash: report.hash, label: `asfound-case-review-${randomUUID()}` };
-              const claimLabel = claim.label;
-              const reviews = [...saved.reviews, claim];
-              checkedResponse(viewCase(evaluated, saved.revision, reviews));
-              try {
-                await replace(saved, document, saved.revision, reviews);
-              } catch (error: unknown) {
-                // This invocation has not called Jira yet. Only its own claim can authorize the create.
-                const current = await refreshSaved();
-                if (!current.reviews.some((entry) => entry.label === claimLabel)) throw error;
+              if (!claim) {
+                claim = {
+                  revision: saved.revision, calibrationId, reportHash: report.hash,
+                  label: `asfound-case-review-${randomUUID()}`, jiraCreation: "prepared",
+                };
+                const preparedLabel = claim.label;
+                const reviews = [...saved.reviews, claim];
+                checkedResponse(viewCase(evaluated, saved.revision,
+                  [...saved.reviews, { ...claim, jiraCreation: "sending" }]));
+                try {
+                  await replace(saved, document, saved.revision, reviews);
+                } catch (error: unknown) {
+                  // If the SQL reply was lost, only this invocation's retained
+                  // prepared claim can authorize advancing to the send phase.
+                  const current = await refreshSaved();
+                  if (!current.reviews.some((entry) => entry.label === preparedLabel)) throw error;
+                }
               }
+              const claimLabel = claim.label;
               if (!db.writeCaseReviewClaim || !db.clearCaseReviewClaim || !db.bindCaseReview)
                 throw appError(APP_ERROR_CODE, "Jira review identity storage is unavailable.");
-              await db.writeCaseReviewClaim(site, projectId, caseId, claimLabel);
+              const prepared = await refreshSaved();
+              if (prepared.revision !== saved.revision ||
+                !prepared.reviews.some((entry) => entry.label === claimLabel && entry.jiraCreation === "prepared"))
+                throw appError(APP_ERROR_CODE, "The saved Jira review claim changed. Reload the case before continuing.");
+              await db.writeCaseReviewClaim(site, projectId, caseId, claimLabel, prepared.storageJson);
+              // Only the invocation that moves the claim out of prepared can
+              // send the create. Once sending, an interrupted request is uncertain.
+              const sending = prepared.reviews.map((entry): CaseReview =>
+                entry.label === claimLabel ? { ...entry, jiraCreation: "sending" } : entry);
+              checkedResponse(viewCase(evaluated, prepared.revision, sending));
+              await replace(prepared, document, prepared.revision, sending);
               const discardClaim = async () => {
                 for (let attempt = 0; attempt < 3; attempt++) {
                   const current = await readDb.getImportedCase(site, projectId, caseId);

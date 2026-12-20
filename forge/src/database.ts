@@ -448,8 +448,8 @@ const SCHEMA_VERSION = 6;
 type SchemaFeature = "core" | "cases" | "privacy";
 
 const CASE_PAGE_SIZE = 50;
-const CASE_REVIEW_READY = "migration:ready";
-const CASE_REVIEW_CURSOR = "migration:cursor";
+const CASE_REVIEW_READY = "migration:ready:v2";
+const CASE_REVIEW_CURSOR = "migration:cursor:v2";
 
 type ReviewBindingRow = {
   binding_key: string;
@@ -1083,21 +1083,24 @@ export class Database {
     projectId: string,
     caseId: string,
     claimLabel: string,
-    issueId: string | null = null,
+    expectedCase?: string,
   ): Promise<void> {
     await this.adapter.execute(
       `INSERT IGNORE INTO asfound_case_review_bindings
        (site_id, binding_key, project_id, case_id, claim_label, issue_id, verified)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [site, key, projectId, caseId, claimLabel, issueId, issueId === null ? 0 : 1],
+       ${expectedCase === undefined ? "VALUES (?, ?, ?, ?, ?, ?, ?)" :
+         `SELECT ?, ?, ?, ?, ?, ?, ? FROM asfound_imported_cases
+          WHERE site_id = ? AND project_id = ? AND case_key = ? AND case_json = ?`}`,
+      [site, key, projectId, caseId, claimLabel, null, 0,
+        ...(expectedCase === undefined ? [] :
+          [site, projectId, createHash("sha256").update(caseId).digest("hex"), expectedCase])],
     );
     const [row] = await this.readRows<ReviewBindingRow>(
       `SELECT project_id, case_id, claim_label, issue_id FROM asfound_case_review_bindings
        WHERE site_id = ? AND binding_key = ?`,
       [site, key],
     );
-    if (!row || row.project_id !== projectId || row.case_id !== caseId ||
-        row.claim_label !== claimLabel || (issueId !== null && row.issue_id !== issueId))
+    if (!row || row.project_id !== projectId || row.case_id !== caseId || row.claim_label !== claimLabel)
       throw appError(APP_ERROR_CODE, "The Jira review identity could not be verified.");
   }
 
@@ -1130,10 +1133,35 @@ export class Database {
           if (typeof review.label !== "string" ||
               (review.issueId !== undefined && !/^\d+$/.test(review.issueId)))
             throw appError(APP_ERROR_CODE, "A retained Jira review could not be indexed.");
-          await this.writeCaseReviewBinding(row.site_id,
-            `claim:${review.label}`, row.project_id, row.case_id, review.label,
-            review.jiraIdentityUnverified ? null : review.issueId ?? null);
+          if (review.jiraCreation === "prepared") continue;
+          // Only positive receipt provenance can restore authority. Legacy
+          // references are retained for refusal even with no Jira metadata.
+          const receipt = review.jiraReceipt === true ? review.issueId : undefined;
+          const key = !receipt && review.issueId ? `legacy:${review.issueId}` : `claim:${review.label}`;
+          await this.adapter.execute(
+            `INSERT IGNORE INTO asfound_case_review_bindings
+             (site_id, binding_key, project_id, case_id, claim_label, issue_id, verified)
+             SELECT ?, entries.binding_key, ?, ?, ?, entries.issue_id, entries.verified
+             FROM (SELECT ? AS binding_key, ? AS issue_id, ? AS verified
+               ${receipt ? "UNION ALL SELECT ?, NULL, 0" : ""}) AS entries
+             LEFT JOIN asfound_case_review_bindings AS ready ON ready.site_id = '' AND ready.binding_key = ?
+             WHERE ready.binding_key IS NULL AND EXISTS (
+               SELECT 1 FROM asfound_imported_cases
+               WHERE site_id = ? AND project_id = ? AND case_key = ? AND case_json = ?
+             )`,
+            [row.site_id, row.project_id, row.case_id, review.label, key, receipt ?? null, receipt ? 1 : 0,
+              ...(receipt ? [`receipt:${receipt}`] : []),
+              CASE_REVIEW_READY, row.site_id, row.project_id, row.case_key, row.case_json],
+          );
         }
+        // A competing preparer may have finished while this worker was paused.
+        if (await this.caseReviewIndexReady()) return;
+        const unchanged = await this.readRows(
+          `SELECT case_key FROM asfound_imported_cases
+           WHERE site_id = ? AND project_id = ? AND case_key = ? AND case_json = ?`,
+          [row.site_id, row.project_id, row.case_key, row.case_json],
+        );
+        if (unchanged.length !== 1) throw storagePending(0);
         // Keep the previous cursor if this is a new row and no review was written.
         if (index > 0 || !reviews.length) {
           cursor = [row.site_id, row.project_id, row.case_key];
@@ -1159,8 +1187,16 @@ export class Database {
   async hasCaseReviewHistory(): Promise<boolean> {
     try {
       const migrations = await this.readRows<{ name: string }>("SELECT name FROM __migrations", []);
-      return migrations.some(({ name }) => name === "asfound_022_imported_cases" ||
-        name === "asfound_028_case_review_bindings");
+      if (migrations.some(({ name }) => name === "asfound_022_imported_cases" ||
+        name === "asfound_028_case_review_bindings")) return true;
+    } catch (error: unknown) {
+      if (!missingTable(error)) throw error;
+    }
+    // A retained cases schema can outlive its migration ledger. Use its
+    // version to route the check and read the actual tables only for a
+    // transitioning issue that is not native.
+    try {
+      return await this.schemaVersionReady("cases");
     } catch (error: unknown) {
       if (!missingTable(error)) throw error;
       return false;
@@ -1170,65 +1206,128 @@ export class Database {
   async getCaseReviewTarget(
     site: string,
     issueId: string,
-  ): Promise<{ projectId: string; caseId: string; claimLabel: string } | "pending" | undefined> {
+  ): Promise<{ projectId: string; caseId: string; claimLabel: string } | "pending" | "unindexed" | "unavailable" | undefined> {
     try {
-      // Read the exact identity, pending claims and index readiness from one SQL snapshot.
+      // The independent receipt row detects a missing binding by issue ID even
+      // when Jira metadata has changed. Read both in the same SQL snapshot.
       const rows = await this.readRows<ReviewBindingRow>(
         `SELECT binding_key, project_id, case_id, claim_label, issue_id, verified
          FROM asfound_case_review_bindings WHERE site_id = ? AND issue_id = ?
          UNION ALL
+         SELECT binding_key, project_id, case_id, claim_label, issue_id, verified
+         FROM asfound_case_review_bindings WHERE site_id = ? AND binding_key IN (?, ?)
+         UNION ALL
          SELECT binding_key, project_id, case_id, claim_label, issue_id, verified FROM (
            SELECT binding_key, project_id, case_id, claim_label, issue_id, verified
-           FROM asfound_case_review_bindings WHERE site_id = ? AND verified = FALSE LIMIT 1
+           FROM asfound_case_review_bindings
+           WHERE site_id = ? AND verified = FALSE
+             AND (binding_key LIKE 'claim:%' OR binding_key LIKE 'legacy:%') LIMIT 1
          ) AS pending
          UNION ALL
          SELECT binding_key, project_id, case_id, claim_label, issue_id, verified
          FROM asfound_case_review_bindings WHERE site_id = '' AND binding_key = ?`,
-        [site, issueId, site, CASE_REVIEW_READY],
+        [site, issueId, site, `receipt:${issueId}`, `legacy:${issueId}`, site, CASE_REVIEW_READY],
       );
       const exact = rows.find((row) => row.issue_id === issueId);
-      if (exact && (exact.verified === true || exact.verified === 1))
-        return { projectId: exact.project_id, caseId: exact.case_id, claimLabel: exact.claim_label };
-      return rows.some(({ binding_key }) => binding_key.startsWith("claim:")) ||
-        !rows.some(({ binding_key }) => binding_key === CASE_REVIEW_READY)
+      const receipt = rows.find((row) => row.binding_key === `receipt:${issueId}`);
+      if (exact || receipt) {
+        if (exact && receipt && (exact.verified === true || exact.verified === 1) &&
+          exact.project_id === receipt.project_id && exact.case_id === receipt.case_id &&
+          exact.claim_label === receipt.claim_label) {
+          return { projectId: exact.project_id, caseId: exact.case_id, claimLabel: exact.claim_label };
+        }
+        return "unavailable";
+      }
+      const legacy = rows.find((row) => row.binding_key === `legacy:${issueId}`);
+      if (legacy) {
+        const acknowledged = await this.getVerifiedCaseReviewIssue(site, legacy.project_id, legacy.case_id, legacy.claim_label);
+        // A later receipt can show that the observed search result was a different item.
+        return acknowledged && acknowledged !== issueId ? undefined : "unavailable";
+      }
+      if (!rows.some(({ binding_key }) => binding_key === CASE_REVIEW_READY)) return "unindexed";
+      return rows.some(({ binding_key }) => binding_key.startsWith("claim:") || binding_key.startsWith("legacy:"))
         ? "pending" : undefined;
     } catch (error: unknown) {
       if (!missingTable(error)) throw error;
-      // The migration ledger alone cannot prove that a retained table is absent.
       try {
         await this.readRows("SELECT case_key FROM asfound_imported_cases LIMIT 1", []);
-        return "pending";
+        return "unindexed";
       } catch (probeError: unknown) {
         if (!missingTable(probeError)) throw probeError;
       }
-      return await this.hasCaseReviewHistory() ? "pending" : undefined;
+      return await this.hasCaseReviewHistory() ? "unindexed" : undefined;
     }
   }
 
-  async writeCaseReviewClaim(site: string, projectId: string, caseId: string, label: string): Promise<void> {
+  async hasUnresolvedCaseReview(
+    site: string,
+    issueId: string,
+    ref?: { caseId: string; calibrationId: string; revision: string; reportHash: string },
+  ): Promise<boolean> {
+    try {
+      // Only a missing index needs the saved-ID fallback. Rows are serialized
+      // by JSON.stringify, and the final check reads the structured review.
+      const rows = await this.readRows<{ case_json: string }>(
+        ref
+          ? "SELECT case_json FROM asfound_imported_cases WHERE site_id = ? AND case_id = ?"
+          : "SELECT case_json FROM asfound_imported_cases WHERE site_id = ? AND case_json LIKE ?",
+        [site, ref?.caseId ?? `%"issueId":"${issueId}"%`],
+      );
+      for (const { case_json } of rows) {
+        const saved = JSON.parse(case_json) as CaseDocument | { document: CaseDocument; reviews: CaseReview[] };
+        if ("document" in saved && saved.reviews.some((review) =>
+          review.issueId === issueId ||
+          (ref && review.jiraReceipt !== true && review.jiraCreation !== "prepared" &&
+            review.calibrationId === ref.calibrationId && review.revision === ref.revision &&
+            review.reportHash === ref.reportHash)
+        )) return true;
+      }
+    } catch (error: unknown) {
+      if (!missingTable(error)) throw error;
+    }
+    return false;
+  }
+
+  async rememberUnverifiedCaseReview(
+    site: string, projectId: string, caseId: string, label: string, issueId: string,
+  ): Promise<void> {
+    await this.writeCaseReviewBinding(site, `legacy:${issueId}`, projectId, caseId, label);
+  }
+
+  async writeCaseReviewClaim(
+    site: string, projectId: string, caseId: string, label: string, expectedCase?: string,
+  ): Promise<void> {
     await this.ensureSchema("cases");
-    await this.writeCaseReviewBinding(site, `claim:${label}`, projectId, caseId, label);
+    await this.writeCaseReviewBinding(site, `claim:${label}`, projectId, caseId, label, expectedCase);
   }
 
   async getVerifiedCaseReviewIssue(
     site: string, projectId: string, caseId: string, label: string,
   ): Promise<string | undefined> {
-    const [row] = await this.readRows<{ issue_id: string }>(
-      `SELECT issue_id FROM asfound_case_review_bindings
-       WHERE site_id = ? AND binding_key = ? AND project_id = ? AND case_id = ? AND verified = TRUE`,
-      [site, `claim:${label}`, projectId, caseId],
+    const rows = await this.readRows<{ binding_key: string }>(
+      `SELECT binding_key FROM asfound_case_review_bindings
+       WHERE site_id = ? AND project_id = ? AND case_id = ? AND claim_label = ?
+         AND binding_key LIKE 'receipt:%' LIMIT 2`,
+      [site, projectId, caseId, label],
     );
-    return row?.issue_id;
+    if (rows.length > 1)
+      throw appError(APP_ERROR_CODE, "The Jira review identity could not be verified.");
+    return rows[0]?.binding_key.slice("receipt:".length);
   }
 
   async bindCaseReview(site: string, projectId: string, caseId: string, label: string, issueId: string): Promise<void> {
+    // Record the acknowledged ID before the binding and case confirmations.
+    // Recovery can resume either interrupted confirmation with this receipt.
+    await this.writeCaseReviewBinding(site, `receipt:${issueId}`, projectId, caseId, label);
     await this.adapter.execute(
       `UPDATE asfound_case_review_bindings SET issue_id = ?, verified = TRUE
        WHERE site_id = ? AND binding_key = ? AND project_id = ? AND case_id = ?
          AND (issue_id IS NULL OR issue_id = ?)`,
       [issueId, site, `claim:${label}`, projectId, caseId, issueId],
     );
-    if (await this.getVerifiedCaseReviewIssue(site, projectId, caseId, label) !== issueId)
+    const target = await this.getCaseReviewTarget(site, issueId);
+    if (!target || typeof target === "string" ||
+      target.projectId !== projectId || target.caseId !== caseId || target.claimLabel !== label)
       throw appError(APP_ERROR_CODE, "The Jira review identity could not be verified.");
   }
 
@@ -1240,11 +1339,16 @@ export class Database {
   }
 
   async hasNativeLot(site: string, issueId: string): Promise<boolean> {
-    const rows = await this.readRows(
-      "SELECT issue_id FROM asfound_records WHERE site_id = ? AND issue_id = ? AND record_kind = 'lot'",
-      [site, issueId],
-    );
-    return rows.length === 1;
+    try {
+      const rows = await this.readRows(
+        "SELECT issue_id FROM asfound_records WHERE site_id = ? AND issue_id = ? AND record_kind = 'lot'",
+        [site, issueId],
+      );
+      return rows.length === 1;
+    } catch (error: unknown) {
+      if (!missingTable(error)) throw error;
+      return false;
+    }
   }
 
   async listImportedCases(

@@ -722,7 +722,7 @@ describe("Forge SQL schema and bound queries", () => {
       assert.doesNotMatch(call.statement, /site-a'|OR 1=1/);
       if (call.statement.includes("asfound_schema")) continue;
       if (call.statement.includes("asfound_case_review_bindings") &&
-          call.parameters.some((parameter) => parameter === "migration:ready" || parameter === "migration:cursor"))
+          call.parameters.some((parameter) => parameter === "migration:ready:v2" || parameter === "migration:cursor:v2"))
         continue;
       if (call.statement.includes("WHERE (site_id, project_id, case_key) > (?, ?, ?)")) {
         assert.deepEqual(call.parameters, ["", "", "", 50]);
