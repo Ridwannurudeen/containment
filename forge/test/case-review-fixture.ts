@@ -8,17 +8,17 @@ import {
   type CaseReview,
   type CaseView,
 } from "../src/case-import.ts";
-import { ContainmentService } from "../src/containment.ts";
+import { ContainmentService, type ReleaseRefusalContext } from "../src/containment.ts";
 import {
   Database,
   type SqlAdapter,
   type SqlMigration,
   type SqlValue,
 } from "../src/database.ts";
-import { createLabResolver } from "../src/index.ts";
+import { createLabResolver, createReleaseValidator } from "../src/index.ts";
 import { Jira, type JiraTransport } from "../src/jira.ts";
 import type { SiteSettings } from "../src/records.ts";
-import { LabService } from "../src/service.ts";
+import { LabService, settingsVersion } from "../src/service.ts";
 
 export class MemorySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
@@ -59,7 +59,7 @@ export class MemorySql implements SqlAdapter {
     if (!/^\s*(SELECT|INSERT|UPDATE|DELETE)\b/i.test(statement))
       throw new Error("DML endpoint accepts only SELECT, INSERT, UPDATE and DELETE");
     await this.beforeQuery?.(statement);
-    const table = /(?:FROM|INTO) (asfound_schema|asfound_release_guards|asfound_settings)(?:\s|$)/.exec(
+    const table = /(?:FROM|INTO) (asfound_schema|asfound_release_guards|asfound_settings|asfound_case_review_bindings|asfound_imported_cases)(?:\s|$)/.exec(
       statement,
     )?.[1];
     if (table && !this.db.prepare("SELECT name FROM sqlite_master WHERE name = ?").get(table)) {
@@ -113,11 +113,14 @@ export interface ReviewWorld {
   lastCreatedIssueId(): string | undefined;
   deny(permission: string): void;
   failLabelUpdateOnce(status: number): void;
+  afterCreate(action: () => void): void;
+  validateEvent(issueId: string, target?: string): Promise<{ result: boolean; errorMessage?: string }>;
   invoke<T>(functionKey: string, payload?: Record<string, unknown>): Promise<T>;
   savePressure(): Promise<CaseView>;
   createReview(view: CaseView): Promise<{ issueId: string; view: CaseView }>;
   amend(view: CaseView): Promise<CaseView>;
-  validate(issueId: string, target?: string): Promise<{ allowed: boolean; reason?: string }>;
+  validate(issueId: string, target?: string): Promise<{ allowed: boolean; reason?: string; context?: ReleaseRefusalContext }>;
+  resetAndConfigure(projectId: string): Promise<void>;
   rewriteStoredCase(caseId: string, mutate: (document: CaseDocument) => void): void;
   corruptStoredCase(caseId: string, raw: string): void;
   storedRow(caseId: string): { case_json: string; revision: string; policy: string };
@@ -150,6 +153,7 @@ export async function createReviewWorld(
   let nextIssueId = 320;
   let lastId: string | undefined;
   let failLabelUpdate: number | undefined;
+  let afterCreate: (() => void) | undefined;
   const reply = (value: unknown, status = 200) => ({
     status,
     ok: status < 400,
@@ -162,12 +166,23 @@ export async function createReviewWorld(
       const permission = url.searchParams.get("permissions") ?? "";
       return reply({ permissions: { [permission]: { havePermission: !denied.has(permission) } } });
     }
-    if (method === "GET" && path === `/rest/api/3/project/${settings.projectId}`)
+    if (method === "GET" && /^\/rest\/api\/3\/project\/\d+$/.test(path))
       return reply({
-        id: settings.projectId,
+        id: path.split("/").at(-1),
         key: "LAB",
-        self: `https://jira.example/rest/api/3/project/${settings.projectId}`,
+        projectTypeKey: "software",
+        self: `https://jira.example${path}`,
       });
+    if (method === "GET" && path.startsWith("/rest/api/3/issue/createmeta/"))
+      return reply({ issueTypes: [{ id: settings.issueTypeId }] });
+    if (method === "GET" && path === "/rest/api/3/issueLinkType")
+      return reply({ issueLinkTypes: [{ id: settings.linkTypeId, name: "Relates" }] });
+    if (method === "POST" && path === "/rest/api/3/search/jql") {
+      const { jql } = JSON.parse(request.body ?? "{}") as { jql: string };
+      return reply({ issues: [...issues.values()].filter((item) =>
+        item.fields.labels.some((label) => jql.includes(`"${label}"`)),
+      ) });
+    }
     if (method === "POST" && path === "/rest/api/3/issue") {
       const body = JSON.parse(request.body ?? "{}") as {
         fields: { labels?: string[]; description?: unknown; summary?: string };
@@ -188,6 +203,9 @@ export async function createReviewWorld(
       });
       lastId = id;
       writes.push({ method, path, body: body as Record<string, unknown> });
+      const action = afterCreate;
+      afterCreate = undefined;
+      action?.();
       return reply({ id, key: `LAB-${id}` });
     }
     if (method === "GET" && path.startsWith("/rest/api/3/issue/")) {
@@ -285,10 +303,25 @@ export async function createReviewWorld(
   }
   async function validate(issueId: string, target = "Released") {
     let reason: string | undefined;
-    const allowed = await containment.validateRelease(site, issueId, target, (why) => {
+    let context: ReleaseRefusalContext | undefined;
+    const allowed = await containment.validateRelease(site, issueId, target, (why, kind) => {
       reason = why;
+      context = kind;
     });
-    return { allowed, reason };
+    return { allowed, reason, context };
+  }
+  function validateEvent(issueId: string, target = "Released") {
+    const deferred = new Database(adapter, undefined, { deferSchema: true });
+    const validator = createReleaseValidator({
+      appContext: () => ({}),
+      jira: { async status() { return { name: target }; } },
+      containment: new ContainmentService(deferred, workJira, new LabService(deferred, workJira)),
+    });
+    return validator({
+      context: { cloudId: site },
+      issue: { id: issueId },
+      transition: { to: { id: target === "Done" ? "20" : "30" } },
+    });
   }
   function storedRow(caseId: string) {
     const row = adapter.db.prepare(
@@ -333,11 +366,18 @@ export async function createReviewWorld(
     failLabelUpdateOnce: (status: number) => {
       failLabelUpdate = status;
     },
+    afterCreate: (action) => { afterCreate = action; },
+    validateEvent,
     invoke,
     savePressure,
     createReview,
     amend,
     validate,
+    async resetAndConfigure(projectId) {
+      const previous = await database.getSettings(site);
+      await database.reset(site);
+      await service.configure(site, { ...settings, projectId }, settings.recordsMode, settingsVersion(previous));
+    },
     rewriteStoredCase,
     corruptStoredCase,
     storedRow,

@@ -135,6 +135,7 @@ class MemorySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
   readonly migrations = new Set<string>();
   now = 1_800_000_000;
+  beforeQuery?: (statement: string) => Promise<void>;
 
   constructor() {
     this.db.function("UNIX_TIMESTAMP", () => this.now);
@@ -172,6 +173,7 @@ class MemorySql implements SqlAdapter {
     statement: string,
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }> {
+    await this.beforeQuery?.(statement);
     if (statement === "SELECT name FROM __migrations")
       return { rows: [...this.migrations].map((name) => ({ name })) };
     const table = /(?:FROM|INTO) (asfound_schema|asfound_release_guards|asfound_settings)\b/.exec(
@@ -1054,6 +1056,75 @@ function assertHeroDecision(summary: DecisionDeltaSummary, expected: { headline:
   assert.deepEqual(summary.lots, HERO_CORRECTION_LINES.slice(2, 4));
   assert.deepEqual(summary.approvals, expected.approvals);
 }
+
+test("IE-01 and IE-04 native GP-26Q4 skips imported reads and refuses a concurrent correction", async () => {
+  const w = createWorld();
+  await prepareAndConfigure(w);
+  await createSampleFully(w);
+  const baseline = await runLookBack(w);
+  const records = await w.db.listRecords(SITE);
+  const lot = records.find(({ record }) => record.kind === "lot" && record.data.id === "GP-26Q4")!;
+  const failure = records.find(({ record }) =>
+    record.kind === "calibration" && record.data.id === SAMPLES["mass-v3"].failureId,
+  )!;
+  const ext = { project: { id: PROJECT_ID }, issue: { id: failure.issueId! } };
+  const panel = await panelSnapshot(w, ext);
+  const signed = await w.invokeLab("signRelease", {
+    lotId: "GP-26Q4", hash: baseline.hash, revision: panel.revision,
+  }, ext, SIGNER);
+  assert.equal(signed.ok, true, signed.error);
+
+  await new Database(w.sql).ensureSchema("cases");
+  const corrupt = w.sql.db.prepare(
+    "INSERT INTO asfound_imported_cases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  for (let i = 0; i < 51; i++)
+    corrupt.run(SITE, PROJECT_ID, `case-${i}`, `case-${i}`, "Unrelated", "step", "", panel.revision, "{");
+
+  let reads = 0;
+  w.sql.beforeQuery = async (statement) => {
+    if (statement.includes("FROM asfound_imported_cases")) {
+      reads++;
+      throw new Error("Unrelated imported SQL unavailable");
+    }
+  };
+  const unavailable = await releaseValidation(w, lot.issueId!);
+  w.sql.beforeQuery = undefined;
+  const malformed = await releaseValidation(w, lot.issueId!);
+
+  let correctedOnImportedRead = false;
+  w.sql.beforeQuery = async (statement) => {
+    if (!statement.includes("FROM asfound_imported_cases")) return;
+    reads++;
+    w.sql.beforeQuery = undefined;
+    await importCorrectedExport(w);
+    correctedOnImportedRead = true;
+  };
+  w.sql.db.exec("DELETE FROM asfound_imported_cases");
+  const probe = await w.userTransport(`/rest/api/3/issue/${lot.issueId}/transitions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transition: { id: "31" } }),
+  });
+  assert.equal(correctedOnImportedRead && probe.status === 204, false,
+    "the original approval must never finish a transition after the correction committed");
+  assert.deepEqual({ unavailable, malformed, reads }, {
+    unavailable: { result: true }, malformed: { result: true }, reads: 0,
+  });
+
+  // Replay from Held. Inject at the native validator's first containment read,
+  // before the sample lease and evidence decision.
+  w.issues.get(lot.issueId!)!.fields.status = { name: "Held" };
+  let correctedBeforeNativeDecision = false;
+  w.sql.beforeQuery = async (statement) => {
+    if (!statement.includes("SELECT state_json FROM asfound_containment")) return;
+    w.sql.beforeQuery = undefined;
+    await importCorrectedExport(w);
+    correctedBeforeNativeDecision = true;
+  };
+  await refusedTransition(w, lot.issueId!);
+  assert.equal(correctedBeforeNativeDecision, true);
+});
 
 describe("seven-step judge journey integration", () => {
   test("the full walkthrough keeps every feature on one evidence identity from setup to clearing the July preview", async () => {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { JiraError, type JiraTransport } from "../src/jira.ts";
 import { WorkflowSetup } from "../src/workflow.ts";
@@ -706,11 +707,11 @@ for (const mode of ["shared", "usage unavailable"] as const)
       assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
     });
 
-function addShippedStatus(app: ReturnType<typeof fixture>) {
+function addShippedStatus(app: ReturnType<typeof fixture>, name = "Shipped") {
   app.statuses.push({
     id: "3",
     statusReference: "3",
-    name: "Shipped",
+    name,
     statusCategory: "DONE",
     scope: { type: "GLOBAL" },
   });
@@ -727,6 +728,28 @@ function addShippedStatus(app: ReturnType<typeof fixture>) {
     ],
   });
 }
+
+test("IE-07 closure protection requires configuring and verifying the actual Done transitions", async () => {
+  const app = fixture();
+  addShippedStatus(app, "Done");
+  const attachedIds = () => (app.workflow().transitions as {
+    id: string; validators: { parameters?: { key?: string } }[];
+  }[]).filter(({ validators }) => validators.some(({ parameters }) => parameters?.key === extension))
+    .map(({ id }) => id);
+  const review = { ...input, additionalReleaseStatuses: ["Done"] };
+  assert.equal((await app.setup.install(input)).installed, true);
+  assert.deepEqual(attachedIds(), ["11", "12"]);
+  assert.equal((await app.setup.inspect(review)).installed, false);
+  assert.equal((await app.setup.install(review)).installed, true);
+  assert.deepEqual(attachedIds(), ["11", "12", "13"]);
+  const inspected = await app.setup.inspect(review);
+  assert.equal(inspected.installed, true);
+  assert.deepEqual(inspected.coverage?.transitions.map(({ id }) => id), attachedIds());
+
+  const guide = readFileSync("../docs/case-format.md", "utf8");
+  assert.match(guide, /add every review closure destination/i);
+  assert.match(guide, /verify the validator is attached to every transition into those destinations/i);
+});
 
 test("install and inspect enforce release validator across all configured releaseStatuses and refuse partial coverage", async () => {
   const multi = { ...input, additionalReleaseStatuses: ["Shipped"] };

@@ -169,6 +169,7 @@ async function makeCaseParityFixture() {
   const sqlStatements: string[] = [];
 
   const appliedMigrations = new Set<string>();
+  let caseReviewIndexReady = false;
   const adapter: SqlAdapter = {
     async migrate(migrations) {
       for (const m of migrations) appliedMigrations.add(m.name);
@@ -176,6 +177,15 @@ async function makeCaseParityFixture() {
     },
     async execute(statement, parameters = []) {
       sqlStatements.push(statement);
+      if (statement.startsWith("INSERT IGNORE INTO asfound_case_review_bindings")) {
+        assert.deepEqual(parameters, ["", "migration:ready", "", "", "", null, 0]);
+        caseReviewIndexReady = true;
+        return { rows: [] };
+      }
+      if (statement.includes("FROM asfound_case_review_bindings"))
+        return { rows: caseReviewIndexReady ? [{
+          binding_key: "migration:ready", project_id: "", case_id: "", claim_label: "", issue_id: null,
+        }] : [] };
       if (statement.includes("FROM asfound_schema"))
         return { rows: appliedMigrations.size ? [{ version: parameters[0] }] : [] };
       if (statement.includes("asfound_schema") || statement.startsWith("UPDATE "))

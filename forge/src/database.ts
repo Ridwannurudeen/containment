@@ -425,6 +425,21 @@ const MIGRATIONS: readonly SqlMigration[] = [
       PRIMARY KEY (site_id, project_id, case_key)
     )`,
   },
+  {
+    name: "asfound_028_case_review_bindings",
+    statement: `CREATE TABLE IF NOT EXISTS asfound_case_review_bindings (
+      site_id VARCHAR(128) NOT NULL,
+      binding_key VARCHAR(144) NOT NULL,
+      project_id VARCHAR(128) NOT NULL,
+      case_id VARCHAR(128) NOT NULL,
+      claim_label VARCHAR(128) NOT NULL,
+      issue_id VARCHAR(128),
+      verified BOOLEAN NOT NULL DEFAULT FALSE,
+      PRIMARY KEY (site_id, binding_key),
+      UNIQUE KEY asfound_case_review_issue (site_id, issue_id),
+      UNIQUE KEY asfound_case_review_pending (site_id, verified, binding_key)
+    )`,
+  },
 ];
 
 // Version 5 records completion of the core migrations and backfills.
@@ -433,6 +448,17 @@ const SCHEMA_VERSION = 6;
 type SchemaFeature = "core" | "cases" | "privacy";
 
 const CASE_PAGE_SIZE = 50;
+const CASE_REVIEW_READY = "migration:ready";
+const CASE_REVIEW_CURSOR = "migration:cursor";
+
+type ReviewBindingRow = {
+  binding_key: string;
+  project_id: string;
+  case_id: string;
+  claim_label: string;
+  issue_id: string | null;
+  verified: boolean | number;
+};
 const SQL_WRITE_CHUNK = 100;
 const RUNS_LIMIT = 200;
 
@@ -900,7 +926,8 @@ export class Database {
         : feature === "privacy" ? CORE_MIGRATIONS : MIGRATIONS;
       if (
         required.every(({ name }) => applied.has(name)) &&
-        (await this.schemaVersionReady(feature))
+        (await this.schemaVersionReady(feature)) &&
+        (feature !== "cases" || await this.caseReviewIndexReady())
       )
         return;
     } catch (error: unknown) {
@@ -969,6 +996,10 @@ export class Database {
        WHERE sample_creating = TRUE AND sample_operation IS NULL`,
       [randomUUID()],
     );
+    if (feature === "cases" && !(await this.caseReviewIndexReady())) {
+      const backfillStarted = this.now();
+      await this.backfillCaseReviewBindings(() => this.now() - backfillStarted < SCHEMA_STEP_MS);
+    }
     await this.adapter.execute(
       "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
       [feature !== "cases" ? CORE_SCHEMA_VERSION : SCHEMA_VERSION],
@@ -981,6 +1012,10 @@ export class Database {
     feature?: SchemaFeature,
   ): Promise<T[]> {
     await this.ensureSchema(feature);
+    return this.readRows<T>(statement, parameters);
+  }
+
+  private async readRows<T>(statement: string, parameters: SqlValue[]): Promise<T[]> {
     const result = await this.adapter.execute(statement, parameters);
     if (!Array.isArray(result.rows))
       throw appError(APP_ERROR_CODE, "SQL query did not return rows");
@@ -1032,6 +1067,184 @@ export class Database {
        ON DUPLICATE KEY UPDATE setup_json = VALUES(setup_json)`,
       [site, standardIssueId, JSON.stringify(setup)],
     );
+  }
+
+  private async caseReviewIndexReady(): Promise<boolean> {
+    const rows = await this.readRows(
+      "SELECT binding_key FROM asfound_case_review_bindings WHERE site_id = '' AND binding_key = ?",
+      [CASE_REVIEW_READY],
+    );
+    return rows.length === 1;
+  }
+
+  private async writeCaseReviewBinding(
+    site: string,
+    key: string,
+    projectId: string,
+    caseId: string,
+    claimLabel: string,
+    issueId: string | null = null,
+  ): Promise<void> {
+    await this.adapter.execute(
+      `INSERT IGNORE INTO asfound_case_review_bindings
+       (site_id, binding_key, project_id, case_id, claim_label, issue_id, verified)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [site, key, projectId, caseId, claimLabel, issueId, issueId === null ? 0 : 1],
+    );
+    const [row] = await this.readRows<ReviewBindingRow>(
+      `SELECT project_id, case_id, claim_label, issue_id FROM asfound_case_review_bindings
+       WHERE site_id = ? AND binding_key = ?`,
+      [site, key],
+    );
+    if (!row || row.project_id !== projectId || row.case_id !== caseId ||
+        row.claim_label !== claimLabel || (issueId !== null && row.issue_id !== issueId))
+      throw appError(APP_ERROR_CODE, "The Jira review identity could not be verified.");
+  }
+
+  private async backfillCaseReviewBindings(withinDeadline: () => boolean): Promise<void> {
+    const [checkpoint] = await this.readRows<ReviewBindingRow>(
+      `SELECT project_id, case_id, claim_label, issue_id FROM asfound_case_review_bindings
+       WHERE site_id = '' AND binding_key = ?`,
+      [CASE_REVIEW_CURSOR],
+    );
+    let cursor = checkpoint ? [checkpoint.claim_label, checkpoint.project_id, checkpoint.case_id] : ["", "", ""];
+    let offset = Number(checkpoint?.issue_id ?? 0);
+    while (withinDeadline()) {
+      const cases = await this.readRows<{
+        site_id: string; project_id: string; case_key: string; case_id: string; case_json: string;
+      }>(
+        `SELECT site_id, project_id, case_key, case_id, case_json FROM asfound_imported_cases
+         WHERE (site_id, project_id, case_key) ${offset ? ">=" : ">"} (?, ?, ?)
+         ORDER BY site_id, project_id, case_key LIMIT ?`,
+        [...cursor, CASE_PAGE_SIZE],
+      );
+      for (const row of cases) {
+        const stored = JSON.parse(row.case_json) as CaseDocument | {
+          document: CaseDocument; reviews: CaseReview[];
+        };
+        const reviews = "document" in stored ? stored.reviews : [];
+        const sameRow = cursor[0] === row.site_id && cursor[1] === row.project_id && cursor[2] === row.case_key;
+        let index = sameRow ? offset : 0;
+        for (; index < reviews.length && withinDeadline(); index++) {
+          const review = reviews[index];
+          if (typeof review.label !== "string" ||
+              (review.issueId !== undefined && !/^\d+$/.test(review.issueId)))
+            throw appError(APP_ERROR_CODE, "A retained Jira review could not be indexed.");
+          await this.writeCaseReviewBinding(row.site_id,
+            `claim:${review.label}`, row.project_id, row.case_id, review.label,
+            review.jiraIdentityUnverified ? null : review.issueId ?? null);
+        }
+        // Keep the previous cursor if this is a new row and no review was written.
+        if (index > 0 || !reviews.length) {
+          cursor = [row.site_id, row.project_id, row.case_key];
+          offset = index < reviews.length ? index : 0;
+        }
+        if (!withinDeadline()) break;
+      }
+      if (cases.length < CASE_PAGE_SIZE && withinDeadline()) {
+        await this.writeCaseReviewBinding("", CASE_REVIEW_READY, "", "", "");
+        return;
+      }
+      await this.adapter.execute(
+        `INSERT INTO asfound_case_review_bindings
+         (site_id, binding_key, project_id, case_id, claim_label, issue_id) VALUES ('', ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE project_id = VALUES(project_id), case_id = VALUES(case_id),
+         claim_label = VALUES(claim_label), issue_id = VALUES(issue_id)`,
+        [CASE_REVIEW_CURSOR, cursor[1], cursor[2], cursor[0], offset ? String(offset) : null],
+      );
+    }
+    throw storagePending(0);
+  }
+
+  async hasCaseReviewHistory(): Promise<boolean> {
+    try {
+      const migrations = await this.readRows<{ name: string }>("SELECT name FROM __migrations", []);
+      return migrations.some(({ name }) => name === "asfound_022_imported_cases" ||
+        name === "asfound_028_case_review_bindings");
+    } catch (error: unknown) {
+      if (!missingTable(error)) throw error;
+      return false;
+    }
+  }
+
+  async getCaseReviewTarget(
+    site: string,
+    issueId: string,
+  ): Promise<{ projectId: string; caseId: string; claimLabel: string } | "pending" | undefined> {
+    try {
+      // Read the exact identity, pending claims and index readiness from one SQL snapshot.
+      const rows = await this.readRows<ReviewBindingRow>(
+        `SELECT binding_key, project_id, case_id, claim_label, issue_id, verified
+         FROM asfound_case_review_bindings WHERE site_id = ? AND issue_id = ?
+         UNION ALL
+         SELECT binding_key, project_id, case_id, claim_label, issue_id, verified FROM (
+           SELECT binding_key, project_id, case_id, claim_label, issue_id, verified
+           FROM asfound_case_review_bindings WHERE site_id = ? AND verified = FALSE LIMIT 1
+         ) AS pending
+         UNION ALL
+         SELECT binding_key, project_id, case_id, claim_label, issue_id, verified
+         FROM asfound_case_review_bindings WHERE site_id = '' AND binding_key = ?`,
+        [site, issueId, site, CASE_REVIEW_READY],
+      );
+      const exact = rows.find((row) => row.issue_id === issueId);
+      if (exact && (exact.verified === true || exact.verified === 1))
+        return { projectId: exact.project_id, caseId: exact.case_id, claimLabel: exact.claim_label };
+      return rows.some(({ binding_key }) => binding_key.startsWith("claim:")) ||
+        !rows.some(({ binding_key }) => binding_key === CASE_REVIEW_READY)
+        ? "pending" : undefined;
+    } catch (error: unknown) {
+      if (!missingTable(error)) throw error;
+      // The migration ledger alone cannot prove that a retained table is absent.
+      try {
+        await this.readRows("SELECT case_key FROM asfound_imported_cases LIMIT 1", []);
+        return "pending";
+      } catch (probeError: unknown) {
+        if (!missingTable(probeError)) throw probeError;
+      }
+      return await this.hasCaseReviewHistory() ? "pending" : undefined;
+    }
+  }
+
+  async writeCaseReviewClaim(site: string, projectId: string, caseId: string, label: string): Promise<void> {
+    await this.ensureSchema("cases");
+    await this.writeCaseReviewBinding(site, `claim:${label}`, projectId, caseId, label);
+  }
+
+  async getVerifiedCaseReviewIssue(
+    site: string, projectId: string, caseId: string, label: string,
+  ): Promise<string | undefined> {
+    const [row] = await this.readRows<{ issue_id: string }>(
+      `SELECT issue_id FROM asfound_case_review_bindings
+       WHERE site_id = ? AND binding_key = ? AND project_id = ? AND case_id = ? AND verified = TRUE`,
+      [site, `claim:${label}`, projectId, caseId],
+    );
+    return row?.issue_id;
+  }
+
+  async bindCaseReview(site: string, projectId: string, caseId: string, label: string, issueId: string): Promise<void> {
+    await this.adapter.execute(
+      `UPDATE asfound_case_review_bindings SET issue_id = ?, verified = TRUE
+       WHERE site_id = ? AND binding_key = ? AND project_id = ? AND case_id = ?
+         AND (issue_id IS NULL OR issue_id = ?)`,
+      [issueId, site, `claim:${label}`, projectId, caseId, issueId],
+    );
+    if (await this.getVerifiedCaseReviewIssue(site, projectId, caseId, label) !== issueId)
+      throw appError(APP_ERROR_CODE, "The Jira review identity could not be verified.");
+  }
+
+  async clearCaseReviewClaim(site: string, label: string): Promise<void> {
+    await this.adapter.execute(
+      "DELETE FROM asfound_case_review_bindings WHERE site_id = ? AND binding_key = ? AND verified = FALSE",
+      [site, `claim:${label}`],
+    );
+  }
+
+  async hasNativeLot(site: string, issueId: string): Promise<boolean> {
+    const rows = await this.readRows(
+      "SELECT issue_id FROM asfound_records WHERE site_id = ? AND issue_id = ? AND record_kind = 'lot'",
+      [site, issueId],
+    );
+    return rows.length === 1;
   }
 
   async listImportedCases(
