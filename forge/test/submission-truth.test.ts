@@ -126,6 +126,12 @@ interface Facts {
     correctedExport: { blanket: ReviewScopeCounts; evidenceDirected: ReviewScopeCounts };
   };
   rovoEval: { questions: number };
+  releaseCopy: {
+    step4Preview: string;
+    emptyLabHeading: string;
+    emptyLabHeader: string;
+    emptyLabGuidance: string;
+  };
   sources: Record<string, string[]>;
   scan: { include: string[]; exclude: string[]; optional: string[]; otherCases: string[] };
 }
@@ -632,6 +638,81 @@ describe("submission-truth facts match the engine and sample", () => {
     const count = evalSource.slice(start, end).match(/\bid: "Q\d{2}"/g)?.length ?? 0;
     assert.equal(facts.rovoEval.questions, count);
     assert.equal(facts.rovoEval.questions, 34);
+  });
+
+  test("release copy matches the merged source and every synced judge document", () => {
+    const copy = facts.releaseCopy;
+    assert.equal(
+      copy.step4Preview,
+      "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8.",
+    );
+    const amendSource = readRepo("forge/ui/src/Amendment.tsx");
+    assert.ok(amendSource.includes("function unchangedTotals"));
+    assert.ok(amendSource.includes("? `Verdict totals are unchanged: ${counts}; ${review.proposed}"));
+    assert.ok(amendSource.includes("rises from ${row.saved} to ${row.proposed}."));
+    assert.ok(readRepo("forge/ui/test/amend.test.tsx").includes(JSON.stringify(copy.step4Preview)));
+
+    const labSource = readRepo("forge/ui/src/Lab.tsx");
+    assert.ok(labSource.includes(JSON.stringify(copy.emptyLabGuidance)));
+    assert.ok(labSource.includes(`<h2>${copy.emptyLabHeading}</h2>`));
+    assert.ok(readRepo("forge/ui/src/App.tsx").includes(JSON.stringify(copy.emptyLabHeader)));
+    assert.ok(readRepo("forge/ui/test/case-import.test.tsx").includes(JSON.stringify(copy.emptyLabGuidance)));
+
+    for (const file of [
+      "docs/release/judge-guide.md",
+      "docs/release/judge-guide-final.md",
+      "docs/release/demo-script.md",
+      "docs/release/shot-list.md",
+      "docs/release/readme-proposed-changes.md",
+      "docs/release/devpost-draft.md",
+    ]) {
+      assert.ok(readRepo(file).includes(copy.step4Preview), `${file} quotes the built step-4 sentence`);
+    }
+    for (const file of ["docs/release/judge-guide.md", "docs/release/judge-guide-final.md"]) {
+      const text = readRepo(file);
+      assert.ok(text.includes(copy.emptyLabHeading), `${file} names the empty Lab message`);
+      assert.ok(text.includes('has no status named "Done"'), `${file} names the missing release status message`);
+      assert.ok(text.includes("Statuses in this workflow (Done-category first):"), `${file} names the status-list lead`);
+      assert.ok(text.includes(copy.step4Preview), `${file} quotes the step-4 sentence`);
+    }
+  });
+
+  test("judge-guide-final is marker-free, passes publish mode and maps every dropped marker to a checklist row", () => {
+    const final = readRepo("docs/release/judge-guide-final.md");
+    assert.equal(final.includes("["), false, "the judge copy has no bracket markers");
+    assert.equal(final.includes("]"), false, "the judge copy has no bracket markers");
+    const published = checkJson(["--files", "docs/release/judge-guide-final.md", "--publish"]);
+    assert.equal(published.status, 0);
+    assert.deepEqual(published.report.findings, []);
+
+    const checklist = readRepo("docs/release/checklist.md");
+    const numbered = new Set([...checklist.matchAll(/^(\d+)\. \[ \]/gm)].map((match) => Number(match[1])));
+    const sectionAt = final.indexOf("## Markers dropped from the working copy");
+    assert.notEqual(sectionAt, -1);
+    const rows = final
+      .slice(sectionAt)
+      .split("\n")
+      .filter((line) => /^\| .+\| \d/.test(line) && !line.startsWith("| ---"));
+    assert.ok(rows.length >= 8, "the dropped-marker table lists each marker");
+    const rowsNamingVerifyLive = rows.filter((row) => row.includes("VERIFY LIVE")).length;
+    for (const row of rows) {
+      const cells = row.split("|").map((cell) => cell.trim());
+      const numbers = cells[3]?.match(/\d+/g)?.map(Number) ?? [];
+      assert.ok(numbers.length > 0, `dropped-marker row has a checklist row: ${row}`);
+      for (const number of numbers) assert.ok(numbered.has(number), `checklist row ${number} exists`);
+    }
+
+    const guide = readRepo("docs/release/judge-guide.md");
+    const appendixAt = guide.indexOf("## Appendix: detailed walkthrough (unchanged)");
+    assert.notEqual(appendixAt, -1);
+    const head = guide.slice(0, appendixAt);
+    const markerLines = head.split("\n").filter((line) => line.includes("[VERIFY LIVE"));
+    assert.equal(rowsNamingVerifyLive, markerLines.length, "every VERIFY LIVE marker in the working copy is listed");
+    for (const line of markerLines) {
+      const markers = [...line.matchAll(/checklist row (\d+)/g)].map((match) => Number(match[1]));
+      assert.ok(markers.length > 0, `marker line carries a checklist row: ${line.slice(0, 80)}`);
+      for (const marker of markers) assert.ok(numbered.has(marker), `checklist row ${marker} exists`);
+    }
   });
 
   test("every cited source file contains the recorded fact; citation line drift is reported, not failed", (t) => {
@@ -2044,6 +2125,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     assert.equal(numbered.size, 28);
     const files = [
       "docs/release/judge-guide.md",
+      "docs/release/judge-guide-final.md",
       "docs/release/devpost-draft.md",
       "docs/release/bonus-writeups.md",
       "docs/release/demo-script.md",

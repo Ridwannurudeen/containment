@@ -1,6 +1,6 @@
 # Containment shot list (draft for owner review)
 
-Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `ae8a7a1` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
+Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `ce1163a` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
 
 ## Delivery spec
 
@@ -122,7 +122,7 @@ O2 (optional, +3 s) sits between S13 and S14: R5, refusal before approval, lower
 | Shot | In | Sec | Source | Screen and zoom | Action | On-screen text or graphic | Audio cue |
 |---|---|---:|---|---|---|---|---|
 | S16 | 1:24 (f2520) | 5.0 | R9 | Failed calibration Look-back toolbar, then Lab | **Edit lab**, **CSV import** tab | App text | Click f+1 on each press |
-| S17 | 1:29 (f2670) | 5.0 | R9 | CSV import controls | **Load corrected export**, **Preview import** | "2 measurements ready to import" | Click f+1 |
+| S17 | 1:29 (f2670) | 5.0 | R9 | CSV import controls, then the top of the preview panel | **Load corrected export**, **Preview import** | "2 measurements ready to import"; the step-4 verdict line: "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8." | Click f+1 |
 | S18 | 1:34 (f2820) | 9.0 | R9 | Punch-in 1.33x on **Saved evidence vs Proposed evidence**, the two changed rows | Hold | 100034 to 100015 mg; 100015 to 100034 mg | Bed |
 | S19 | 1:43 (f3090) | 5.0 | R9 | Import button, then the Return control | **Import 2 measurements**, **Return to failed calibration** | App text | Click f+1; short swell f+1 after the save completes |
 
@@ -203,12 +203,12 @@ Settings and data
 - [ ] P1. Freeze functional merges and deploy that commit to the judged app. Record the installed Forge version and the exact source commit; it must be the build that judges will install. Re-pin every citation in both docs to that commit and re-run the label check before recording.
 - [ ] P2. Use three fresh, dedicated Jira sites (A rehearsal, B recording, C spare), each with a neutral project name. No real company, customer or person names anywhere in frame.
 - [ ] P3. The recording account has a neutral display name and a generic avatar. Its name appears in the stale-approval line of **What the correction changed** (`forge/ui/src/Reversal.tsx:216-217`). If that is not possible, blur it in the edit.
-- [ ] P4. Configure: **Step change** policy, **Post as the app**, release status **Done**, **QA approver group (optional)** blank, **Additional release statuses (optional)** blank (`docs/release/judge-guide.md:58-59`).
+- [ ] P4. Configure: **Step change** policy, **Post as the app**, release status **Done**, **QA approver group (optional)** blank, **Additional release statuses (optional)** blank (`docs/release/judge-guide.md:60-61`).
 - [ ] P5. **Run guided setup** shows all four steps Done and "Guided setup ready. Open the failed calibration to begin."
 - [ ] P6. **Self-test** reports 71 of 71 engine reference rows matching and **Workflow protection** verified.
 - [ ] P7. Native Rovo: the **Containment look-back** agent appears in Rovo chat and answers once in a scratch conversation. Rovo credits are available. Start a new conversation for R7.
 - [ ] P8. Teamwork Graph consent granted as the organization administrator before R0, and Self-test's **Teamwork Graph** row is not empty. Required for B12. If it cannot be granted, use F5.
-- [ ] P9. O5 is in the build: `w3-swap-atlas` (the 151-exchange explorer) and `w3-impact-baseline` are merged at `ae8a7a1`. The review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:85`) is part of the Impact record S27 pages through; the offline verifier is `scripts/impact-verifier/verify.mjs`.
+- [ ] P9. O5 is in the build: `w3-swap-atlas` (the 151-exchange explorer) and `w3-impact-baseline` are merged at `ce1163a`. The review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:85`) is part of the Impact record S27 pages through; the offline verifier is `scripts/impact-verifier/verify.mjs`.
 - [ ] P10. Choose **Dismiss walkthrough** (`forge/ui/src/Walkthrough.tsx:61`) and confirm it stays dismissed when moving between the failed calibration, the lot and the Lab in the same browser tab. It is stored for the browser session only (`forge/ui/src/Walkthrough.tsx:23-25`, `:48`). The rail header reads `Step N of 7: <step>. Next action: <action>` (`:64`), or the saved-onset headline (`forge/ui/src/walkthrough-state.ts:268-270`); `Show walkthrough` (`forge/ui/src/Walkthrough.tsx:56`) brings it back.
 
 Screen
