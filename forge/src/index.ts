@@ -18,7 +18,7 @@ import { reportForCalibration } from "./core.ts";
 import { Database, StoragePendingError, type MappedRecord } from "./database.ts";
 import { Jira, JiraError, PRIVATE_LOT_CUSTOMER } from "./jira.ts";
 import { createPrivacyHandler } from "./privacy.ts";
-import { createFreshSpace, type FreshSpaceDependencies } from "./space-create.ts";
+import { createFreshSpace, recoverFreshSpaceReceipt, type FreshSpaceDependencies } from "./space-create.ts";
 import {
   ContainmentService,
   FIXTURE_HOLDER,
@@ -216,7 +216,8 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     return value.done ? value : { ...value, message: "Sample reset is in progress." };
   }
 
-  define("bootstrap", async (site) => {
+  const { freshSpace } = dependencies;
+  define("bootstrap", async (site, payload) => {
     await dependencies.db.ensureSchema("cases");
     const settings = await dependencies.db.getSettings(site);
     const samples = dependencies.selectable.map((id) => ({
@@ -224,14 +225,19 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       name: SAMPLES[id].name,
     }));
     if (!settings) {
-      const [projects, linkTypes] = await Promise.all([
+      const [projects, linkTypes, recoveredProject] = await Promise.all([
         dependencies.jira.projects(),
         dependencies.jira.linkTypes(),
+        freshSpace && payload && typeof payload === "object" &&
+          "recoverFreshSpace" in payload && payload.recoverFreshSpace === true
+          ? recoverFreshSpaceReceipt(freshSpace, site)
+          : undefined,
       ]);
       return {
         settings: null,
         settingsVersion: null,
         projects,
+        ...(recoveredProject ? { recoveredProject } : {}),
         linkTypes,
         recordsMode: dependencies.recordsMode,
         sample: { count: 0, ready: false, id: DEFAULT_SAMPLE_ID },
@@ -267,6 +273,12 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       dependencies.db.getSampleOperation(site),
       dependencies.db.lotCustomerConflicts?.(site),
     ]);
+    if (!projects.some(({ id }) => id === settings.projectId)) {
+      const { id, key, name, projectTypeKey } = await dependencies.jira.project(settings.projectId);
+      if (id !== settings.projectId || projectTypeKey !== "software" || !key || !name)
+        throw new EvidenceUnavailable();
+      projects.push({ id, key, name, projectTypeKey });
+    }
     // Identities only: customer names stay behind the EDIT_ISSUES-gated resolver.
     const lotCustomerConflicts = records.flatMap((entry) => {
       if (entry.record.kind !== "lot" || !entry.issueId) return [];
@@ -355,7 +367,6 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       issueTypes: (project.issueTypes ?? []).filter((entry) => !entry.subtask),
     };
   });
-  const { freshSpace } = dependencies;
   if (freshSpace)
     define("createProject", async (site, input) => {
       if (Object.keys(payloadObject(input)).length !== 0)

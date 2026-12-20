@@ -2221,7 +2221,7 @@ export class Database {
     return (await this.getFreshSpaceClaim(site)) === token;
   }
 
-  async confirmFreshSpace(site: string, token: string, projectId: string): Promise<void> {
+  async recordFreshSpaceId(site: string, token: string, projectId: string): Promise<void> {
     const receipt = `${token}:${projectId}`;
     await this.ensureSchema();
     await this.adapter.execute(

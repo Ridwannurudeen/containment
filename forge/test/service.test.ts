@@ -1781,7 +1781,7 @@ test("bootstrap lists raw Jira and saved lot customer conflicts by identity only
   const jira = new Jira(fake.transport);
   const admin = createAdminResolver({
     db, user: jira, service, appContext: () => ({}), recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
-    jira: { projects: async () => [], project: async () => assert.fail("Unused."), linkTypes: async () => [] },
+    jira: { projects: async () => [], project: (id) => jira.project(id), linkTypes: async () => [] },
     prepareStorage: async () => {},
     installGate: async () => assert.fail("Unused."),
     preflightWorkflow: async () => assert.fail("Unused."),
@@ -1844,7 +1844,7 @@ test("settings saves refuse stale tabs, including changes before acquiring the w
   const admin = createAdminResolver({
     db, user: jira, service: new LabService(db, jira), appContext: () => ({}),
     recordsMode: "jira", selectable: SELECTABLE_SAMPLES,
-    jira: { projects: async () => [], project: async () => assert.fail("Unused."), linkTypes: async () => [] },
+    jira: { projects: async () => [], project: (id) => jira.project(id), linkTypes: async () => [] },
     prepareStorage: async () => {},
     installGate: async () => assert.fail("Unused."),
     preflightWorkflow: async () => assert.fail("Unused."),

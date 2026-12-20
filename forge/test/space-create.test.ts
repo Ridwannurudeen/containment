@@ -35,6 +35,11 @@ function fixture(t: TestContext, createdId = "14000") {
   let denied = false;
   let proxyError: Error | undefined;
   let redirectReceipt = false;
+  let rateLimit = false;
+  let denyRead: "lead" | "key" | "proof" | undefined;
+  let proofLimited = false;
+  let searchLag = false;
+  let savedProjectReply: { id: string; projectTypeKey: string } | 403 | undefined;
   let admin = true;
   let collide = false;
   let lost: "before" | "after" | undefined;
@@ -44,13 +49,18 @@ function fixture(t: TestContext, createdId = "14000") {
     if (path === "/rest/api/3/mypermissions?permissions=ADMINISTER")
       return response(200, { permissions: { ADMINISTER: { havePermission: admin } } });
     if (path === "/rest/api/3/myself")
-      return response(200, { accountId: "account-admin" });
+      return denyRead === "lead" ? response(403) : response(200, { accountId: "account-admin" });
+    if (searchLag && path.startsWith("/rest/api/3/project/search?"))
+      return response(200, { isLast: true, values: [] });
+    if (savedProjectReply !== undefined && path === `/rest/api/3/project/${PROJECT_ID}`)
+      return savedProjectReply === 403 ? response(403) : response(200, { ...savedProjectReply, key: "WRONG", name: "Private wrong project" });
     if (path === "/rest/api/3/project" && options.method === "POST") {
       const body = JSON.parse(options.body!) as ProjectRequest;
       posts.push(body);
       await pause?.();
       if (proxyError) throw proxyError;
       if (denied) return response(403, { errorMessages: ["private denied details"] });
+      if (rateLimit) return { ...response(429), headers: new Headers({ "Retry-After": "2" }) };
       if (lost === "before") throw Error("The write outcome is unknown");
       if (inventory.has(body.key)) return response(400);
       const id = String(Number(createdId) + inventory.size);
@@ -70,6 +80,9 @@ function fixture(t: TestContext, createdId = "14000") {
         return response(204);
       }
       preReads.push(key);
+      if (denyRead === (posts.length ? "proof" : "key"))
+        throw new ProxyRequestError(403, "private read details");
+      if (proofLimited && posts.length) return response(429);
       if (collide && preReads.length === 1) {
         inventory.set(key, {
           id: "98765", key, name: "Existing space", description: "Owned elsewhere",
@@ -108,6 +121,11 @@ function fixture(t: TestContext, createdId = "14000") {
     deny(value: boolean) { denied = value; },
     proxyError(error: Error | undefined) { proxyError = error; },
     redirectReceipt() { redirectReceipt = true; },
+    limitPost(value: boolean) { rateLimit = value; },
+    limitProof(value: boolean) { proofLimited = value; },
+    denyRead(value?: "lead" | "key" | "proof") { denyRead = value; },
+    delaySearch() { searchLag = true; },
+    overrideSavedProject(value?: { id: string; projectTypeKey: string } | 403) { savedProjectReply = value; },
     allowAdmin(value: boolean) { admin = value; },
     collide() { collide = true; },
     lose(value: "before" | "after") { lost = value; },
@@ -123,8 +141,10 @@ function created(reply: ResolverReply): Created {
 
 test("the project scope is explicitly present and configuration management is absent", async () => {
   const manifest = await readFile("manifest.yml", "utf8");
-  assert.equal(/^    - manage:jira-project\r?$/m.test(manifest), true);
+  assert.equal(/^    - write:project:jira\r?$/m.test(manifest), true);
+  assert.match(manifest, /^    - read:project:jira\r?$/m);
   assert.doesNotMatch(manifest, /^    - manage:jira-configuration\r?$/m);
+  assert.doesNotMatch(manifest, /^    - manage:jira-project\r?$/m);
 });
 
 test("only a Jira administrator reaches the create operation", async (t) => {
@@ -229,8 +249,121 @@ test("a mismatched create receipt cannot select an unrelated project", async (t)
   await app.prepare();
   app.redirectReceipt();
   assert.match((await app.invoke()).error!, /could not confirm ownership/i);
+  assert.ok((await app.db.getFreshSpaceClaim(SITE))?.endsWith(":98765"));
+  assert.match((await app.invoke()).error!, /could not confirm ownership/i);
+  assert.match((await app.invoke()).error!, /could not confirm ownership/i);
+  const request = app.posts[0];
+  app.inventory.delete("OTHER");
+  app.inventory.set(request.key, { ...request, id: "98765" });
+  assert.equal(created(await app.invoke()).id, "98765");
+  assert.equal(app.posts.length, 1);
+});
+
+test("a definitive create 429 permits a new explicit attempt only after the cooldown", async (t) => {
+  const app = fixture(t);
+  await app.prepare();
+  app.limitPost(true);
+  assert.match((await app.invoke()).error!, /wait at least 2 seconds/i);
+  app.limitPost(false);
+  assert.match((await app.invoke()).error!, /wait/i);
+  assert.equal(app.posts.length, 1);
+  assert.equal(app.inventory.size, 0);
+  app.advanceSql(3);
+  created(await app.invoke());
+  assert.equal(app.posts.length, 2);
+  assert.equal(app.inventory.size, 1);
+});
+
+test("a rate-limited proof after acknowledged creation keeps the claim and never retries POST", async (t) => {
+  const app = fixture(t);
+  await app.prepare();
+  app.limitProof(true);
+  assert.match((await app.invoke()).error!, /wait at least 2 seconds/i);
+  const project = [...app.inventory.values()][0];
+  assert.ok((await app.db.getFreshSpaceClaim(SITE))?.endsWith(`:${project.id}`));
+  app.limitProof(false);
+  app.advanceSql(30);
+  app.inventory.clear();
+  assert.match((await app.invoke()).error!, /has not confirmed/i);
+  app.inventory.set(project.key, project);
+  assert.equal(created(await app.invoke()).id, project.id);
+  assert.equal(app.posts.length, 1);
+});
+
+test("denied lead and key reads give safe permission guidance before any create", async (t) => {
+  const app = fixture(t);
+  await app.prepare();
+  for (const phase of ["lead", "key"] as const) {
+    app.denyRead(phase);
+    const reply = await app.invoke();
+    assert.match(reply.error!, /permission.*consent/i);
+    assert.doesNotMatch(reply.error!, /private/);
+    assert.equal(app.posts.length, 0);
+    assert.equal(await app.db.getFreshSpaceClaim(SITE), undefined);
+  }
+  app.denyRead();
+  created(await app.invoke());
+  assert.equal(app.posts.length, 1);
+});
+
+test("denied proof names the pending key and restored access recovers without another POST", async (t) => {
+  const app = fixture(t);
+  await app.prepare();
+  app.denyRead("proof");
+  const denied = await app.invoke();
+  assert.match(denied.error!, /permission.*consent.*retry/i);
+  assert.ok(denied.error!.includes(app.posts[0].key));
+  assert.doesNotMatch(denied.error!, /private/);
+  assert.match((await app.invoke()).error!, /permission/i);
+  app.denyRead();
   assert.equal(created(await app.invoke()).id, "14000");
   assert.equal(app.posts.length, 1);
+});
+
+test("Configure can reconcile a lost bridge reply by proving the acknowledged receipt without writing", async (t) => {
+  const app = fixture(t);
+  await app.prepare();
+  app.delaySearch();
+  const project = created(await app.invoke());
+  const receipt = await app.db.getFreshSpaceClaim(SITE);
+  assert.equal((await app.invoke("bootstrap")).value?.recoveredProject, undefined);
+  app.denyRead("proof");
+  const denied = await app.invoke("bootstrap", { recoverFreshSpace: true });
+  assert.equal(denied.ok, true, denied.error);
+  assert.equal(denied.value?.recoveredProject, undefined);
+  app.denyRead();
+  const loaded = await app.invoke("bootstrap", { recoverFreshSpace: true });
+  assert.equal(loaded.ok, true, loaded.error);
+  assert.deepEqual(loaded.value?.recoveredProject, project);
+  assert.equal(await app.db.getFreshSpaceClaim(SITE), receipt);
+  assert.equal(app.posts.length, 1);
+});
+
+test("cold bootstrap resolves a saved software space missing from search and refuses to substitute another", async (t) => {
+  const app = fixture(t);
+  await app.prepare();
+  const saved = await app.invoke("saveSettings", {
+    projectId: PROJECT_ID, issueTypeId: TASK_ISSUE_TYPE_ID, linkTypeId: LINK_TYPE_ID,
+    policy: "bounded", writeBack: "none", settingsVersion: null,
+  });
+  assert.equal(saved.ok, true, saved.error);
+  const before = await app.invoke("bootstrap");
+  assert.equal(before.ok, true, before.error);
+  app.delaySearch();
+  const lagging = await app.invoke("bootstrap");
+  assert.equal(lagging.ok, true, lagging.error);
+  assert.deepEqual(lagging.value?.projects, (before.value?.projects as Created[]).map(({ id, key, name }) => ({ id, key, name, projectTypeKey: "software" })));
+  for (const project of [
+    403,
+    { id: "70000", projectTypeKey: "software" },
+    { id: PROJECT_ID, projectTypeKey: "business" },
+  ] as const) {
+    app.overrideSavedProject(project);
+    const refused = await app.invoke("bootstrap");
+    assert.deepEqual(refused, { ok: false, error: "The requested evidence is unavailable." });
+  }
+  assert.equal((await app.db.getSettings(SITE))?.projectId, PROJECT_ID);
+  assert.equal(app.posts.length, 0);
 });
 
 test("Forge proxy authentication and permission denials give the same safe guidance", async (t) => {

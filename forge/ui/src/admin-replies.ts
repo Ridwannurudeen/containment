@@ -10,9 +10,15 @@ const sample = shape({
   resetRequired: optBoolean, optionalSetup: optBoolean, operation: optional(uuid),
   generation: optional(either(uuid, hash)), resetOperation: optional(uuid),
 });
+const freshProject = shape({
+  id: (value: unknown): value is string => string(value) && /^[1-9]\d{0,19}$/.test(value),
+  key: (value: unknown): value is string => string(value) && /^[A-Z][A-Z0-9]{1,9}$/.test(value),
+  name: nonblank,
+});
 const bootstrap = shape({
   settings: nullable(settings), settingsVersion: nullable(string), recordsMode: mode,
   projects: array(shape({ id: string, key: string, name: string })),
+  recoveredProject: optional(freshProject),
   linkTypes: array(idName), samples: array(idName), defaultSample: string, sample,
   failure: nullable(shape({ id: string, key: optString })),
   lotCustomerConflicts: optional(array(shape({
@@ -52,11 +58,7 @@ export const adminReplies = {
     selfTest(value) && value.ok === (value.reference.ok && value.checks.every((row) => row.ok)),
   prepareStorage: empty,
   projectDetails: shape({ issueTypes: array(idName) }),
-  createProject: shape({ project: shape({
-    id: (value: unknown): value is string => string(value) && /^[1-9]\d{0,19}$/.test(value),
-    key: (value: unknown): value is string => string(value) && /^[A-Z][A-Z0-9]{1,9}$/.test(value),
-    name: nonblank,
-  }) }),
+  createProject: shape({ project: freshProject }),
   preflightWorkflow: shape({ compatible: boolean, ...message }),
   saveSettings: shape(message),
   installReleaseGate: shape({

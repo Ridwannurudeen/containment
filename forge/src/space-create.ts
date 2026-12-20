@@ -7,34 +7,44 @@ import { WRITE_LEASE_SECONDS } from "./service.ts";
 
 export interface FreshSpaceDependencies {
   db: Pick<Database,
-    "acquireLease" | "releaseLease" | "getSettings" | "listRecords" |
-    "getFreshSpaceClaim" | "reserveFreshSpace" | "confirmFreshSpace" | "discardFreshSpaceClaim"
+    "acquireLease" | "releaseLease" | "leaseSecondsRemaining" | "getSettings" | "listRecords" |
+    "getFreshSpaceClaim" | "reserveFreshSpace" | "recordFreshSpaceId" | "discardFreshSpaceClaim"
   >;
   jira: Pick<Jira, "freshSpaceLead" | "freshSpaceProject" | "createSoftwareSpace">;
 }
 
 const claimShape = /^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?::([1-9]\d{0,19}))?$/;
+const cooldownLease = "space-create-rate-limit";
 const projectKey = (token: string) => `AF${token.slice(0, 8).toUpperCase()}`;
 const marker = (token: string) => `Created by Containment Configure. Setup reference: ${token}`;
 const pending = (key: string) => appError(APP_ERROR_CODE,
   `Jira has not confirmed software space ${key}. Retry to check for it, or choose an existing space.`,
 );
 
-async function confirmedSpace(
-  { db, jira }: FreshSpaceDependencies,
-  site: string,
-  token: string,
-  projectId?: string,
-  receivedId?: string,
-) {
+function permissionDenied(error: unknown): boolean {
+  return error instanceof NeedsAuthenticationError || error instanceof NotAllowedError ||
+    ((error instanceof JiraError || error instanceof ProxyRequestError) && [401, 403].includes(error.status));
+}
+
+async function readSpace<T>(read: () => Promise<T>, pendingKey?: string): Promise<T> {
+  try {
+    return await read();
+  } catch (error: unknown) {
+    if (!permissionDenied(error)) throw error;
+    throw appError(APP_ERROR_CODE, pendingKey
+      ? `Jira denied permission to verify software space ${pendingKey}. Check the app consent and your Jira administrator permissions. Retry to check for it, or choose an existing space.`
+      : "Jira denied permission to prepare a fresh software space. Check the app consent and your Jira administrator permissions, or choose an existing space.");
+  }
+}
+
+async function verifiedSpace(jira: FreshSpaceDependencies["jira"], token: string, projectId?: string) {
   const key = projectKey(token);
-  const project = await jira.freshSpaceProject(projectId ?? key);
+  const project = await readSpace(() => jira.freshSpaceProject(projectId ?? key), key);
   if (!project) throw pending(key);
-  const expectedId = projectId ?? receivedId;
   if (
     !/^[1-9]\d{0,19}$/.test(project.id) ||
-    project.key !== key || project.description !== marker(token) ||
-    (expectedId !== undefined && project.id !== expectedId)
+    project.key !== key || !project.name.trim() || project.description !== marker(token) ||
+    (projectId !== undefined && project.id !== projectId)
   )
     throw appError(APP_ERROR_CODE,
       `Jira could not confirm ownership of software space ${key}. Choose an existing space.`,
@@ -43,8 +53,19 @@ async function confirmedSpace(
     throw appError(APP_ERROR_CODE,
       `Jira has not confirmed ${key} as a team-managed software space. Retry or choose an existing space.`,
     );
-  if (!projectId) await db.confirmFreshSpace(site, token, project.id);
   return { id: project.id, key: project.key, name: project.name };
+}
+
+export async function recoverFreshSpaceReceipt({ db, jira }: FreshSpaceDependencies, site: string) {
+  const claim = await db.getFreshSpaceClaim(site);
+  const match = claim === undefined ? null : claimShape.exec(claim);
+  if (!match?.[2]) return undefined;
+  try {
+    return await verifiedSpace(jira, match[1], match[2]);
+  } catch {
+    // Recovery is optional on Reload. Without proof the manual picker is still available.
+    return undefined;
+  }
 }
 
 export async function createFreshSpace(dependencies: FreshSpaceDependencies, site: string) {
@@ -63,14 +84,21 @@ export async function createFreshSpace(dependencies: FreshSpaceDependencies, sit
       const match = claimShape.exec(claim);
       if (!match)
         throw appError(APP_ERROR_CODE, "The software space receipt is invalid. Choose an existing space.");
-      return await confirmedSpace(dependencies, site, match[1], match[2]);
+      const [, token, projectId] = match;
+      const project = await verifiedSpace(jira, token, projectId);
+      if (!projectId) await db.recordFreshSpaceId(site, token, project.id);
+      return project;
     }
 
-    const leadAccountId = await jira.freshSpaceLead();
+    const cooldown = await db.leaseSecondsRemaining(site, cooldownLease);
+    if (cooldown > 0)
+      throw appError(APP_ERROR_CODE, `Jira reached its rate limit. Wait at least ${cooldown} seconds before retrying.`);
+
+    const leadAccountId = await readSpace(() => jira.freshSpaceLead());
     for (let attempt = 0; attempt < 3; attempt++) {
       const token = randomUUID();
       const key = projectKey(token);
-      if (await jira.freshSpaceProject(key)) continue;
+      if (await readSpace(() => jira.freshSpaceProject(key))) continue;
       if (!(await db.reserveFreshSpace(site, token))) throw pending(key);
 
       let id: string;
@@ -80,20 +108,25 @@ export async function createFreshSpace(dependencies: FreshSpaceDependencies, sit
         });
       } catch (error: unknown) {
         const invalid = error instanceof JiraError && error.status === 400;
-        const denied = error instanceof NeedsAuthenticationError || error instanceof NotAllowedError ||
-          ((error instanceof JiraError || error instanceof ProxyRequestError) && [401, 403].includes(error.status));
-        if (invalid || denied) {
+        if (invalid || permissionDenied(error)) {
           await db.discardFreshSpaceClaim(site, token);
           throw appError(APP_ERROR_CODE, invalid
             ? "Jira rejected the new software space. The key or name may be in use. Retry or choose an existing space."
             : "Jira denied permission to create a software space. Check the app consent and your Jira administrator permissions, or choose an existing space.");
         }
-        if (error instanceof JiraError && error.status === 429)
-          throw appError(APP_ERROR_CODE, `${error.message} Retry checks for ${key}, or choose an existing space.`);
+        if (error instanceof JiraError && error.status === 429) {
+          const delay = error.retryAfterSeconds ?? 2;
+          // SQL counts whole seconds. Store the cooldown before clearing the claim.
+          if (delay > 0 && !(await db.acquireLease(site, cooldownLease, token, delay + 1)))
+            throw pending(key);
+          await db.discardFreshSpaceClaim(site, token);
+          throw error;
+        }
         // An ambiguous POST can still complete. A missing lookup never authorizes another POST.
         throw pending(key);
       }
-      return await confirmedSpace(dependencies, site, token, undefined, id);
+      await db.recordFreshSpaceId(site, token, id);
+      return await verifiedSpace(jira, token, id);
     }
     throw appError(APP_ERROR_CODE,
       "The generated software space keys are already in use. Retry or choose an existing space.",
