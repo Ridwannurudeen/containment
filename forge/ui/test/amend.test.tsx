@@ -56,6 +56,8 @@ const COMPARISON_WAIT = { timeout: 15_000 };
 
 const V3 = SAMPLES["mass-v3"];
 const HEADER = "id,instrumentId,at,value,lot";
+const HERO_PREVIEW_SENTENCE =
+  "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8.";
 
 /** The mass-v3 notebook, selected explicitly, with a current second-person approval on Q4. */
 function fixture(comparisonReady = Promise.resolve()) {
@@ -218,7 +220,11 @@ test("the mass-v3 corrected export shows saved against proposed evidence before 
       .getByRole("row", { name: /^Still conforms/ })
       .classList.contains("amend-changed"),
   );
-  assert(view.getByText(/This correction changes the consequences/));
+  assert(view.getByText(HERO_PREVIEW_SENTENCE));
+  assert.ok(
+    view.queryByText("This correction changes the consequences marked above.") ===
+      null,
+  );
   assert(view.getByText(new RegExp(`${MATERIALITY}\\.`)));
 
   for (const id of ["GP-BAL01-03", "GP-BAL01-20"])
@@ -251,6 +257,51 @@ test("the mass-v3 corrected export shows saved against proposed evidence before 
     app.calls.map((call) => call.name),
     ["previewAmendment"],
   );
+});
+
+test("the corrected export preview pins the unchanged-totals sentence above the consequence table", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  await preview(view, swapCsv(app.snapshot, "GP-BAL01-03", "GP-BAL01-20"));
+  const summary = view.getByText(HERO_PREVIEW_SENTENCE);
+  assert.equal(summary.className, "amend-verdict");
+  assert.ok(
+    view
+      .getByRole("table", { name: /Consequences for/ })
+      .compareDocumentPosition(summary) & 4,
+  );
+});
+
+test("the one-click exchange preview pins the same unchanged-totals sentence", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
+  const challenge = within(
+    view.getByRole("region", { name: "Preview a reading exchange" }),
+  );
+  fireEvent.click(challenge.getByRole("button", { name: "Preview 03 ↔ 20" }));
+  await challenge.findByRole(
+    "heading",
+    { name: "Saved evidence vs Proposed evidence" },
+    COMPARISON_WAIT,
+  );
+  assert(challenge.getByText(HERO_PREVIEW_SENTENCE));
+});
+
+test("a correction that moves the verdict totals keeps the old consequence sentence", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  const corrected = reading(app.snapshot, "GP-BAL01-03");
+  await preview(
+    view,
+    `${HEADER}\n${corrected.id},${corrected.instrumentId},${corrected.at},100015,${corrected.lot}`,
+  );
+  assert.deepEqual(cells(view, "Still conforms"), ["49", "50"]);
+  assert.deepEqual(cells(view, "Now fails"), ["8", "7"]);
+  assert(
+    view.getByText("This correction changes the consequences marked above."),
+  );
+  assert.ok(view.queryByText(/Verdict totals are unchanged/) === null);
 });
 
 test("the three one-click exchanges reveal both verdicts and consequences only after preview", async () => {

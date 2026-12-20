@@ -24,6 +24,9 @@ import type { Client } from "../src/client.ts";
 import { Lab } from "../src/Lab.tsx";
 import { Arithmetic, LookBack } from "../src/Panel.tsx";
 
+const EMPTY_LAB_COPY =
+  "A Jira admin opens Apps > Manage apps > Containment > Configure and chooses Run guided setup. To use your own records, open Import case below.";
+
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://fictional.invalid",
 });
@@ -284,10 +287,18 @@ test("import case opener is visible before the Import case form is expanded", ()
 test("case import is available in Lab before the sample is created", async () => {
   const app = fixture();
   const view = render(<App mode="lab" client={app.client} />);
-  assert(await view.findByRole("heading", { name: "No sample lab is set up" }));
+  const empty = await view.findByRole("heading", {
+    name: "No sample lab is set up",
+  });
+  assert(
+    view.getByText(`No sample lab is set up. ${EMPTY_LAB_COPY}`),
+  );
+  assert.ok(view.queryByText(/Use Record edit/) === null);
+  assert.ok(view.queryByText(/configuration/) === null);
   const heading = view.getByRole("heading", { name: "Lab", level: 1 });
   const entry = view.getByRole("heading", { name: "Import case", level: 2 });
-  assert(heading.compareDocumentPosition(entry) & 4);
+  assert(heading.compareDocumentPosition(empty) & 4);
+  assert(empty.compareDocumentPosition(entry) & 4);
   await open(view);
   assert(view.getByLabelText("Case JSON"));
   assert.equal(app.calls.filter((call) => call.name === "listCases").length, 1);
@@ -334,8 +345,12 @@ test("an empty sample notebook explains first-time setup without inviting an emp
       openIssue={() => {}}
     />,
   );
-  assert(view.getByRole("heading", { name: "No sample lab is set up" }));
-  assert(view.queryByRole("button", { name: "Open Record edit" }) === null);
+  const empty = view.getByRole("heading", { name: "No sample lab is set up" });
+  assert(empty);
+  const card = empty.parentElement!;
+  assert.equal(card.querySelector("p")!.textContent, EMPTY_LAB_COPY);
+  assert.doesNotMatch(card.textContent!, /configuration|Record edit/);
+  assert.ok(view.queryByRole("button", { name: "Open Record edit" }) === null);
 });
 
 test("case preview shows ancestry, shipment and dated evidence and confirmation binds its digest", async () => {

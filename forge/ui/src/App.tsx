@@ -23,7 +23,7 @@ import {
   StoragePendingError,
   type Client,
 } from "./client.ts";
-import { Lab } from "./Lab.tsx";
+import { EMPTY_LAB_GUIDANCE, Lab } from "./Lab.tsx";
 import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { needsReview, reviewChange } from "./lookback.ts";
 import { ReleaseBlockers } from "./ReleaseBlockers.tsx";
@@ -1251,9 +1251,11 @@ export function App({
                   : "Holds, notices and approvals are in Lots and customers below. Follow the current step above."
               : mode === "panel"
                 ? "Open Lab to find the failed calibration. On a fresh install, create the sample in Lab settings."
-                : data.failures.length
-                  ? "Use CSV import to compare corrected readings, then reopen the failed calibration to review containment."
-                  : "To begin with fictional data, create the sample in Lab settings. Use Record edit to mark an existing calibration failed."}
+                : data.lab.instruments.length === 0
+                  ? `No sample lab is set up. ${EMPTY_LAB_GUIDANCE}`
+                  : data.failures.length
+                    ? "Use CSV import to compare corrected readings, then reopen the failed calibration to review containment."
+                    : "To begin with fictional data, create the sample in Lab settings. Use Record edit to mark an existing calibration failed."}
           </p>
         )}
       </header>
