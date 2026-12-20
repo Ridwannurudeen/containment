@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+
+const FIXED_UNEXPECTED =
+  "Containment stopped on an unexpected reply from Jira or storage. Retry; if it repeats, open Configure and run Self-test.";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -1298,7 +1301,7 @@ describe("W1 cold database preparation", () => {
       try {
         assert.equal(await storage.worker().migrate(migrations, () => true), 1);
       } catch (error: unknown) {
-        assert.match(String(error), /DDL response interrupted/);
+        assert.match(String(error), /Platform transport failed/);
       }
     }
     assert.equal(storage.ddl.length, 23);
@@ -1729,7 +1732,7 @@ describe("leases and reset recovery", () => {
       context: { cloudId: site },
     }, {});
     adapter.failAfterQuery = "INTO asfound_privacy_reset_targets";
-    assert.deepEqual(await reset(), { ok: false, error: "SQL acknowledgement interrupted" });
+    assert.deepEqual(await reset(), { ok: false, error: FIXED_UNEXPECTED });
     assert.equal((await database.listRecords(site))[0]?.issueId, issueId);
     assert.deepEqual(await reset(), { ok: true, value: { done: false, message: "Sample reset is in progress.", operation } });
     assert.deepEqual(await reset(), { ok: true, value: { done: true, message: "Sample lab reset. Settings retained." } });
@@ -3447,7 +3450,10 @@ test(title, async () => {
     assert.ok(!issueLabels.includes("asfound-case-review-stale"));
     await assert.rejects(invoke("syncStaleCaseReview", stale), /yet to confirm/i);
     searchFindsIssue = true;
-    await assert.rejects(invoke("syncStaleCaseReview", stale), /403/);
+    await assert.rejects(
+      invoke("syncStaleCaseReview", stale),
+      /The requested evidence is unavailable\./,
+    );
     allowStaleLabel = true;
     const synced = await invoke<CaseView>("syncStaleCaseReview", stale);
     assert.equal(synced.reviews?.[0].jiraStalePending, false);
@@ -3472,7 +3478,7 @@ test(title, async () => {
   assert.equal(await containment.queueReleaseGuard(site, "321", { id: "1", from: "10" }), false);
   assert.equal(await database.getContainment(site, "321"), undefined);
   denyEdit();
-  await assert.rejects(invoke("createCaseReview", { ...review, revision: amended.revision, reportHash: amended.report!.hash }), /Permission denied/);
+  await assert.rejects(invoke("createCaseReview", { ...review, revision: amended.revision, reportHash: amended.report!.hash }), /Containment stopped on an unexpected reply from Jira or storage/);
 });
 }
 
@@ -3680,13 +3686,13 @@ test("case preview is read-only and import is one durable write across errors, r
   adapter.failBeforeQuery = "INTO asfound_imported_cases";
   await assert.rejects(
     invoke("importCase", { json, digest: preview.digest }),
-    /interrupted/,
+    /Containment stopped on an unexpected reply from Jira or storage/,
   );
   assert.deepEqual(await invoke("listCases"), { cases: [] });
   adapter.failAfterQuery = "INTO asfound_imported_cases";
   await assert.rejects(
     invoke("importCase", { json, digest: preview.digest }),
-    /interrupted/,
+    /Containment stopped on an unexpected reply from Jira or storage/,
   );
   const first = await invoke<CaseView>("importCase", {
     json,
@@ -3980,14 +3986,14 @@ test("case amendments rederive release evidence and reject stale or unauthorized
   denyEdit();
   await assert.rejects(
     invoke("amendCaseMeasurements", payload),
-    /Permission denied/,
+    /Containment stopped on an unexpected reply from Jira or storage/,
   );
   assert.equal((await invoke<CasePage>("listCases")).cases.length, 1);
   denyBrowse();
-  await assert.rejects(invoke("previewCase", { json }), /Permission denied/);
+  await assert.rejects(invoke("previewCase", { json }), /Containment stopped on an unexpected reply from Jira or storage/);
   await assert.rejects(
     invoke("openCase", { caseId: saved.caseId }),
-    /Permission denied/,
+    /Containment stopped on an unexpected reply from Jira or storage/,
   );
 });
 

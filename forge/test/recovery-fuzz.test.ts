@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+
+const FIXED_UNEXPECTED =
+  "Containment stopped on an unexpected reply from Jira or storage. Retry; if it repeats, open Configure and run Self-test.";
 import { createHash, randomUUID } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -1855,7 +1858,7 @@ async function runStaleSettings(ctx: OpContext) {
   const reply = await world.invokeAdmin("saveSettings", payload);
   ctx.trace.push(`    -> ${reply.ok ? "ok" : `refused: ${reply.error}`}`);
   assert.equal(reply.ok, false, "a stale settings tab saved settings");
-  const injected = (reply.error ?? "").startsWith("Simulated ");
+  const injected = reply.error === FIXED_UNEXPECTED || (reply.error ?? "").startsWith("Simulated ");
   if (!injected) assert.equal(reply.error, SETTINGS_CHANGED);
   if (!injected && ctx.rng() < 0.4) {
     const noVersion = { ...payload } as Record<string, unknown>;
@@ -1865,7 +1868,7 @@ async function runStaleSettings(ctx: OpContext) {
       `    -> no version: ${replyNoVersion.ok ? "ok" : `refused: ${replyNoVersion.error}`}`,
     );
     assert.equal(replyNoVersion.ok, false, "save without a settings version succeeded");
-    if (!(replyNoVersion.error ?? "").startsWith("Simulated "))
+    if (replyNoVersion.error !== FIXED_UNEXPECTED && !(replyNoVersion.error ?? "").startsWith("Simulated "))
       assert.match(
         replyNoVersion.error ?? "",
         /Configure was updated\. Reload the page before saving\./,

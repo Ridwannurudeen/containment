@@ -1,3 +1,14 @@
+import { APP_ERROR_CODE, appError } from "./app-error.ts";
+import {
+  EvidenceUnavailable,
+  UnexpectedReplyError,
+  publicError,
+} from "./reply-sanitizer.ts";
+export {
+  EvidenceUnavailable,
+  UnexpectedReplyError,
+  sanitizeReply,
+} from "./reply-sanitizer.ts";
 import type { AppContext } from "@forge/api";
 import type { Database } from "./database.ts";
 import { JiraError, type Jira, type JiraIssue } from "./jira.ts";
@@ -6,16 +17,40 @@ import type { LabSnapshot } from "./service.ts";
 
 export type InstallationContext = Pick<AppContext, "installation">;
 
-export class EvidenceUnavailable extends Error {
-  constructor(cause?: unknown) {
-    super("The requested evidence is unavailable.", { cause });
+/** A plain Error raised by the @forge/api SDK itself, such as a missing runtime. */
+export function sdkFailure(error: unknown): unknown {
+  if (
+    error instanceof Error &&
+    error.constructor === Error &&
+    error.name === "Error"
+  )
+    return new UnexpectedReplyError("ForgeRuntimeError");
+  return error;
+}
+
+/** Normalizes a context provider failure at the SDK boundary. */
+export function readAppContext<T>(appContext: () => T): T {
+  try {
+    return appContext();
+  } catch (error: unknown) {
+    throw sdkFailure(error);
   }
 }
 
+/** Normalizes synchronous throws and rejections crossing a @forge/api call. */
+export function sdkCall<T>(operation: () => T | Promise<T>): Promise<T> {
+  try {
+    return Promise.resolve(operation()).catch((error: unknown) => {
+      throw sdkFailure(error);
+    });
+  } catch (error: unknown) {
+    return Promise.reject(sdkFailure(error));
+  }
+}
+
+/** Converts a caught failure to its explicit public code and safe message. */
 export function evidenceError(error: unknown): unknown {
-  return error instanceof JiraError && error.status !== 429
-    ? new EvidenceUnavailable()
-    : error;
+  return publicError(error);
 }
 
 export async function requireEvidenceBrowse(
@@ -111,7 +146,7 @@ export function trustedSite(
     (installationSite && installationSite !== site) ||
     (installed.length > 0 && !installed.includes(site))
   )
-    throw new Error(
+    throw appError(APP_ERROR_CODE,
       "The Jira installation context could not be verified. Reload the page and retry.",
     );
   return site;

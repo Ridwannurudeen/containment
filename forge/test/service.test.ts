@@ -7233,7 +7233,7 @@ test("a fresh solo judge reverses Customer B's notice and Q4's release decision,
   interruptedWithdrawal = true;
   const interrupted = await call(lab, "withdrawNotice", withdrawal, true) as { ok: boolean; error?: string };
   assert.equal(interrupted.ok, false);
-  assert.match(interrupted.error!, /Withdrawal acknowledgement interrupted/);
+  assert.match(interrupted.error!, /Containment stopped on an unexpected reply from Jira or storage/);
   await value(lab, "withdrawNotice", withdrawal, true);
   await value(lab, "withdrawNotice", withdrawal, true);
   assert.equal(withdrawalWrites, 1);

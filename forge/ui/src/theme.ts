@@ -1,17 +1,17 @@
-import { token } from "@atlaskit/tokens";
 import type { CSSProperties } from "react";
 
+/** Precompiled @atlaskit/tokens values: token(path, fallback) for these design tokens. */
 export const theme = {
-  "--surface": token("elevation.surface", "var(--fallback-surface)"),
-  "--sunken": token("elevation.surface.sunken", "var(--fallback-sunken)"),
-  "--ink": token("color.text", "var(--fallback-ink)"),
-  "--muted": token("color.text.subtle", "var(--fallback-muted)"),
-  "--line": token("color.border.bold", "var(--fallback-line)"),
-  "--focus": token("color.border.focused", "var(--fallback-focus)"),
-  "--link": token("color.link", "var(--fallback-link)"),
-  "--selected": token("color.background.selected", "var(--fallback-selected)"),
-  "--success": token("color.text.success", "var(--fallback-success)"),
-  "--warning": token("color.text.warning", "var(--fallback-warning)"),
-  "--danger": token("color.text.danger", "var(--fallback-danger)"),
-  "--info": token("color.text.information", "var(--fallback-info)"),
+  "--surface": "var(--ds-surface, var(--fallback-surface))",
+  "--sunken": "var(--ds-surface-sunken, var(--fallback-sunken))",
+  "--ink": "var(--ds-text, var(--fallback-ink))",
+  "--muted": "var(--ds-text-subtle, var(--fallback-muted))",
+  "--line": "var(--ds-border-bold, var(--fallback-line))",
+  "--focus": "var(--ds-border-focused, var(--fallback-focus))",
+  "--link": "var(--ds-link, var(--fallback-link))",
+  "--selected": "var(--ds-background-selected, var(--fallback-selected))",
+  "--success": "var(--ds-text-success, var(--fallback-success))",
+  "--warning": "var(--ds-text-warning, var(--fallback-warning))",
+  "--danger": "var(--ds-text-danger, var(--fallback-danger))",
+  "--info": "var(--ds-text-information, var(--fallback-info))",
 } as CSSProperties;

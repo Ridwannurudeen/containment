@@ -1,4 +1,6 @@
+import { APP_ERROR_CODE, appError, markDeliberate, responseText, transportFailure } from "./app-error.ts";
 import api, { assumeTrustedRoute, getAppContext } from "@forge/api";
+import { readAppContext, sdkCall } from "./read-auth.ts";
 import { errorCodes, ForgeSQLAPIError, sql } from "@forge/sql";
 import { createHash, randomUUID } from "node:crypto";
 import type { LookBackReport, Measurement, Model } from "../../shared/engine.ts";
@@ -450,6 +452,7 @@ export class StoragePendingError extends Error {
     readonly retryAfterSeconds?: number,
   ) {
     super(message);
+    markDeliberate(this);
   }
 }
 
@@ -507,28 +510,33 @@ export async function claimMigrationLedger(
     .slice(0, 24);
   const prefix = `asfound-sql-ledger-${namespace}-`;
   const key = `${prefix}${slot}`;
-  const requestProperty = (path: string, method: "GET" | "PUT" | "DELETE") =>
-    request(path, {
-      method,
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      ...(method === "PUT" ? { body: "true" } : {}),
-    });
+  const requestProperty = async (path: string, method: "GET" | "PUT" | "DELETE") => {
+    try {
+      return await request(path, {
+        method,
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        ...(method === "PUT" ? { body: "true" } : {}),
+      });
+    } catch (error: unknown) {
+      throw transportFailure(error);
+    }
+  };
   const listing = await requestProperty("/rest/forge/1/app/properties", "GET");
   if (!listing.ok)
-    throw new Error(
+    throw appError(APP_ERROR_CODE,
       `Jira could not read storage preparation claims (${listing.status}). Retry setup.`,
     );
-  const body: unknown = JSON.parse(await listing.text());
+  const body: unknown = JSON.parse(await responseText(listing));
   if (
     !body ||
     typeof body !== "object" ||
     !("keys" in body) ||
     !Array.isArray(body.keys)
   )
-    throw new Error("Jira returned invalid storage preparation claims.");
+    throw appError(APP_ERROR_CODE, "Jira returned invalid storage preparation claims.");
   const keys = body.keys.flatMap((entry: unknown) =>
     entry &&
     typeof entry === "object" &&
@@ -552,7 +560,7 @@ export async function claimMigrationLedger(
         "DELETE",
       );
       if (!deleted.ok && deleted.status !== 404)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           `Jira could not clear an expired storage preparation claim (${deleted.status}). Retry setup.`,
         );
     }),
@@ -564,7 +572,7 @@ export async function claimMigrationLedger(
   );
   if (claim.status === 201) return true;
   if (claim.status === 200) return false;
-  throw new Error(
+  throw appError(APP_ERROR_CODE,
     `Jira could not reserve storage preparation (${claim.status}). Retry setup.`,
   );
 }
@@ -575,14 +583,65 @@ export async function claimMigrationLedger(
  * DDL, and each invocation applies only what `proceed` allows.
  */
 export function forgeSqlAdapter(
-  client: Pick<typeof sql, "prepare" | "executeDDL"> = sql,
+  rawClient: Pick<typeof sql, "prepare" | "executeDDL"> = sql,
   claimLedger = (slot: number) =>
     claimMigrationLedger(
-      (url, options) => api.asApp().requestJira(assumeTrustedRoute(url), options),
-      getAppContext().installationAri.installationId,
+      (url, options) => sdkCall(() => api.asApp().requestJira(assumeTrustedRoute(url), options)),
+      readAppContext(getAppContext).installationAri.installationId,
       slot,
     ),
 ): SqlAdapter {
+  const executeGuarded = <T,>(run: () => T | Promise<T>): Promise<T> => {
+    let result: T | Promise<T>;
+    try {
+      result = run();
+    } catch (error: unknown) {
+      return Promise.reject(transportFailure(error));
+    }
+    return Promise.resolve(result).catch((error: unknown) => {
+      throw transportFailure(error);
+    });
+  };
+  const wrapStatement = (statement: object): object =>
+    new Proxy(statement, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver);
+        if (typeof value !== "function") return value;
+        if (property === "bindParams")
+          return (...args: unknown[]) => {
+            let bound: object;
+            try {
+              bound = (value as (...args: unknown[]) => object).apply(target, args);
+            } catch (error: unknown) {
+              throw transportFailure(error);
+            }
+            return wrapStatement(bound);
+          };
+        if (property === "execute")
+          return () => executeGuarded(() => value.apply(target, []) as Promise<unknown>);
+        return value.bind(target);
+      },
+    });
+  const client = new Proxy(rawClient, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver);
+      if (property === "prepare")
+        return (...args: unknown[]) => {
+          let statement: object;
+          try {
+            statement = (value as (...args: unknown[]) => object).apply(target, args);
+          } catch (error: unknown) {
+            throw transportFailure(error);
+          }
+          return wrapStatement(statement);
+        };
+      if (property === "executeDDL")
+        return (...args: unknown[]) =>
+          executeGuarded(() => (value as (...args: unknown[]) => Promise<unknown>).apply(target, args));
+      if (typeof value === "function") return value.bind(target);
+      return value;
+    },
+  });
   const pendingMigrations = async (migrations: readonly SqlMigration[]) => {
     const { rows } = await client
       .prepare<{ name: string }>("SELECT name FROM __migrations")
@@ -598,7 +657,7 @@ export function forgeSqlAdapter(
       .execute();
     const seconds = Number(rows[0]?.server_time);
     if (!Number.isSafeInteger(seconds) || seconds <= 0)
-      throw new Error("SQL did not return a clock for storage preparation.");
+      throw appError(APP_ERROR_CODE, "SQL did not return a clock for storage preparation.");
     return Math.floor(seconds / DDL_WINDOW_SECONDS);
   };
   return {
@@ -765,7 +824,7 @@ export class Database {
     const view = new Database(
       {
         async migrate() {
-          throw new Error("Database is read-only");
+          throw appError(APP_ERROR_CODE, "Database is read-only");
         },
         execute: async (statement, parameters) => {
           if (
@@ -775,7 +834,7 @@ export class Database {
               statement,
             )
           )
-            throw new Error("Database is read-only");
+            throw appError(APP_ERROR_CODE, "Database is read-only");
           return this.adapter.execute(statement, parameters);
         },
       },
@@ -831,7 +890,7 @@ export class Database {
         [],
       );
       if (!Array.isArray(rows))
-        throw new Error("SQL migration probe did not return rows");
+        throw appError(APP_ERROR_CODE, "SQL migration probe did not return rows");
       const applied = new Set(
         (rows as { name: string }[]).map((row) => row.name),
       );
@@ -858,7 +917,7 @@ export class Database {
       feature !== "cases" ? [CORE_SCHEMA_VERSION, SCHEMA_VERSION] : [SCHEMA_VERSION],
     );
     if (!Array.isArray(rows))
-      throw new Error("SQL schema probe did not return rows");
+      throw appError(APP_ERROR_CODE, "SQL schema probe did not return rows");
     return rows.some(
       (row: unknown) =>
         row !== null &&
@@ -871,7 +930,7 @@ export class Database {
 
   private async requireReadOnlyCoreSchema(): Promise<void> {
     if (!(await this.schemaVersionReady("core")))
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         `SQL schema version ${CORE_SCHEMA_VERSION} or ${SCHEMA_VERSION} is unavailable for read-only access`,
       );
   }
@@ -924,7 +983,7 @@ export class Database {
     await this.ensureSchema(feature);
     const result = await this.adapter.execute(statement, parameters);
     if (!Array.isArray(result.rows))
-      throw new Error("SQL query did not return rows");
+      throw appError(APP_ERROR_CODE, "SQL query did not return rows");
     return result.rows as T[];
   }
 
@@ -1105,7 +1164,7 @@ export class Database {
       !("affectedRows" in rows) ||
       typeof rows.affectedRows !== "number"
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "SQL did not confirm the case update. Open the saved case to verify the result.",
       );
     return rows.affectedRows === 1;
@@ -1126,7 +1185,7 @@ export class Database {
       value.lotIssueId !== issueId ||
       typeof value.lotId !== "string"
     )
-      throw new Error("Stored containment identity or version is invalid.");
+      throw appError(APP_ERROR_CODE, "Stored containment identity or version is invalid.");
     if (value.hold || value.additionalHolds?.length || value.onset || value.corrections?.length || value.pendingCorrections?.length)
       for (const accountId of await this.pendingPrivacyActors(site, containmentAccounts(value)))
         eraseContainmentActor(value, accountId);
@@ -1137,7 +1196,7 @@ export class Database {
     await this.ensureSchema();
     const accounts = containmentAccounts(state);
     if ((state.hold || state.additionalHolds?.length || state.onset || state.corrections?.length || state.pendingCorrections?.length) && (await this.pendingPrivacyActors(site, accounts)).length)
-      throw new Error("This actor's privacy request is being processed. Retry after privacy processing finishes.");
+      throw appError(APP_ERROR_CODE, "This actor's privacy request is being processed. Retry after privacy processing finishes.");
     await this.trackPrivacyAccounts(site, accounts);
     await this.adapter.execute(
       `INSERT INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)
@@ -1434,7 +1493,7 @@ export class Database {
     if (row === undefined) return undefined;
     const report = JSON.parse(row.report_json) as LookBackReport;
     if (report.hash !== hash)
-      throw new Error("Stored look-back hash does not match the run");
+      throw appError(APP_ERROR_CODE, "Stored look-back hash does not match the run");
     return {
       report,
       ...(row.comment_id === null ? {} : { commentId: row.comment_id }),
@@ -1459,7 +1518,7 @@ export class Database {
     const runs = rows.map((row) => {
       const report = JSON.parse(row.report_json) as LookBackReport;
       if (report.hash !== row.run_hash)
-        throw new Error("Stored look-back hash does not match the run");
+        throw appError(APP_ERROR_CODE, "Stored look-back hash does not match the run");
       return report;
     });
     if (current) runs.unshift(current.report);
@@ -1694,7 +1753,7 @@ export class Database {
     accountIds = accountIds.filter((accountId) => accountId !== "unknown");
     if (accountIds.length === 0) return;
     if (accountIds.some((id) => !id.trim() || id.length > 128))
-      throw new Error("Invalid confirmer account id.");
+      throw appError(APP_ERROR_CODE, "Invalid confirmer account id.");
     await this.ensureSchema();
     if (this.options.deferSchema) await this.ensureSchema("privacy");
     const pending = await this.rows<{ account_id: string }>(
@@ -1773,13 +1832,13 @@ export class Database {
 
   private async pendingPrivacyActors(site: string, accounts: (string | undefined)[]): Promise<string[]> {
     const migrations = await this.adapter.execute("SELECT name FROM __migrations", []);
-    if (!Array.isArray(migrations.rows)) throw new Error("SQL migration query did not return rows");
+    if (!Array.isArray(migrations.rows)) throw appError(APP_ERROR_CODE, "SQL migration query did not return rows");
     if (!(migrations.rows as { name: string }[]).some(({ name }) => name === "asfound_023_privacy_accounts")) return [];
     const { rows } = await this.adapter.execute(
       "SELECT account_id FROM asfound_privacy_accounts WHERE site_id = ? AND action IS NOT NULL",
       [site],
     );
-    if (!Array.isArray(rows)) throw new Error("SQL privacy query did not return rows");
+    if (!Array.isArray(rows)) throw appError(APP_ERROR_CODE, "SQL privacy query did not return rows");
     return (rows as { account_id: string }[]).map(({ account_id }) => account_id)
       .filter((accountId) => accounts.includes(accountId));
   }
@@ -1850,7 +1909,7 @@ export class Database {
     const saved = (await this.lotCustomerConflicts(site)).get(issueId);
     if (!saved || saved.projectId !== conflict.projectId || saved.lotId !== conflict.lotId ||
       saved.jiraCustomer !== conflict.jiraCustomer || saved.sqlCustomer !== conflict.sqlCustomer)
-      throw new Error("Resolve the existing lot customer conflict before reconciling another Jira value.");
+      throw appError(APP_ERROR_CODE, "Resolve the existing lot customer conflict before reconciling another Jira value.");
   }
 
   async clearLotCustomerConflict(site: string, issueId: string): Promise<void> {
@@ -2117,7 +2176,7 @@ export class Database {
     ttlSeconds = 300,
   ): Promise<boolean> {
     if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0)
-      throw new Error("Lease lifetime must be a positive number of seconds");
+      throw appError(APP_ERROR_CODE, "Lease lifetime must be a positive number of seconds");
     await this.ensureSchema();
     await this.adapter.execute(
       "INSERT IGNORE INTO asfound_leases (site_id, lease_name, owner, expires_at) VALUES (?, ?, ?, UNIX_TIMESTAMP() + ?)",
@@ -2149,7 +2208,7 @@ export class Database {
     await this.ensureSchema();
     try {
       if (!(await this.acquireLease(site, name, owner)))
-        throw new Error("SQL diagnostic write could not be read back.");
+        throw appError(APP_ERROR_CODE, "SQL diagnostic write could not be read back.");
     } finally {
       await this.releaseLease(site, name, owner);
     }
@@ -2158,7 +2217,7 @@ export class Database {
       [site, name, owner],
     );
     if (remaining.length !== 0)
-      throw new Error("SQL diagnostic cleanup could not be verified.");
+      throw appError(APP_ERROR_CODE, "SQL diagnostic cleanup could not be verified.");
   }
 
   async reset(site: string): Promise<void> {

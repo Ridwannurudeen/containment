@@ -1,3 +1,4 @@
+import { APP_ERROR_CODE, appError, markDeliberate } from "./app-error.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { decimalSumText } from "../../shared/decimal.ts";
 import {
@@ -153,6 +154,7 @@ interface StoredWithdrawal extends NoticeWithdrawal {
 class NoCurrentFailure extends Error {
   constructor(readonly snapshot: PanelSnapshot) {
     super("Open a failed calibration with current engine evidence.");
+    markDeliberate(this);
   }
 }
 
@@ -804,7 +806,7 @@ export function draftNoticeText(
   const lot = report.lots.find((entry) => entry.lot === lotId);
   const rows = report.results.filter((entry) => entry.lot === lotId);
   if (!lot || !rows.length)
-    throw new Error("This lot is not in the current engine evidence.");
+    throw appError(APP_ERROR_CODE, "This lot is not in the current engine evidence.");
   const header = [
     "DRAFT CUSTOMER NOTICE: human review and sending required.",
     "Computed evidence; disposition by a qualified person.",
@@ -1326,7 +1328,7 @@ export class ContainmentService {
   ): Promise<T> {
     const owner = randomUUID();
     if (!(await acquireSampleLease(this.db, site, owner, ttlSeconds, waitMs)))
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Lab setup or another operation is running; retry shortly.",
       );
     try {
@@ -1357,23 +1359,23 @@ export class ContainmentService {
         revision: expectedRevision,
       };
       if (!matchesEvidence(displayed, calibrationIssueId, snapshot))
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           `Refresh the Look-back panel. ${changedEvidence(displayed, calibrationIssueId, snapshot)}`,
         );
     }
     if (expectedHash !== undefined && expectedHash !== snapshot.report.hash)
-      throw new Error("The evidence changed. Reload before continuing.");
+      throw appError(APP_ERROR_CODE, "The evidence changed. Reload before continuing.");
     if (
       lotId !== undefined &&
       !allowUnaffectedLot &&
       !snapshot.report.lots.some((lot) => lot.lot === lotId)
     )
-      throw new Error("Choose a mapped lot from the current engine evidence.");
+      throw appError(APP_ERROR_CODE, "Choose a mapped lot from the current engine evidence.");
     const calibration = snapshot.records.find(
       (entry) => entry.issueId === calibrationIssueId,
     );
     if (!calibration?.issueKey)
-      throw new Error("The calibration has no evidence work-item link.");
+      throw appError(APP_ERROR_CODE, "The calibration has no evidence work-item link.");
     const evidenceLink = evidenceLinkOf(calibration.issueKey);
     const issue =
       lotId === undefined ? undefined : await this.lotIssue(snapshot, lotId);
@@ -1385,10 +1387,10 @@ export class ContainmentService {
       (entry) => entry.record.kind === "lot" && entry.record.data.id === lotId,
     );
     if (!mapped?.issueId)
-      throw new Error("Choose a mapped lot from the current engine evidence.");
+      throw appError(APP_ERROR_CODE, "Choose a mapped lot from the current engine evidence.");
     const issue = await this.jira.issue(mapped.issueId);
     if (!matchesLotIssue(issue, snapshot.settings.projectId, lotId))
-      throw new Error("The lot work item no longer identifies this lab record.");
+      throw appError(APP_ERROR_CODE, "The lot work item no longer identifies this lab record.");
     return issue;
   }
 
@@ -1408,7 +1410,7 @@ export class ContainmentService {
         displayedRevision !== undefined &&
         displayedRevision !== snapshot.revision
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The Lab revision changed while loading containment. Refresh the Look-back panel.",
         );
       if (snapshot.onsetRecovery || snapshot.unavailableOnsetIds?.length)
@@ -1598,7 +1600,7 @@ export class ContainmentService {
         lotId,
         lotIssueId: issue!.id,
       };
-      if (!state.hold && hasLotHoldMarker(issue!)) throw new Error(ORPHAN_HOLD);
+      if (!state.hold && hasLotHoldMarker(issue!)) throw appError(APP_ERROR_CODE, ORPHAN_HOLD);
       const transitions = await this.jira.transitions(issue!.id);
       const target = transitions.find((entry) =>
         ["held", "hold"].includes(entry.to.name.trim().toLowerCase()),
@@ -1614,7 +1616,7 @@ export class ContainmentService {
       let hold = holdForSource(state, calibrationIssueId);
       const additional = !!state.hold && state.hold.calibrationIssueId !== calibrationIssueId;
       if (additional && !holdMarkerMatches(state, issue!, snapshot))
-        throw new Error("Repair the Jira lot hold before adding or renewing a source hold.");
+        throw appError(APP_ERROR_CODE, "Repair the Jira lot hold before adding or renewing a source hold.");
       const fixtureHold = await this.keepsFixtureHolder(
         hold, issue!, snapshot, lotId, calibrationIssueId,
       );
@@ -1624,7 +1626,7 @@ export class ContainmentService {
         snapshot,
       );
       if (matching && hold?.signer && hold.signer !== hold.by && !hold.ready)
-        throw new Error("The reviewer must finish the interrupted approval before repairing the hold.");
+        throw appError(APP_ERROR_CODE, "The reviewer must finish the interrupted approval before repairing the hold.");
       // The fixture is not a Jira account: only an interrupted write on the same
       // evidence is resumed. A finished hold gets a new generation and no approval.
       if (
@@ -1658,7 +1660,7 @@ export class ContainmentService {
         hold.by !== FIXTURE_HOLDER &&
         !hold.ready
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The person who started the hold must finish its interrupted write.",
         );
       hold.ready = false;
@@ -1699,13 +1701,13 @@ export class ContainmentService {
         access,
       );
       if (fresh.snapshot.revision !== snapshot.revision)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The evidence changed during the hold. Place a new hold from the refreshed evidence.",
         );
       if (
         !holdMarkerMatches(state, fresh.issue!, fresh.snapshot)
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The held state changed during the hold. Repair the hold before approving.",
         );
       hold.ready = true;
@@ -1738,20 +1740,20 @@ export class ContainmentService {
       await authorize?.(issue!.id, "edit");
       const state = await this.db.getContainment(site, issue!.id);
       await verifyDecisionSources(access, state, calibrationIssueId);
-      if (state?.releaseCheck) throw new Error(UNCONFIRMED_RELEASE_CHECK);
+      if (state?.releaseCheck) throw appError(APP_ERROR_CODE, UNCONFIRMED_RELEASE_CHECK);
       const hold = holdForSource(state, calibrationIssueId);
       if (!state || !hold)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Place a hold before requesting second-person approval.",
         );
       const additional = hold !== state.hold;
       if (hold.by === actor)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "A different person must give the second-person approval.",
         );
       const upgradeReason = calculationUpgradeReason(hold);
       if (upgradeReason)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           staleApproval(hold, calibrationIssueId, snapshot, upgradeReason),
         );
       if (expectedRevision !== undefined) {
@@ -1761,33 +1763,33 @@ export class ContainmentService {
           revision: expectedRevision,
         };
         if (!matchesEvidence(reviewed, calibrationIssueId, snapshot))
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             staleApproval(reviewed, calibrationIssueId, snapshot),
           );
       }
       if (!matchesHoldEvidence(hold, calibrationIssueId, snapshot))
-        throw new Error(staleApproval(hold, calibrationIssueId, snapshot));
+        throw appError(APP_ERROR_CODE, staleApproval(hold, calibrationIssueId, snapshot));
       if (expectedHash !== snapshot.report?.hash)
-        throw new Error("The evidence changed. Reload before approving.");
+        throw appError(APP_ERROR_CODE, "The evidence changed. Reload before approving.");
       if (
         hold.by === FIXTURE_HOLDER &&
         !(await this.keepsFixtureHolder(hold, issue!, snapshot, lotId, calibrationIssueId))
       )
-        throw new Error(HUMAN_HOLD_REQUIRED);
+        throw appError(APP_ERROR_CODE, HUMAN_HOLD_REQUIRED);
       if (!snapshot.report?.lots.some((lot) => lot.lot === lotId))
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Choose a mapped lot from the current engine evidence.",
         );
       if (!hold.ready && !hold.signer)
-        throw new Error("Finish the interrupted hold before approving.");
+        throw appError(APP_ERROR_CODE, "Finish the interrupted hold before approving.");
       if (hold.signer && hold.signer !== actor)
-        throw new Error("This hold already has second-person approval.");
+        throw appError(APP_ERROR_CODE, "This hold already has second-person approval.");
       if (
         hold.ready &&
         !hold.signer &&
         !holdMarkerMatches(state, issue!, snapshot)
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The held state changed. Repair the hold before approving.",
         );
       hold.signer = actor;
@@ -1820,13 +1822,13 @@ export class ContainmentService {
         access,
       );
       if (!matchesHoldEvidence(hold, calibrationIssueId, fresh.snapshot))
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           staleApproval(hold, calibrationIssueId, fresh.snapshot),
         );
       if (
         !holdMarkerMatches(state, fresh.issue!, fresh.snapshot)
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The held state changed during approval. Repair the hold before approving.",
         );
       hold.ready = true;
@@ -1875,7 +1877,7 @@ export class ContainmentService {
           access,
         );
         if (fresh.snapshot.revision !== snapshot.revision)
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             "The evidence changed while drafting. Reload and create a draft from the current evidence.",
           );
       };
@@ -1897,7 +1899,7 @@ export class ContainmentService {
         !flagsShipment(report, lotId, priorCustomer) &&
         (!withdrawn || flaggedCustomer === undefined)
       )
-        throw new Error("Review the obsolete draft from the Look-back panel.");
+        throw appError(APP_ERROR_CODE, "Review the obsolete draft from the Look-back panel.");
       if (withdrawal || !matchesEvidence(prior, calibrationIssueId, snapshot)) {
         if (prior && !prior.ready && (prior.pending || prior.issueId)) {
           // A potentially successful Jira write keeps its original evidence and target.
@@ -1984,10 +1986,10 @@ export class ContainmentService {
         (withdrawal?.original.calibrationIssueId !== calibrationIssueId &&
           (notice?.issueId !== noticeIssueId || notice.calibrationIssueId !== calibrationIssueId || !notice.ready))
       )
-        throw new Error("Choose the obsolete draft from the current Look-back panel.");
+        throw appError(APP_ERROR_CODE, "Choose the obsolete draft from the current Look-back panel.");
       await authorize(noticeIssueId);
       if (resumeRevision !== undefined && withdrawal?.superseding.revision !== resumeRevision)
-        throw new Error("The pending withdrawal changed. Refresh the Look-back panel.");
+        throw appError(APP_ERROR_CODE, "The pending withdrawal changed. Refresh the Look-back panel.");
       if (withdrawal?.ready) return { lotId };
       const reference = withdrawal
         ? { ...withdrawal.original, label: withdrawal.label, issueId: noticeIssueId }
@@ -1996,20 +1998,20 @@ export class ContainmentService {
       const marked = draft.fields.labels.includes(WITHDRAWN_NOTICE_LABEL);
       const customer = withdrawal?.customer ?? await noticeCustomer(notice!, lotId, this.db.getRun?.bind(this.db, site));
       if (customer === undefined)
-        throw new Error(UNVERIFIED_NOTICE_ASSOCIATION);
+        throw appError(APP_ERROR_CODE, UNVERIFIED_NOTICE_ASSOCIATION);
       if (customer === null)
-        throw new Error("The original evidence does not flag this draft's shipment.");
+        throw appError(APP_ERROR_CODE, "The original evidence does not flag this draft's shipment.");
       if (!marked) {
         if (notice?.issueId !== noticeIssueId || draft.fields.labels.includes(SUPERSEDED_NOTICE_LABEL))
-          throw new Error("This draft has a replacement. Refresh the Look-back panel.");
+          throw appError(APP_ERROR_CODE, "This draft has a replacement. Refresh the Look-back panel.");
         if (withdrawal && resumeRevision === undefined && !matchesEvidence(withdrawal.superseding, calibrationIssueId, snapshot))
-          throw new Error(STALE_WITHDRAWAL);
+          throw appError(APP_ERROR_CODE, STALE_WITHDRAWAL);
         if (matchesEvidence(notice, calibrationIssueId, snapshot) || flagsShipment(report, lotId, customer))
-          throw new Error("This draft's shipment still needs review on the current evidence.");
+          throw appError(APP_ERROR_CODE, "This draft's shipment still needs review on the current evidence.");
       }
       const starting = !withdrawal;
       if (!withdrawal) {
-        if (marked) throw new Error("This draft is marked withdrawn without a Containment withdrawal record.");
+        if (marked) throw appError(APP_ERROR_CODE, "This draft is marked withdrawn without a Containment withdrawal record.");
         withdrawal = {
           issueId: draft.id,
           issueKey: draft.key,
@@ -2025,7 +2027,7 @@ export class ContainmentService {
       // Keep the Jira projection usable after sample Reset. Only opaque evidence
       // identifiers leave app storage, and the edit never includes draft text.
       if (marked && !matchesWithdrawal(draft, state, withdrawal, snapshot.settings.projectId))
-        throw new Error("The Jira withdrawal evidence does not match the saved withdrawal.");
+        throw appError(APP_ERROR_CODE, "The Jira withdrawal evidence does not match the saved withdrawal.");
       if (!marked) {
         try {
           await this.jira.markNoticeWithdrawn(draft.id, withdrawalEvidence(withdrawal));
@@ -2041,7 +2043,7 @@ export class ContainmentService {
         }
         const saved = await this.jira.issue(draft.id);
         if (!matchesWithdrawal(saved, state, withdrawal, snapshot.settings.projectId))
-          throw new Error("Could not verify the Jira withdrawal. Refresh and retry.");
+          throw appError(APP_ERROR_CODE, "Could not verify the Jira withdrawal. Refresh and retry.");
       }
       withdrawal.ready = true;
       await this.db.putContainment(site, state);
@@ -2062,7 +2064,7 @@ export class ContainmentService {
       const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
       await access?.verifySnapshot(snapshot);
       if (snapshot.revision !== expectedRevision)
-        throw new Error("The Lab revision changed. Refresh the Look-back panel.");
+        throw appError(APP_ERROR_CODE, "The Lab revision changed. Refresh the Look-back panel.");
       if (
         !snapshot.records.some(
           (entry) =>
@@ -2070,7 +2072,7 @@ export class ContainmentService {
             entry.record.kind === "calibration",
         )
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Open the source calibration to resume its historical notice.",
         );
       const issue = await this.lotIssue(snapshot, lotId);
@@ -2086,7 +2088,7 @@ export class ContainmentService {
         this.db.getRun?.bind(this.db, site),
       );
       if (!state || !historical)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "There is no interrupted historical notice for this lot. Refresh the Look-back panel.",
         );
       const { notice, shipmentCleared } = historical;
@@ -2097,7 +2099,7 @@ export class ContainmentService {
         const fresh = await this.lab.panelUnderLease(site, calibrationIssueId);
         await access?.verifySnapshot(fresh);
         if (fresh.revision !== expectedRevision)
-          throw new Error("The Lab revision changed. Refresh the Look-back panel.");
+          throw appError(APP_ERROR_CODE, "The Lab revision changed. Refresh the Look-back panel.");
         notice.ready = true;
         notice.pending = false;
         await this.db.putContainment(site, state);
@@ -2129,29 +2131,29 @@ export class ContainmentService {
       const snapshot = await this.lab.panelUnderLease(site, calibrationIssueId);
       await access.verifySnapshot(snapshot);
       if (expectedRevision !== undefined && snapshot.revision !== expectedRevision)
-        throw new Error("The Lab revision changed. Refresh the lot panel.");
+        throw appError(APP_ERROR_CODE, "The Lab revision changed. Refresh the lot panel.");
       await verifyOnsetTicket(access, snapshot);
       if (snapshot.unavailableOnsetIds?.length || (await unavailableOnsets(snapshot, access.readIssue)).length)
         throw new EvidenceUnavailable();
       const mapped = snapshot.records.find(
         (entry) => entry.issueId === lotIssueId && entry.record.kind === "lot",
       );
-      if (!mapped) throw new Error("Choose a mapped lot from the current engine evidence.");
+      if (!mapped) throw appError(APP_ERROR_CODE, "Choose a mapped lot from the current engine evidence.");
       const lotId = mapped.record.data.id;
       const issue = await this.lotIssue(snapshot, lotId);
       const state = await this.db.getContainment(site, lotIssueId);
       await verifyDecisionSources(access, state, calibrationIssueId);
-      if (state?.releaseCheck) throw new Error(UNCONFIRMED_RELEASE_CHECK);
+      if (state?.releaseCheck) throw appError(APP_ERROR_CODE, UNCONFIRMED_RELEASE_CHECK);
       const hold = holdForSource(state, calibrationIssueId);
       if (!state || !hold || issue.id !== lotIssueId || state.lotIssueId !== lotIssueId || state.lotId !== lotId)
-        throw new Error("There is no hold for this source on this lot. Refresh the lot panel.");
+        throw appError(APP_ERROR_CODE, "There is no hold for this source on this lot. Refresh the lot panel.");
       // Staleness comes from the failures themselves, never from a missing report.
       const reports = lotCauseReports(snapshot, calibrationIssueId);
       const flags = (source: string) => {
         const report = reports.get(source);
         return !!report && flaggedLots(report).has(lotId);
       };
-      if (flags(calibrationIssueId)) throw new Error(STILL_FLAGGED);
+      if (flags(calibrationIssueId)) throw appError(APP_ERROR_CODE, STILL_FLAGGED);
       const remaining = [state.hold, ...(state.additionalHolds ?? [])].filter(
         (entry): entry is NonNullable<ContainmentRecord["hold"]> => !!entry && entry !== hold,
       );
@@ -2164,14 +2166,14 @@ export class ContainmentService {
           (cause.by === FIXTURE_HOLDER && cause !== state.hold) ||
           !matchesHoldEvidence(cause, source, { ...snapshot, report })
         )
-          throw new Error(RELEASE_APPROVAL_REQUIRED);
+          throw appError(APP_ERROR_CODE, RELEASE_APPROVAL_REQUIRED);
       }
       const generation = hold.generation;
       if (hold === state.hold || !state.hold) {
         const next = remaining.find((entry) => flags(entry.calibrationIssueId)) ?? remaining[0];
         if (next) {
           const key = snapshot.records.find((entry) => entry.issueId === next.calibrationIssueId)?.issueKey;
-          if (!key) throw new Error("The calibration has no evidence work-item link.");
+          if (!key) throw appError(APP_ERROR_CODE, "The calibration has no evidence work-item link.");
           next.privateEvidence = true;
           state.hold = next;
           state.additionalHolds = remaining.filter((entry) => entry !== next);
@@ -2202,7 +2204,7 @@ export class ContainmentService {
   ): Promise<JiraIssue> {
     const issue = await this.jira.issue(notice.issueId);
     if (!matchesNoticeIssue(issue, state, notice, projectId))
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "The notice work item no longer identifies this engine draft. Repair it before retrying.",
       );
     return issue;
@@ -2233,7 +2235,7 @@ export class ContainmentService {
         issueId = found.id;
       } else {
         if (notice.pending)
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             "The previous notice create has an unknown outcome. Wait for Jira search to index it and retry.",
           );
         notice.pending = true;
@@ -2271,7 +2273,7 @@ export class ContainmentService {
       settings.projectId,
     );
     if (issue.fields.labels.includes(SUPERSEDED_NOTICE_LABEL) || issue.fields.labels.includes(WITHDRAWN_NOTICE_LABEL))
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "This notice was superseded. Refresh the Look-back panel before drafting.",
       );
     if (
@@ -2280,7 +2282,7 @@ export class ContainmentService {
       canonical(issue.fields.description) !==
         canonical(commentBody(notice.text))
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "The recovered notice text differs from the engine draft. Review and repair it before retrying.",
       );
     if (!notice.issueId) {
@@ -2711,7 +2713,7 @@ export class ContainmentService {
       return false;
     }
     if (!snapshot.report?.lots.some((lot) => lot.lot === state.lotId))
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "The held lot is missing from its current engine evidence.",
       );
     if (
@@ -2886,9 +2888,9 @@ export class ContainmentService {
   ): Promise<OnsetView> {
     const rationale = typeof reason === "string" ? reason.trim() : "";
     if (!rationale || rationale.length > 500)
-      throw new Error("Enter a written reason of 1 to 500 characters.");
+      throw appError(APP_ERROR_CODE, "Enter a written reason of 1 to 500 characters.");
     const onsetSource = this.lab.onsetSource?.bind(this.lab);
-    if (!onsetSource) throw new Error("Saved onsets are unavailable.");
+    if (!onsetSource) throw appError(APP_ERROR_CODE, "Saved onsets are unavailable.");
     return this.locked(site, async () => {
       const snapshot = restore
         ? await this.onsetSnapshot(site, calibrationIssueId, access)
@@ -2903,7 +2905,7 @@ export class ContainmentService {
         expectedRevision !== undefined &&
         expectedRevision !== snapshot.revision
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The Lab revision changed. Refresh the Look-back panel before proposing an onset.",
         );
       const saved = (found.calibration as OnsetCalibration).savedOnset;
@@ -2917,12 +2919,12 @@ export class ContainmentService {
             (value) => access.verifySnapshot(value),
             snapshot,
           );
-      if (!source) throw new Error(ONSET_UNAVAILABLE);
+      if (!source) throw appError(APP_ERROR_CODE, ONSET_UNAVAILABLE);
       if (!restore && fingerprint !== undefined &&
           (!("fingerprint" in source) || source.fingerprint !== fingerprint))
-        throw new Error("The linked event changed. Refresh and review it before proposing the onset.");
+        throw appError(APP_ERROR_CODE, "The linked event changed. Refresh and review it before proposing the onset.");
       if (!restore && saved?.issueId === source.issueId && saved.date === source.date)
-        throw new Error("This ticket and date are already the saved onset.");
+        throw appError(APP_ERROR_CODE, "This ticket and date are already the saved onset.");
       // Check the proposed calculation before anyone is asked to approve it.
       reportForCalibration(
         snapshot.lab,
@@ -2934,7 +2936,7 @@ export class ContainmentService {
       const interrupted = state.onset?.approval && state.onset.approval.phase !== "complete";
       if (interrupted && !snapshot.onsetNeedsReapproval &&
           !(restore && snapshot.onsetRecovery))
-        throw new Error("Finish applying the approved onset before proposing another.");
+        throw appError(APP_ERROR_CODE, "Finish applying the approved onset before proposing another.");
       const replaceInterrupted = interrupted && snapshot.onsetNeedsReapproval;
       const proposal = replaceInterrupted ? undefined : state.onset?.proposal;
       if (
@@ -2992,13 +2994,13 @@ export class ContainmentService {
     started = Date.now(),
   ): Promise<OnsetView> {
     const onsetSource = this.lab.onsetSource?.bind(this.lab);
-    if (!onsetSource) throw new Error("Saved onsets are unavailable.");
+    if (!onsetSource) throw appError(APP_ERROR_CODE, "Saved onsets are unavailable.");
     return this.locked(site, async () => {
       const snapshot = await this.onsetSnapshot(site, calibrationIssueId, access);
       // The resolver verified membership before the lease; bind that check to
       // the settings read under the same lease as the approval write.
       if (normalizeJiraGroupName(approverGroup) !== normalizeJiraGroupName(snapshot.settings.approverGroup))
-        throw new Error("The QA approver group changed. Refresh the Look-back panel before approving the onset.");
+        throw appError(APP_ERROR_CODE, "The QA approver group changed. Refresh the Look-back panel before approving the onset.");
       const found = failureOf(snapshot, calibrationIssueId);
       if (!found || (!snapshot.report && !snapshot.onsetRecovery)) throw new NoCurrentFailure(snapshot);
       const state = await this.onsetState(site, found.failure.id);
@@ -3012,12 +3014,12 @@ export class ContainmentService {
         if (snapshot.onsetRecovery) throw new NoCurrentFailure(snapshot);
       }
       if (approval && ((!proposal?.restore && approval.phase !== "complete") || approval.generation === generation)) {
-        if (snapshot.onsetNeedsReapproval) throw new Error(ONSET_REAPPROVAL);
+        if (snapshot.onsetNeedsReapproval) throw appError(APP_ERROR_CODE, ONSET_REAPPROVAL);
         if (approval.generation !== generation ||
             (state.onset?.applied?.approvedBy ?? state.onset?.reversal?.approvedBy) !== actor)
-          throw new Error("The person who approved this onset must finish applying it.");
+          throw appError(APP_ERROR_CODE, "The person who approved this onset must finish applying it.");
         if (expectedRevision !== undefined && expectedRevision !== approval.baseRevision && expectedRevision !== snapshot.revision)
-          throw new Error("The Lab revision changed. Refresh the Look-back panel before approving the onset.");
+          throw appError(APP_ERROR_CODE, "The Lab revision changed. Refresh the Look-back panel before approving the onset.");
         if (approval.phase === "complete") return {};
         if (snapshot.revision === approval.fixtureRevision &&
             await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access) &&
@@ -3033,19 +3035,19 @@ export class ContainmentService {
         expectedRevision !== undefined &&
         expectedRevision !== snapshot.revision
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The Lab revision changed. Refresh the Look-back panel before approving the onset.",
         );
       if (!proposal || proposal.generation !== generation)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "This onset proposal is no longer current. Refresh the Look-back panel.",
         );
       if (proposal.by === actor)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "You proposed this onset, so a different person must approve it.",
         );
       if (!proposal.rationale)
-        throw new Error("Propose the onset again with a written reason.");
+        throw appError(APP_ERROR_CODE, "Propose the onset again with a written reason.");
       const signature = {
         proposedBy: proposal.by,
         approvedBy: actor,
@@ -3054,10 +3056,10 @@ export class ContainmentService {
       };
       if (proposal.restore) {
         if (proposal.baseRevision !== snapshot.revision)
-          throw new Error("The Lab revision changed. Propose restoration again.");
+          throw appError(APP_ERROR_CODE, "The Lab revision changed. Propose restoration again.");
         const applied = state.onset?.applied;
         if (!applied || applied.issueId !== proposal.issueId || applied.date !== proposal.date)
-          throw new Error("The saved onset changed. Propose restoration again.");
+          throw appError(APP_ERROR_CODE, "The saved onset changed. Propose restoration again.");
         reportForCalibration(snapshot.lab, found.calibration, snapshot.settings.policy, { pinnedOnset: undefined });
         state.onset = {
           revision: generation,
@@ -3078,9 +3080,9 @@ export class ContainmentService {
         proposal.issueId,
       );
       if (!source || source.issueId !== proposal.issueId)
-        throw new Error(ONSET_UNAVAILABLE);
+        throw appError(APP_ERROR_CODE, ONSET_UNAVAILABLE);
       if (source.date !== proposal.date || source.summary !== proposal.summary)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The ticket's date or description changed after this onset was proposed. Propose it again.",
         );
       // The engine must still accept the date for the evidence as it is now.
@@ -3092,7 +3094,7 @@ export class ContainmentService {
       );
       if (proposal.by === FIXTURE_HOLDER &&
           !(await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
-        throw new Error("A person must propose this onset on the current evidence.");
+        throw appError(APP_ERROR_CODE, "A person must propose this onset on the current evidence.");
       // The sample hold moves with the onset, so the approver needs the
       // permissions that move needs, and only when such a hold exists.
       const fixture = proposal.by === FIXTURE_HOLDER &&
@@ -3284,7 +3286,7 @@ export async function startFixtureHold(
   };
   const hold = state.hold;
   if (!hold && hasLotHoldMarker(await jira.issue(mapped.issueId)))
-    throw new Error(ORPHAN_HOLD);
+    throw appError(APP_ERROR_CODE, ORPHAN_HOLD);
   if (hold) {
     if (hold.by !== FIXTURE_HOLDER || hold.ready) return undefined;
     if (matchesHoldEvidence(hold, calibrationIssueId, snapshot)) return state;
@@ -3333,7 +3335,7 @@ export async function finishFixtureHold(
     return false;
   const issue = await jira.issue(state.lotIssueId);
   if (!matchesLotIssue(issue, projectId, state.lotId))
-    throw new Error(
+    throw appError(APP_ERROR_CODE,
       "The sample lot work item no longer identifies this lab record. Reset the sample lab.",
     );
   const evidenceLink = evidenceLinkOf(calibrationIssueKey);
@@ -3364,7 +3366,7 @@ export async function finishFixtureHold(
     canonical(fresh.properties?.["asfound-containment"]) !==
       canonical(mirror(state, evidenceLink))
   )
-    throw new Error(
+    throw appError(APP_ERROR_CODE,
       "The held state changed while placing the sample hold. Retry Create sample lab.",
     );
   hold.ready = true;

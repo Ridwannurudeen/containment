@@ -6,6 +6,7 @@ import type { InvestigationPreview } from "../src/index.ts";
 import type { WorkflowPreflight } from "../src/workflow.ts";
 import { discoverIssueIds } from "../ui/src/graph.ts";
 import { consequence, date, needsReview, number, ONSETS, reviewChange } from "../ui/src/lookback.ts";
+import { PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError, validReply } from "../ui/src/platform-reply.ts";
 
 interface Bootstrap {
   settings: SiteSettings | null;
@@ -65,6 +66,8 @@ type Reply<T> =
       pending?: "storage";
       retryAfterSeconds?: number;
     };
+
+const ADMIN_READ_REQUEST = /^(?:boot|proj|preflight|preview)/;
 
 class StoragePendingError extends Error {
   constructor(
@@ -145,8 +148,28 @@ async function request<T>(
   name: string,
   payload?: Record<string, unknown>,
 ): Promise<T> {
-  const response = await invoke<Reply<T>>(name, payload);
-  const reply = "body" in response ? response.body : response;
+  let reply: Reply<T>;
+  try {
+    const response = await invoke<Reply<T>>(name, payload);
+    const envelope = response as { body?: unknown } | null | undefined;
+    const body = (envelope?.body ?? envelope) as
+      | (Reply<T> & { ok?: unknown; error?: unknown; value?: unknown })
+      | null
+      | undefined;
+    if (
+      !body ||
+      (body.ok === true
+        ? !("value" in body) ||
+          !validReply(name, (body as { value: unknown }).value, payload)
+        : body.ok !== false || typeof body.error !== "string")
+    )
+      throw 0;
+    reply = body as Reply<T>;
+  } catch {
+    throw new PlatformReplyError(
+      ADMIN_READ_REQUEST.test(name) ? PLATFORM_READ_ERROR : PLATFORM_WRITE_ERROR,
+    );
+  }
   if (!reply.ok) {
     if (reply.pending === "storage")
       throw new StoragePendingError(reply.error, reply.retryAfterSeconds);

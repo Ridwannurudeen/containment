@@ -1,3 +1,4 @@
+import { APP_ERROR_CODE, appError } from "./app-error.ts";
 import { createHash } from "node:crypto";
 import {
   canonical,
@@ -250,7 +251,7 @@ function identifier(input: unknown, name: string): string {
     input.length > 200 ||
     /[\x00-\x1f\x7f]/.test(input)
   )
-    throw new Error(`Choose a valid ${name}.`);
+    throw appError(APP_ERROR_CODE, `Choose a valid ${name}.`);
   return input;
 }
 
@@ -479,7 +480,7 @@ function toolInput(tool: AgentTool, input: unknown) {
     Array.isArray(input) ||
     Object.keys(input).some((key) => !fields.includes(key))
   )
-    throw new Error("Invalid tool inputs.");
+    throw appError(APP_ERROR_CODE, "Invalid tool inputs.");
   const value = input as Record<string, unknown>;
   if (tool === "check_fit_for_use") {
     identifier(value.instrumentId, "instrument");
@@ -487,23 +488,23 @@ function toolInput(tool: AgentTool, input: unknown) {
   } else {
     const target = identifier(value.issueId, "Calibration Jira key");
     if (!numericIssueId.test(target) && !jiraKey.test(target) && !parseCaseUriCandidates(target).length)
-      throw new Error("Choose a valid Calibration Jira key.");
+      throw appError(APP_ERROR_CODE, "Choose a valid Calibration Jira key.");
     if (
       (tool === "explain_verdict" || value.hash !== undefined) &&
       (typeof value.hash !== "string" || !/^[a-f0-9]{64}$/.test(value.hash))
     )
-      throw new Error("Use the evidence hash returned by run_lookback.");
+      throw appError(APP_ERROR_CODE, "Use the evidence hash returned by run_lookback.");
     if (tool === "list_suspect_results" && value.offset !== undefined) {
       if (
         typeof value.offset !== "string" ||
         !/^(0|[1-9]\d{0,6})$/.test(value.offset) ||
         (value.offset !== "0" && value.hash === undefined)
       )
-        throw new Error("Use a result offset and its current evidence hash.");
+        throw appError(APP_ERROR_CODE, "Use a result offset and its current evidence hash.");
     }
     if (tool === "explain_verdict") {
       if ((value.measurementId === undefined) === (value.lotId === undefined))
-        throw new Error("Choose one measurement or lot to explain.");
+        throw appError(APP_ERROR_CODE, "Choose one measurement or lot to explain.");
       identifier(value.measurementId ?? value.lotId, "measurement or lot");
     }
   }
@@ -525,7 +526,7 @@ function report(snapshot: LabSnapshot, issueId: string): LookBackReport {
     (entry) => entry.id === failure?.id,
   );
   if (!calibration || snapshot.records.some((entry) => !entry.ready))
-    throw new Error("Choose a ready failed Calibration from this lab.");
+    throw appError(APP_ERROR_CODE, "Choose a ready failed Calibration from this lab.");
   const computed = reportForCalibration(
     snapshot.lab,
     calibration,
@@ -584,7 +585,7 @@ function respondSuspects(
   );
   const offset = Number(offsetRaw ?? "0");
   if (offset > results.length)
-    throw new Error("The result offset is outside this evidence.");
+    throw appError(APP_ERROR_CODE, "The result offset is outside this evidence.");
   const nextOffset =
     offset + 100 < results.length ? String(offset + 100) : null;
   const first = results[0];
@@ -646,7 +647,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
         .update(canonical(continuationKeyParts.concat([saved.revision, evidence.hash])))
         .digest("hex");
       if (value.hash !== undefined && value.hash !== continuationHash)
-        throw new Error(evidenceChanged);
+        throw appError(APP_ERROR_CODE, evidenceChanged);
       const reviewState = reviewInfo
         ? reviewInfo.entryRevision !== saved.revision ||
           reviewInfo.entryReportHash !== evidence.hash ||
@@ -693,7 +694,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
           : entry.lot === lotId,
       );
       if (!rows.length)
-        throw new Error("Choose a measurement or lot from the current evidence.");
+        throw appError(APP_ERROR_CODE, "Choose a measurement or lot from the current evidence.");
       return {
         ...assessment,
         ...advisoriesFor(rows, evidence.policy, evaluated.lab.instruments),
@@ -740,7 +741,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
             (entry) => entry.id === resolvedCase.targetId,
           )
         )
-          throw new Error("Choose a recorded instrument from this lab.");
+          throw appError(APP_ERROR_CODE, "Choose a recorded instrument from this lab.");
         const at =
           value.at === undefined
             ? dependencies.now()
@@ -888,14 +889,14 @@ export function createAgentActions(dependencies: ActionDependencies) {
       if (imported) return imported;
       throw error;
     }
-    if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
+    if (snapshot.guardBandRepairs?.length) throw appError(APP_ERROR_CODE, GUARD_BAND_REPAIR);
     if (snapshot.records.some((entry) => !entry.ready))
-      throw new Error("Finish saving the lab before reading its evidence.");
+      throw appError(APP_ERROR_CODE, "Finish saving the lab before reading its evidence.");
     const base = { saved: false, evidenceNote, revision: snapshot.revision };
     if (tool === "check_fit_for_use") {
       const instrumentId = value.instrumentId as string;
       if (!snapshot.lab.instruments.some((entry) => entry.id === instrumentId))
-        throw new Error("Choose a recorded instrument from this lab.");
+        throw appError(APP_ERROR_CODE, "Choose a recorded instrument from this lab.");
       const at =
         value.at === undefined
           ? dependencies.now()
@@ -968,7 +969,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
       value.hash !== continuationHash &&
       (!numericTarget || value.hash !== evidence.hash)
     )
-      throw new Error(evidenceChanged);
+      throw appError(APP_ERROR_CODE, evidenceChanged);
     if (tool === "list_suspect_results")
       return respondSuspects(
         assessment,
@@ -1024,7 +1025,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
         : entry.lot === lotId,
     );
     if (!rows.length)
-      throw new Error("Choose a measurement or lot from the current evidence.");
+      throw appError(APP_ERROR_CODE, "Choose a measurement or lot from the current evidence.");
     let release: LotRelease | undefined;
     if (lotId !== undefined) {
       const mapped = snapshot.records.find(
@@ -1032,7 +1033,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
           entry.record.kind === "lot" && entry.record.data.id === lotId,
       );
       if (!mapped?.issueId)
-        throw new Error("Choose a mapped lot from this lab.");
+        throw appError(APP_ERROR_CODE, "Choose a mapped lot from this lab.");
       // Compare Jira evidence on both reads. The snapshot restores the private
       // customer from SQL, so its lot record has a different projection.
       const recordedLot = access.issues.get(mapped.issueId)?.properties?.asfound;
@@ -1041,7 +1042,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
         snapshot.settings.recordsMode === "jira" &&
         canonical(item.properties?.asfound) !== canonical(recordedLot)
       )
-        throw new Error(evidenceChanged);
+        throw appError(APP_ERROR_CODE, evidenceChanged);
       const state = await dependencies.db.getContainment(site, mapped.issueId);
       const primaryHold = state?.hold;
       const hold = holdForSource(state, calibrationItem.id);

@@ -1041,9 +1041,9 @@ for (const [name, id] of [
     assert.deepEqual(observed, [{ hidden: true, count: 0 }]);
     assert.equal(f.results.hidden, true);
     assert.equal(f.results.children.length, 0);
-    assert.match(
+    assert.equal(
       f.document.getElementById("error")!.textContent!,
-      /Connection interrupted/,
+      "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
     );
   });
 
@@ -1086,7 +1086,10 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
   assert.equal(f.results.hidden, true);
   assert.equal(f.results.children.length, 0);
   assert.equal(f.document.getElementById("problem")!.hidden, false);
-  assert.match(f.document.getElementById("error")!.textContent!, /Connection interrupted after deletion/);
+  assert.equal(
+    f.document.getElementById("error")!.textContent!,
+    "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+  );
   assert.match(f.document.getElementById("sample-state")!.textContent!, /15 sample records remain/);
   for (const id of ["create", "run", "open-failure"])
     assert.equal((f.document.getElementById(id) as HTMLButtonElement).disabled, true, id);
@@ -2870,6 +2873,97 @@ test("Try the correction works when the release workflow preflight refuses setup
     [],
   );
   assert.equal(f.calls.filter((name) => name === "previewInvestigation").length, 1);
+});
+
+test("Configure shows the fixed read sentence when its first invoke rejects", async () => {
+  const f = await fixture(
+    true,
+    undefined,
+    {},
+    { count: 16, ready: true, id: "mass-v2" },
+    async (name) => {
+      if (name === "bootstrap")
+        throw new Error("HOST-ONLY bootstrap function timed out");
+      return undefined;
+    },
+  );
+  assert.equal(
+    f.document.getElementById("error")!.textContent!,
+    "Forge did not return a reply. This can happen on the first open after install or an update.",
+  );
+  assert.doesNotMatch(f.document.body.textContent!, /HOST-ONLY|timed out/);
+});
+
+test("Configure malformed bootstrap replies show the fixed read sentence without decode errors", async () => {
+  for (const reply of [
+    null,
+    {},
+    { body: null },
+    { body: { ok: "yes" } },
+    { body: { ok: false } },
+    { ok: true, value: null },
+    { body: { ok: true, value: null } },
+    { ok: true, value: {} },
+    { body: { ok: true, value: {} } },
+    { body: { ok: true, value: { projects: [], linkTypes: [], samples: [], sample: {}, settings: null, settingsVersion: null, defaultSample: "mass-v2", failure: null } } },
+  ]) {
+    const f = await fixture(false, undefined, {}, undefined, (name) =>
+      name === "bootstrap" ? reply : undefined,
+    );
+    assert.equal(
+      f.document.getElementById("error")!.textContent!,
+      "Forge did not return a reply. This can happen on the first open after install or an update.",
+    );
+    assert.doesNotMatch(f.document.body.textContent!, /Cannot use|in operator|reading '|TypeError/);
+  }
+});
+
+test("Configure malformed action replies show the fixed write sentence without decode errors", async () => {
+  for (const reply of [{ body: { ok: false } }, { body: { ok: true, value: null } }, { ok: true, value: { checks: null } }]) {
+    const f = await fixture(
+      true,
+      undefined,
+      {},
+      { count: 16, ready: true, id: "mass-v2" },
+      (name) => name === "selfTest" ? reply : undefined,
+    );
+    f.button.click();
+    await f.settled();
+    assert.equal(
+      f.document.getElementById("error")!.textContent!,
+      "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+    );
+    assert.doesNotMatch(f.document.body.textContent!, /Cannot use|in operator|reading '|TypeError/);
+  }
+});
+
+test("Configure renders a sanitized Self-test probe row without the raw marker", async () => {
+  const marker = "RAW_PROBE_TYPE_MARKER at probeAgent";
+  const row = "The app's read-only run_lookback handler did not answer: Containment stopped on an unexpected reply from Jira or storage (TypeError). Retry; if it repeats, open Configure and run Self-test. Panel and Lab remain available. Rovo chat and MCP Connected apps are tenant-gated and are not checked here.";
+  const f = await fixture(
+    true,
+    undefined,
+    {},
+    { count: 16, ready: true, id: "mass-v2" },
+    (name) =>
+      name === "selfTest"
+        ? {
+            ok: true,
+            value: {
+              ok: true,
+              sampleReady: true,
+              checks: [],
+              optional: [{ name: "Rovo/MCP handlers", ok: false, checked: true, message: row }],
+            },
+          }
+        : undefined,
+  );
+  f.button.click();
+  await f.settled();
+  const integrations = f.document.getElementById("optional-results")!;
+  assert.match(integrations.textContent!, /Rovo\/MCP handlers: needs attention/);
+  assert.ok(integrations.textContent!.includes(row));
+  assert.doesNotMatch(f.document.body.textContent!, new RegExp(marker));
 });
 
 function assertThermalConfigure(f: Awaited<ReturnType<typeof fixture>>) {

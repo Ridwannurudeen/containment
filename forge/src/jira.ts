@@ -1,3 +1,4 @@
+import { APP_ERROR_CODE, appError, markDeliberate, responseText } from "./app-error.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { SampleEvent } from "../../shared/sample-lab.ts";
@@ -82,7 +83,7 @@ const segment = (id: string) => encodeURIComponent(id);
 function jiraReader(step: string, action: string): ShapeReader {
   return new ShapeReader(
     (path, problem) =>
-      new Error(`Jira returned an invalid ${step} response: ${path} ${problem}. ${action}`),
+      appError(APP_ERROR_CODE, `Jira returned an invalid ${step} response: ${path} ${problem}. ${action}`),
   );
 }
 
@@ -130,7 +131,7 @@ function eventObject(
     Array.isArray(input) ||
     Object.keys(input).some((key) => !fields.includes(key))
   )
-    throw new Error(
+    throw appError(APP_ERROR_CODE,
       "The sample event ledger is invalid. Repair it before retrying.",
     );
   return input as Record<string, unknown>;
@@ -167,7 +168,7 @@ function sampleEvent(input: unknown): SampleEvent {
         !identifier.test(value.linkedTo) ||
         value.linkedTo === value.id))
   )
-    throw new Error("The sample event ledger contains an invalid event.");
+    throw appError(APP_ERROR_CODE, "The sample event ledger contains an invalid event.");
   return value as unknown as SampleEvent;
 }
 
@@ -197,7 +198,7 @@ function eventSetup(
     !issue.fields.labels.includes(SAMPLE_LABEL) ||
     record.kind !== "instrument"
   )
-    throw new Error(
+    throw appError(APP_ERROR_CODE,
       "The sample event standard no longer identifies this lab's standard.",
     );
   if (input === undefined)
@@ -210,7 +211,7 @@ function eventSetup(
     };
   const setup = storedEventSetup(input, issue.id, projectId);
   if (setup.instrumentId !== record.data.id)
-    throw new Error("The sample event ledger does not identify this standard.");
+    throw appError(APP_ERROR_CODE, "The sample event ledger does not identify this standard.");
   return setup;
 }
 
@@ -234,7 +235,7 @@ function storedEventSetup(
     !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value.instrumentId) ||
     !Array.isArray(value.events)
   )
-    throw new Error("The sample event ledger does not identify this standard.");
+    throw appError(APP_ERROR_CODE, "The sample event ledger does not identify this standard.");
   const instrumentId = value.instrumentId;
   const events = value.events.map((input): EventSetupEntry => {
     const entry = eventObject(input, [
@@ -260,7 +261,7 @@ function storedEventSetup(
       (entry.recovered !== undefined &&
         (entry.recovered !== true || !entry.issueId))
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "The sample event ledger contains an invalid event identity.",
       );
     return {
@@ -281,7 +282,7 @@ function storedEventSetup(
     new Set(events.map((entry) => entry.event.id)).size !== events.length ||
     new Set(mapped).size !== mapped.length
   )
-    throw new Error(
+    throw appError(APP_ERROR_CODE,
       "The sample event ledger contains duplicate event identities.",
     );
   return {
@@ -319,7 +320,7 @@ function assertEventOwnership(
   entry: EventSetupEntry,
 ): void {
   if (!eventOwnershipMatches(issue, setup, entry))
-    throw new Error(
+    throw appError(APP_ERROR_CODE,
       "The sample event work item no longer identifies this owned event.",
     );
 }
@@ -363,6 +364,7 @@ export class JiraError extends Error {
     readonly retryAfterSeconds?: number,
   ) {
     super(message);
+    markDeliberate(this);
   }
 }
 
@@ -398,7 +400,7 @@ export class Jira {
           !value.accountId.trim() ||
           value.accountId === "unknown"
         )
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             "The app account identity could not be resolved. No comments were changed or posted.",
           );
         return value.accountId;
@@ -447,7 +449,7 @@ export class Jira {
         response.status,
         `Jira ${method} ${path.split("?")[0]} returned ${response.status}. Check the app permissions and space configuration, then retry.`,
       );
-    const text = await response.text();
+    const text = await responseText(response);
     return (text ? JSON.parse(text) : undefined) as T;
   }
 
@@ -463,7 +465,7 @@ export class Jira {
       "mypermissions.permissions.ADMINISTER",
     );
     if (admin?.havePermission !== true)
-      throw new Error("Jira administrator permission is required.");
+      throw appError(APP_ERROR_CODE, "Jira administrator permission is required.");
   }
 
   /**
@@ -514,7 +516,7 @@ export class Jira {
       `mypermissions.permissions.${permission}`,
     );
     if (entry?.havePermission !== true)
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         permission === "EDIT_ISSUES"
           ? "Edit work items permission is required for this lab."
           : permission === "CREATE_ISSUES"
@@ -727,7 +729,7 @@ export class Jira {
     );
     const issues = read.objects(result.issues, "search.issues");
     if (issues.length > 1)
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Duplicate sample records were found. Resolve the duplicate before retrying setup.",
       );
     if (!issues[0]) return undefined;
@@ -772,7 +774,8 @@ export class Jira {
       const next = result.nextPageToken;
       if (next === undefined || next === null) break;
       if (typeof next !== "string" || next.length === 0 || next === nextPageToken)
-        throw new Error(
+        throw appError(
+          APP_ERROR_CODE,
           "Jira returned an invalid sample search page. Reload the sample and retry.",
         );
       nextPageToken = next;
@@ -800,7 +803,7 @@ export class Jira {
     updateJira = true,
   ): Promise<void> {
     if (Buffer.byteLength(JSON.stringify(setup), "utf8") > 32768)
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "The sample event ledger exceeds Jira's entity-property limit.",
       );
     try {
@@ -841,7 +844,7 @@ export class Jira {
       stored === undefined &&
       standard.properties?.["asfound-event-setup"] !== undefined
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "The authoritative sample event ledger is missing. Editable Jira metadata cannot establish event ownership.",
       );
     const setup = eventSetup(standard, projectId, stored);
@@ -860,7 +863,7 @@ export class Jira {
           !requested.some((event) => isDeepStrictEqual(event, entry.event)),
       )
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "The sample events changed or their reset is unfinished. Repair the event ledger before retrying.",
       );
     for (const event of requested) {
@@ -878,7 +881,7 @@ export class Jira {
         const found = await this.findSample(projectId, entry.label);
         if (found) {
           if (!entry.pending)
-            throw new Error(
+            throw appError(APP_ERROR_CODE,
               "The event has no authoritative pending create intent. Editable Jira metadata cannot establish event ownership.",
             );
           assertEventOwnership(found, setup, entry);
@@ -887,7 +890,7 @@ export class Jira {
           entry.recovered = true;
         } else {
           if (entry.pending)
-            throw new Error(
+            throw appError(APP_ERROR_CODE,
               "The previous sample event create has an unknown outcome. Wait for Jira search to index it and retry.",
             );
           entry.pending = true;
@@ -936,7 +939,7 @@ export class Jira {
             !created.id.trim() ||
             created.id === standardIssueId
           )
-            throw new Error(
+            throw appError(APP_ERROR_CODE,
               "The sample event create acknowledgement is invalid and its outcome is unknown. Retry recovery after Jira search indexes it.",
             );
           entry.issueId = created.id;
@@ -961,7 +964,7 @@ export class Jira {
           : setup.events.find((target) => target.event.id === event.linkedTo)
               ?.issueId;
       if (!linkTarget)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The linked sample event has no work item. Retry sample setup.",
         );
       const linked = await this.link(issue, linkTarget, linkTypeId);
@@ -987,7 +990,7 @@ export class Jira {
               !entry.removed && (entry.pending || entry.issueId !== undefined),
           )
         )
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             "Reset stopped: the standard is missing while sample event ownership is unresolved. The authoritative ledger has been retained.",
           );
         return;
@@ -996,7 +999,7 @@ export class Jira {
     }
     if (stored === undefined) {
       if (standard.properties?.["asfound-event-setup"] !== undefined)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The authoritative sample event ledger is missing. Reset cannot establish event ownership from editable Jira metadata.",
         );
       return;
@@ -1008,7 +1011,7 @@ export class Jira {
         if (!entry.pending) continue;
         const found = await this.findSample(projectId, entry.label);
         if (!found)
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             "Reset stopped: a sample event create has an unknown outcome. Wait for Jira search to index it and retry.",
           );
         assertEventOwnership(found, setup, entry);
@@ -1026,7 +1029,7 @@ export class Jira {
       if (issue) {
         assertEventOwnership(issue, setup, entry);
         if (entry.recovered)
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             `Reset stopped: recovered event ownership is unconfirmed for ${issue.key}. Verify ownership and remove only a confirmed sample event manually, or repair the mapping, then retry.`,
           );
         try {
@@ -1073,7 +1076,7 @@ export class Jira {
     const origin = new URL(project.self);
     if (origin.protocol !== "https:" || origin.username || origin.password ||
       project.id !== projectId || typeof project.key !== "string" || !project.key.trim())
-      throw new Error("The Jira space link could not be verified.");
+      throw appError(APP_ERROR_CODE, "The Jira space link could not be verified.");
     return new URL(labPath(project.key), origin.origin).href;
   }
 
@@ -1097,7 +1100,7 @@ export class Jira {
 
   async findCaseReview(projectId: string, claimLabel: string) {
     if (!/^\d+$/.test(projectId) || !/^asfound-case-review-[0-9a-f-]{36}$/.test(claimLabel))
-      throw new Error("The Jira review claim could not be verified.");
+      throw appError(APP_ERROR_CODE, "The Jira review claim could not be verified.");
     const read = jiraReader("search", "Reload the review claim and retry.");
     const result = read.object(
       await this.json<unknown>(
@@ -1113,7 +1116,7 @@ export class Jira {
     );
     const issues = read.objects(result.issues, "search.issues");
     if (issues.length > 1)
-      throw new Error("Multiple Jira work items match this review claim.");
+      throw appError(APP_ERROR_CODE, "Multiple Jira work items match this review claim.");
     if (!issues[0]) return undefined;
     return {
       ...issues[0],
@@ -1138,7 +1141,7 @@ export class Jira {
 
   async setEvidence(issueId: string, evidence: Pick<LookBackSummary, "hash">): Promise<void> {
     if (Buffer.byteLength(JSON.stringify(evidence), "utf8") > 32768)
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Calibration evidence exceeds Jira's entity-property limit.",
       );
     await this.json(
@@ -1151,7 +1154,7 @@ export class Jira {
   async setRecord(issueId: string, input: LabRecord): Promise<void> {
     const record = recordProperty(parseRecord(input));
     if (Buffer.byteLength(JSON.stringify(record), "utf8") > 32768)
-      throw new Error("Lab record exceeds Jira's entity-property limit.");
+      throw appError(APP_ERROR_CODE, "Lab record exceeds Jira's entity-property limit.");
     await this.json(
       `/rest/api/3/issue/${segment(issueId)}/properties/asfound`,
       "PUT",
@@ -1174,7 +1177,7 @@ export class Jira {
         `/rest/api/3/issue/${segment(issueId)}?fields=project&properties=asfound-self-test`,
       );
       if (!isDeepStrictEqual(property.properties?.["asfound-self-test"], value))
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The diagnostic property read did not match its write.",
         );
     } finally {
@@ -1191,7 +1194,7 @@ export class Jira {
       if (
         !isDeepStrictEqual(cleared.properties?.["asfound-self-test"], receipt)
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The diagnostic property cleanup could not be verified.",
         );
     }
@@ -1219,7 +1222,7 @@ export class Jira {
   async reconcilePrivateProperties(issueId: string, projectId: string, verifiedIssue?: JiraIssue): Promise<boolean> {
     const issue = verifiedIssue ?? await this.issue(issueId);
     if (issue.id !== issueId || issue.fields.project.id !== projectId || !issue.fields.labels.includes(SAMPLE_LABEL))
-      throw new Error("Privacy cleanup requires a verified, owned sample work item.");
+      throw appError(APP_ERROR_CODE, "Privacy cleanup requires a verified, owned sample work item.");
     const marker = issue.properties?.["asfound-containment"];
     if (marker !== undefined) {
       const object = marker && typeof marker === "object" && !Array.isArray(marker) ? marker as Record<string, unknown> : {};
@@ -1274,7 +1277,7 @@ export class Jira {
     const nextOffset = start + page.comments.length;
     const lastId = page.comments.at(-1)?.id;
     if (nextOffset < page.total && (nextOffset <= offset || !lastId))
-      throw new Error("Jira returned an incomplete privacy comment page.");
+      throw appError(APP_ERROR_CODE, "Jira returned an incomplete privacy comment page.");
     const visit = (node: AdfNode): AdfNode => {
       if (node.type === "mention" && typeof node.attrs?.id === "string") {
         if (accountId === node.attrs.id) return { type: "text", text: "Former user" };
@@ -1395,7 +1398,7 @@ export class Jira {
       record.kind !== expected.kind ||
       record.data.id !== expected.data.id
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Reset stopped: the work item no longer identifies this sample record.",
       );
     await this.json(`/rest/api/3/issue/${segment(issueId)}`, "DELETE");
@@ -1488,7 +1491,7 @@ export class Jira {
           (entry) => typeof entry === "string" && entry.trim(),
         )
       )
-        throw new Error("The Jira comment audience could not be verified.");
+        throw appError(APP_ERROR_CODE, "The Jira comment audience could not be verified.");
     }
     await this.json(
       `/rest/api/3/issue/${segment(issueId)}/comment/${segment(id)}`,
@@ -1568,7 +1571,7 @@ export class Jira {
       keys.map((name) => {
         const part = parts?.[name];
         if (part === undefined)
-          throw new Error("An evidence chunk is missing from Jira.");
+          throw appError(APP_ERROR_CODE, "An evidence chunk is missing from Jira.");
         return part;
       }),
     );

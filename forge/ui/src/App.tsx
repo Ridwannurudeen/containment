@@ -183,6 +183,8 @@ export function App({
   const containmentProblem = useRef<HTMLDivElement>(null);
   const retryNavigation = useRef<HTMLButtonElement>(null);
   const activity = useRef<HTMLParagraphElement>(null);
+  const slowTimer = useRef<ReturnType<typeof setTimeout>>();
+  const stopSlow = () => clearTimeout(slowTimer.current);
   const retryTimer = useRef<ReturnType<typeof setTimeout>>();
   const retryOrigin = useRef(false);
   const retryAttempt = useRef(0);
@@ -229,6 +231,15 @@ export function App({
           : loading
             ? loadMessage
             : status?.message));
+
+  useEffect(() => {
+    slowTimer.current = setTimeout(
+      setStorageWait,
+      8000,
+      "Still loading. The first open after install or an update can take up to 30 seconds.",
+    );
+    return () => clearTimeout(slowTimer.current);
+  }, []);
 
   useEffect(() => {
     if (busy || (status?.savedRevision === undefined && !reconcilingMeasurements))
@@ -437,6 +448,7 @@ export function App({
       if (!active.current || sequence !== requestId.current) return;
       setAutoRetrying(false);
       setStorageWait("");
+      stopSlow();
       retryAttempt.current = 0;
       const savedMeasurements = pendingMeasurementSave.current;
       if (savedMeasurements) {
@@ -534,8 +546,11 @@ export function App({
           return;
         }
         const message = loadFailure(problem, mode);
+        const platform = problem instanceof Error && problem.name === "PlatformReplyError";
         const delay =
-          mode === "panel" && message === PANEL_BUSY_RETRY_MESSAGE
+          (platform
+            ? retryAttempt.current < 2
+            : mode === "panel" && message === PANEL_BUSY_RETRY_MESSAGE)
             ? PANEL_RETRY_DELAYS[retryAttempt.current]
             : undefined;
         if (delay !== undefined) {
@@ -556,6 +571,7 @@ export function App({
               });
           }, delay);
         } else {
+          stopSlow();
           setAutoRetrying(false);
           setStorageWait("");
           retryAttempt.current = 0;
@@ -590,6 +606,7 @@ export function App({
   ) {
     const sequence = requestId.current;
     const stale = () => !active.current || sequence !== requestId.current;
+    stopSlow();
     setAutoRetrying(true);
     setStorageWait("");
     setError("");

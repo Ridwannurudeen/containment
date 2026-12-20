@@ -1,3 +1,4 @@
+import { APP_ERROR_CODE, appError } from "./app-error.ts";
 import type {
   Calibration,
   DecisionRule,
@@ -183,10 +184,10 @@ const OVERALL: Overall[] = [
 
 function object(input: unknown, fields: string[]): Record<string, unknown> {
   if (input === null || typeof input !== "object" || Array.isArray(input))
-    throw new Error("Expected a record object");
+    throw appError(APP_ERROR_CODE, "Expected a record object");
   const value = input as Record<string, unknown>;
   for (const key of Object.keys(value)) {
-    if (!fields.includes(key)) throw new Error(`Unknown field ${key}`);
+    if (!fields.includes(key)) throw appError(APP_ERROR_CODE, `Unknown field ${key}`);
   }
   return value;
 }
@@ -197,14 +198,14 @@ function text(input: unknown, field: string, maximum = 200): string {
     input.trim().length === 0 ||
     input.length > maximum
   )
-    throw new Error(`Invalid ${field}`);
+    throw appError(APP_ERROR_CODE, `Invalid ${field}`);
   return input;
 }
 
 function id(input: unknown, field: string): string {
   const value = text(input, field, 128);
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value))
-    throw new Error(`Invalid ${field}`);
+    throw appError(APP_ERROR_CODE, `Invalid ${field}`);
   return value;
 }
 
@@ -221,18 +222,18 @@ function number(input: unknown, field: string, minimum?: number): number {
     !Number.isFinite(input) ||
     (minimum !== undefined && input < minimum)
   )
-    throw new Error(`Invalid ${field}`);
+    throw appError(APP_ERROR_CODE, `Invalid ${field}`);
   return input;
 }
 
 function positive(input: unknown, field: string): number {
   const value = number(input, field, 0);
-  if (value === 0) throw new Error(`Invalid ${field}`);
+  if (value === 0) throw appError(APP_ERROR_CODE, `Invalid ${field}`);
   return value;
 }
 
 function boolean(input: unknown, field: string): boolean {
-  if (typeof input !== "boolean") throw new Error(`Invalid ${field}`);
+  if (typeof input !== "boolean") throw appError(APP_ERROR_CODE, `Invalid ${field}`);
   return input;
 }
 
@@ -242,7 +243,7 @@ function choice<T extends string>(
   field: string,
 ): T {
   if (typeof input !== "string" || !choices.includes(input as T))
-    throw new Error(`Invalid ${field}`);
+    throw appError(APP_ERROR_CODE, `Invalid ${field}`);
   return input as T;
 }
 
@@ -253,7 +254,7 @@ function at(input: unknown): string {
       value,
     );
   if (!match || !Number.isFinite(Date.parse(value)))
-    throw new Error("Invalid at: use a full ISO timestamp with timezone");
+    throw appError(APP_ERROR_CODE, "Invalid at: use a full ISO timestamp with timezone");
   const [, year, month, day, hour, minute, second] = match;
   if (
     Number(month) < 1 ||
@@ -265,7 +266,7 @@ function at(input: unknown): string {
     Number(minute) > 59 ||
     Number(second) > 59
   )
-    throw new Error("Invalid at: impossible calendar date or time");
+    throw appError(APP_ERROR_CODE, "Invalid at: impossible calendar date or time");
   return value;
 }
 
@@ -274,13 +275,13 @@ function list<T>(
   field: string,
   parse: (value: unknown) => T,
 ): T[] {
-  if (!Array.isArray(input)) throw new Error(`Invalid ${field}`);
+  if (!Array.isArray(input)) throw appError(APP_ERROR_CODE, `Invalid ${field}`);
   return input.map(parse);
 }
 
 function unique(values: string[], field: string): string[] {
   if (new Set(values).size !== values.length)
-    throw new Error(`Duplicate ${field}`);
+    throw appError(APP_ERROR_CODE, `Duplicate ${field}`);
   return values;
 }
 
@@ -288,7 +289,7 @@ function rule(input: unknown): DecisionRule {
   const value = object(input, ["kind", "guardBand"]);
   if (value.kind === "simple") {
     if (Object.hasOwn(value, "guardBand"))
-      throw new Error("Simple decision rule has no guardBand");
+      throw appError(APP_ERROR_CODE, "Simple decision rule has no guardBand");
     return { kind: "simple" };
   }
   if (value.kind === "guarded")
@@ -296,13 +297,13 @@ function rule(input: unknown): DecisionRule {
       kind: "guarded",
       guardBand: number(value.guardBand, "guardBand", 0),
     };
-  throw new Error("Invalid decision rule");
+  throw appError(APP_ERROR_CODE, "Invalid decision rule");
 }
 
 function limits(value: Record<string, unknown>) {
   const lower = number(value.lower, "lower");
   const upper = number(value.upper, "upper");
-  if (lower >= upper) throw new Error("lower must be less than upper");
+  if (lower >= upper) throw appError(APP_ERROR_CODE, "lower must be less than upper");
   return {
     lower,
     upper,
@@ -319,7 +320,7 @@ function instrument(input: unknown): Instrument {
     "instrument kind",
   );
   if (kind === "standard" && value.nominal === undefined)
-    throw new Error("A standard requires nominal");
+    throw appError(APP_ERROR_CODE, "A standard requires nominal");
   return {
     id: id(value.id, "id"),
     kind,
@@ -344,7 +345,7 @@ export function parseEvidence(input: unknown): LookBackSummary {
     "assumptions",
   ]);
   const hash = text(value.hash, "hash", 64);
-  if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid hash");
+  if (!/^[a-f0-9]{64}$/.test(hash)) throw appError(APP_ERROR_CODE, "Invalid hash");
   const calculationSemanticsVersion =
     value.calculationSemanticsVersion === undefined
       ? undefined
@@ -353,13 +354,13 @@ export function parseEvidence(input: unknown): LookBackSummary {
     calculationSemanticsVersion !== undefined &&
     !Number.isSafeInteger(calculationSemanticsVersion)
   )
-    throw new Error("Invalid calculation semantics version");
+    throw appError(APP_ERROR_CODE, "Invalid calculation semantics version");
   const countsValue = object(value.counts, OVERALL);
   const counts = Object.fromEntries(
     OVERALL.map((verdict) => {
       const count = number(countsValue[verdict], verdict, 0);
       if (!Number.isSafeInteger(count))
-        throw new Error(`Invalid count ${verdict}`);
+        throw appError(APP_ERROR_CODE, `Invalid count ${verdict}`);
       return [verdict, count];
     }),
   ) as Record<Overall, number>;
@@ -367,7 +368,7 @@ export function parseEvidence(input: unknown): LookBackSummary {
     const lot = object(inputLot, ["lot", "verdict", "measurements"]);
     const measurements = number(lot.measurements, "measurements", 0);
     if (!Number.isSafeInteger(measurements))
-      throw new Error("Invalid measurements count");
+      throw appError(APP_ERROR_CODE, "Invalid measurements count");
     return {
       lot: id(lot.lot, "lot"),
       verdict: choice(lot.verdict, OVERALL, "verdict"),
@@ -430,14 +431,14 @@ function calibration(input: unknown): Calibration {
       ? undefined
       : id(value.standardId, "standardId");
   if (standardId === instrumentId)
-    throw new Error("An instrument cannot be its own standard");
+    throw appError(APP_ERROR_CODE, "An instrument cannot be its own standard");
   const adjusted = boolean(value.adjusted, "adjusted");
   if (adjusted && standardId === undefined)
-    throw new Error("An adjusted calibration requires standardId");
+    throw appError(APP_ERROR_CODE, "An adjusted calibration requires standardId");
   if ((value.asLeft === undefined) !== (value.asLeftU === undefined))
-    throw new Error("asLeft and asLeftU must be recorded together");
+    throw appError(APP_ERROR_CODE, "asLeft and asLeftU must be recorded together");
   if (adjusted && value.asLeft === undefined)
-    throw new Error("An adjusted calibration requires asLeft and asLeftU");
+    throw appError(APP_ERROR_CODE, "An adjusted calibration requires asLeft and asLeftU");
   const timestamp = at(value.at);
   const validUntil =
     value.validUntil === undefined ? undefined : at(value.validUntil);
@@ -445,7 +446,7 @@ function calibration(input: unknown): Calibration {
     validUntil !== undefined &&
     Date.parse(validUntil) <= Date.parse(timestamp)
   )
-    throw new Error("Calibration validUntil must be after its timestamp");
+    throw appError(APP_ERROR_CODE, "Calibration validUntil must be after its timestamp");
   return {
     id: id(value.id, "id"),
     instrumentId,
@@ -484,7 +485,7 @@ function lot(input: unknown): Lot {
     ),
     "instrumentIds",
   );
-  if (instrumentIds.length === 0) throw new Error("A lot requires instruments");
+  if (instrumentIds.length === 0) throw appError(APP_ERROR_CODE, "A lot requires instruments");
   const specifications = list(
     value.specifications,
     "specifications",
@@ -499,7 +500,7 @@ function lot(input: unknown): Lot {
       ]);
       const instrumentId = id(spec.instrumentId, "instrumentId");
       if (!instrumentIds.includes(instrumentId))
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Specification references an instrument outside the lot",
         );
       return {
@@ -514,7 +515,7 @@ function lot(input: unknown): Lot {
     "specifications",
   );
   if (specifications.length !== instrumentIds.length)
-    throw new Error("Every lot instrument requires a specification");
+    throw appError(APP_ERROR_CODE, "Every lot instrument requires a specification");
   return {
     id: id(value.id, "id"),
     customer: text(value.customer, "customer"),
@@ -527,9 +528,9 @@ function lot(input: unknown): Lot {
 export function parseRecord(input: unknown): LabRecord {
   const value = object(input, ["version", "kind", "sample", "data"]);
   if (value.version !== 1)
-    throw new Error("Unsupported asfound property version");
+    throw appError(APP_ERROR_CODE, "Unsupported asfound property version");
   if (value.sample !== true)
-    throw new Error("Record does not belong to the sample lab");
+    throw appError(APP_ERROR_CODE, "Record does not belong to the sample lab");
   switch (value.kind) {
     case "instrument":
       return {
@@ -548,7 +549,7 @@ export function parseRecord(input: unknown): LabRecord {
     case "lot":
       return { version: 1, kind: "lot", sample: true, data: lot(value.data) };
     default:
-      throw new Error("Unsupported asfound property kind");
+      throw appError(APP_ERROR_CODE, "Unsupported asfound property kind");
   }
 }
 
@@ -605,11 +606,11 @@ export function parseCheck(input: unknown): AcceptedCheck {
       ? undefined
       : id(value.referenceId, "referenceId");
   if (instrumentId === referenceId)
-    throw new Error("An instrument cannot be its own reference");
+    throw appError(APP_ERROR_CODE, "An instrument cannot be its own reference");
   let assessment: AcceptedCheck["assessment"];
   if (value.assessment !== undefined) {
     if (referenceId === undefined)
-      throw new Error("An accepted assessment requires referenceId");
+      throw appError(APP_ERROR_CODE, "An accepted assessment requires referenceId");
     const recorded = object(value.assessment, [
       "calibrationId",
       "checkStability",
@@ -644,12 +645,12 @@ function boundedCheck(check: Omit<InterimCheck, "id">): void {
   for (const field of ["value", "U", "k", "lower", "upper", "point"] as const) {
     const value = check[field];
     if (value !== undefined && Math.abs(value) > 1e12)
-      throw new Error(`Invalid ${field}: maximum magnitude is 1e12`);
+      throw appError(APP_ERROR_CODE, `Invalid ${field}: maximum magnitude is 1e12`);
   }
   if (check.k !== undefined && check.k < 1e-12)
-    throw new Error("Invalid k: minimum coverage factor is 1e-12");
+    throw appError(APP_ERROR_CODE, "Invalid k: minimum coverage factor is 1e-12");
   if (check.point !== undefined && check.point < 1e-12)
-    throw new Error("Invalid point: minimum comparison load is 1e-12");
+    throw appError(APP_ERROR_CODE, "Invalid point: minimum comparison load is 1e-12");
 }
 
 export function parseCheckProposal(input: unknown): CheckProposal {
@@ -668,7 +669,7 @@ export function parseCheckProposal(input: unknown): CheckProposal {
   const instrumentId = id(value.instrumentId, "instrumentId");
   const referenceId = id(value.referenceId, "referenceId");
   if (instrumentId === referenceId)
-    throw new Error("An instrument cannot be its own reference");
+    throw appError(APP_ERROR_CODE, "An instrument cannot be its own reference");
   const proposal = {
     instrumentId,
     referenceId,
@@ -694,7 +695,7 @@ export function parseWhatIf(input: unknown): WhatIfInput {
   const error =
     value.error === undefined ? undefined : number(value.error, "error");
   if (error !== undefined && Math.abs(error) > 1e12)
-    throw new Error("Invalid error: maximum magnitude is 1e12");
+    throw appError(APP_ERROR_CODE, "Invalid error: maximum magnitude is 1e12");
   let check: InterimCheck | undefined;
   if (value.check !== undefined) {
     const row = object(value.check, [
@@ -732,7 +733,7 @@ export function parseWhatIf(input: unknown): WhatIfInput {
 
 function statusList(input: unknown, field: string): string[] {
   if (!Array.isArray(input) || input.length > 50)
-    throw new Error(`Invalid ${field}`);
+    throw appError(APP_ERROR_CODE, `Invalid ${field}`);
   const seen = new Set<string>();
   const result: string[] = [];
   for (const item of input) {

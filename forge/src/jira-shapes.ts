@@ -1,3 +1,4 @@
+import { markDeliberate } from "./app-error.ts";
 /**
  * Tolerant readers for Jira response shapes. Valid payloads pass unchanged;
  * a wrong shape fails with the field path instead of an anonymous parse error.
@@ -112,7 +113,12 @@ export class ShapeReader {
 }
 
 /** A fixed, value-free message for a release validator invocation shape Jira sent wrongly. */
-export class ReleaseValidatorPayloadError extends Error {}
+export class ReleaseValidatorPayloadError extends Error {
+  constructor(message: string) {
+    super(message);
+    markDeliberate(this);
+  }
+}
 
 function payloadField(value: unknown, path: string): JsonObject {
   if (value === null || typeof value !== "object" || Array.isArray(value))

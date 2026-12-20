@@ -1,3 +1,4 @@
+import { APP_ERROR_CODE, appError, engineCalculation, markDeliberate } from "./app-error.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { guardBandFits } from "../../shared/decimal.ts";
@@ -77,7 +78,7 @@ import {
   type EvidenceText,
 } from "./evidence-comment.ts";
 import { handoffReceipt } from "./evidence-handoff.ts";
-import { EvidenceUnavailable, unavailableOnsets, verifyOnsetSources } from "./read-auth.ts";
+import { evidenceError, EvidenceUnavailable, unavailableOnsets, verifyOnsetSources } from "./read-auth.ts";
 import { onsetKey } from "./onset-key.ts";
 import {
   correctionSide,
@@ -455,7 +456,8 @@ export function labView(snapshot: LabSnapshot): LabView {
             return [
               {
                 failureId: failure.id,
-                report: reports?.get(failure.id) ?? reportForCalibration(
+                report: reports?.get(failure.id) ?? engineCalculation(
+                  reportForCalibration,
                   snapshot.lab,
                   calibration,
                   snapshot.settings.policy,
@@ -463,12 +465,13 @@ export function labView(snapshot: LabSnapshot): LabView {
               },
             ];
           } catch (error: unknown) {
+            const mapped = evidenceError(error);
             return [
               {
                 failureId: failure.id,
                 error:
-                  error instanceof Error
-                    ? error.message
+                  mapped instanceof Error
+                    ? mapped.message
                     : "The look-back could not be computed.",
               },
             ];
@@ -632,7 +635,7 @@ const proposalHash = (proposal: CheckProposal) =>
 
 export function assertFiniteEvidence(value: unknown): void {
   if (typeof value === "number" && !Number.isFinite(value))
-    throw new Error(
+    throw appError(APP_ERROR_CODE,
       "The proposed metrology produces non-finite evidence. Check its uncertainty, coverage and comparison load.",
     );
   if (value && typeof value === "object")
@@ -654,13 +657,13 @@ export function validateLabEdit({
         record.data.specifications.some(invalidGuardBand),
     )
   )
-    throw new Error(GUARD_BAND_REPAIR);
-  validateCalibrations(lab);
+    throw appError(APP_ERROR_CODE, GUARD_BAND_REPAIR);
+  engineCalculation(validateCalibrations, lab);
   const validationLab = keepReportsFor ? labWithDistinctReadings(lab) : lab;
   const reports = new Map<string, LookBackReport>();
   for (const calibration of lab.calibrations) {
     const keep = !keepReportsFor || keepReportsFor.has(calibration.id);
-    const report = reportForCalibration(keep ? lab : validationLab, calibration, settings.policy);
+    const report = engineCalculation(reportForCalibration, keep ? lab : validationLab, calibration, settings.policy);
     assertFiniteEvidence(report);
     if (keep) reports.set(calibration.id, report);
   }
@@ -709,7 +712,12 @@ function byId(a: { id: string }, b: { id: string }): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-class NotebookConflictError extends Error {}
+class NotebookConflictError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    markDeliberate(this);
+  }
+}
 
 /** Orders a lab's records for calculation, so report hashes do not depend on storage order. */
 export function orderForCalculation(lab: Lab): void {
@@ -868,7 +876,7 @@ export class LabService {
     const get = this.db.getSampleEvents?.bind(this.db);
     const put = this.db.putSampleEvents?.bind(this.db);
     if (!get || !put)
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "SQL event ownership storage is unavailable. No event work items were changed.",
       );
     return {
@@ -886,7 +894,7 @@ export class LabService {
 
   async settings(site: string): Promise<SiteSettings> {
     const settings = await this.db.getSettings(site);
-    if (!settings) throw new Error(SETUP_REQUIRED);
+    if (!settings) throw appError(APP_ERROR_CODE, SETUP_REQUIRED);
     return settings;
   }
 
@@ -907,16 +915,16 @@ export class LabService {
         userLeaseWaitMs(started, this.leaseWaitMs),
       ))
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Lab setup or another operation is running; retry shortly.",
       );
     try {
       if (await this.db.isResetting(site))
-        throw new Error("Finish the sample reset before changing settings.");
+        throw appError(APP_ERROR_CODE, "Finish the sample reset before changing settings.");
       const previous = await this.db.getSettings(site);
       // Check under the same lease that serializes settings writes.
       if (expectedVersion !== settingsVersion(previous))
-        throw new Error(SETTINGS_CHANGED);
+        throw appError(APP_ERROR_CODE, SETTINGS_CHANGED);
       const input =
         value !== null && typeof value === "object" && !Array.isArray(value)
           ? Object.fromEntries(
@@ -932,7 +940,7 @@ export class LabService {
         settings.releaseStatusIds = previous.releaseStatusIds;
       const project = await this.jira.project(settings.projectId);
       if (project.projectTypeKey !== "software")
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Choose a Jira software space.",
         );
       if (
@@ -940,7 +948,7 @@ export class LabService {
           (type) => type.id === settings.issueTypeId && !type.subtask,
         )
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Choose an existing non-subtask work-item type in this software space.",
         );
       if (
@@ -948,7 +956,7 @@ export class LabService {
           (type) => type.id === settings.linkTypeId,
         )
       )
-        throw new Error("Choose an existing work-item link type.");
+        throw appError(APP_ERROR_CODE, "Choose an existing work-item link type.");
       const records = await this.db.listRecords(site);
       if (
         (records.length || (await this.db.isSampleCreating(site))) &&
@@ -958,7 +966,7 @@ export class LabService {
           previous.linkTypeId !== settings.linkTypeId ||
           previous.recordsMode !== settings.recordsMode)
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Reset the existing sample before changing its space, types or record storage mode.",
         );
       // The sample hold is bound to the evidence in between its two Create
@@ -969,7 +977,7 @@ export class LabService {
         (previous.policy !== settings.policy ||
           previous.releaseStatus !== settings.releaseStatus)
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Finish creating the sample lab before changing the policy or release status.",
         );
       await this.db.saveSettings(site, settings);
@@ -994,15 +1002,15 @@ export class LabService {
     const owner = randomUUID();
     const cooldownLease = "sample-create-rate-limit";
     if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Sample setup is already running. Retry after it finishes.",
       );
     try {
       const settings = await this.settings(site);
       if (expectedSettingsVersion !== undefined && expectedSettingsVersion !== settingsVersion(settings))
-        throw new Error(SETTINGS_CHANGED);
+        throw appError(APP_ERROR_CODE, SETTINGS_CHANGED);
       if (await this.db.isResetting(site))
-        throw new Error("Finish the sample reset before creating it again.");
+        throw appError(APP_ERROR_CODE, "Finish the sample reset before creating it again.");
       const activeOperation = await this.db.getSampleOperation(site);
       const optionalSetup = request && "operation" in request && request.optionalSetup;
       if (
@@ -1012,7 +1020,7 @@ export class LabService {
           ? activeOperation || request.operation !== await this.db.getSampleOperation(site, true)
           : request.operation !== activeOperation)
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "This sample setup is no longer active. Reload to check the current sample.",
         );
       if (
@@ -1020,12 +1028,12 @@ export class LabService {
         "projectId" in request &&
         request.projectId !== settings.projectId
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The saved software space changed. Reload before creating the sample lab.",
         );
       const cooldown = await this.db.leaseSecondsRemaining(site, cooldownLease);
       if (cooldown > 0)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           `Jira's rate limit is still active. Retry Create sample lab in ${cooldown} seconds.`,
         );
       const existing = await this.db.listRecords(site);
@@ -1033,7 +1041,7 @@ export class LabService {
       if (optionalSetup) {
         const sample = SAMPLES["mass-v3"];
         if (savedChoice !== "mass-v3")
-          throw new Error("Reload Setup to confirm the current mass-v3 sample.");
+          throw appError(APP_ERROR_CODE, "Reload Setup to confirm the current mass-v3 sample.");
         const snapshot = await this.readSnapshot(site);
         await verifySnapshot?.(snapshot);
         const failure = snapshot.failures.find(({ id }) => id === sample.failureId);
@@ -1041,14 +1049,14 @@ export class LabService {
           !failure || !matchesFixtureEvidence(snapshot, failure.issueId) ||
           !matchesFixtureCalibration(await this.jira.issue(failure.issueId), settings.projectId, failure.issueId)
         )
-          throw new Error("Only the fictional mass-v3 sample supports optional setup. Review the current evidence in Look-back.");
+          throw appError(APP_ERROR_CODE, "Only the fictional mass-v3 sample supports optional setup. Review the current evidence in Look-back.");
         const message = await this.advanceSampleFixtures(site, settings, existing, sample, snapshot);
         return message
           ? { done: false, message, operation: request.operation }
           : { done: true, message: "Optional sample setup complete." };
       }
       if (savedChoice && !Object.hasOwn(SAMPLES, savedChoice))
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The saved sample is unavailable. Reset the sample lab before choosing another.",
         );
       const savedSample = savedChoice
@@ -1060,18 +1068,18 @@ export class LabService {
         request.repair &&
         (!existing.length || requested !== savedSample)
       )
-        throw new Error("This saved sample is no longer available to repair.");
+        throw appError(APP_ERROR_CODE, "This saved sample is no longer available to repair.");
       const sample = requested ?? savedSample;
       const sampleId = Object.entries(SAMPLES).find(
         ([, value]) => value.failureId === sample.failureId,
       )?.[0];
-      if (!sampleId) throw new Error("Choose a registered sample lab.");
+      if (!sampleId) throw appError(APP_ERROR_CODE, "Choose a registered sample lab.");
       if (
         sampleId === "thermal" &&
         this.sample !== SAMPLES.thermal &&
         !this.optional.includes("thermal")
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "This sample is no longer available for Create. Use Reset sample lab to choose an available sample.",
         );
       if (
@@ -1080,13 +1088,13 @@ export class LabService {
         this.holdsAnotherSample(existing, sample)
       ) {
         await this.recoverLostCreates(site, settings, existing);
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The notebook holds records of another sample. Reset sample lab, then create it again.",
         );
       }
       if (existing.length === 0) {
         const earlierRefusal = await this.earlierSampleRefusal(settings);
-        if (earlierRefusal) throw new Error(earlierRefusal);
+        if (earlierRefusal) throw appError(APP_ERROR_CODE, earlierRefusal);
       }
       const operationId = activeOperation ?? owner;
       if (!activeOperation)
@@ -1133,7 +1141,7 @@ export class LabService {
             issueKey = found.key;
           } else {
             if (previous && !previous.ready)
-              throw new Error(
+              throw appError(APP_ERROR_CODE,
                 "A previous work-item create has an unknown outcome. Wait for Jira search to index it and retry Create sample lab before resetting.",
               );
             // A definitive Jira refusal has no Jira side effect: release the
@@ -1203,7 +1211,7 @@ export class LabService {
                 entry.record.data.id === target,
             );
             if (!mapped?.issueId)
-              throw new Error(
+              throw appError(APP_ERROR_CODE,
                 `Create the instrument ${target} before its calibration or lot.`,
               );
             await this.jira.link(issue, mapped.issueId, settings.linkTypeId);
@@ -1232,7 +1240,7 @@ export class LabService {
             entry.record.data.id === instrumentId,
         );
         if (!standard?.issueId)
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             "The event standard has no work item. Retry sample setup.",
           );
         const event = await this.jira.seedEvents(
@@ -1263,7 +1271,7 @@ export class LabService {
                 entry.record.kind === "lot" && entry.record.data.id === row.lot,
             );
             if (!lot?.issueId)
-              throw new Error(`Lot ${row.lot} has no work item.`);
+              throw appError(APP_ERROR_CODE, `Lot ${row.lot} has no work item.`);
             return { lotIssueId: lot.issueId, row };
           }),
       );
@@ -1340,7 +1348,7 @@ export class LabService {
         : "";
       if (!hold || unfinishedFixture) {
         if (hold?.signer)
-          throw new Error("The person who started approving this hold must finish its interrupted approval.");
+          throw appError(APP_ERROR_CODE, "The person who started approving this hold must finish its interrupted approval.");
         const current = await startFixtureHold(
           deps,
           site,
@@ -1352,7 +1360,7 @@ export class LabService {
           return `Bound the sample hold on lot ${FIXTURE_HOLD_LOT} to the current look-back.`;
         if (unfinishedFixture) {
           if (!current || !(await finishFixtureHold(deps, site, current, failure.issueKey, settings.projectId)))
-            throw new Error(
+            throw appError(APP_ERROR_CODE,
               `${upgradeReason}Open the source Look-back and use Repair hold on lot ${FIXTURE_HOLD_LOT}, then resume sample setup.`,
             );
           return `Placed the hold on lot ${FIXTURE_HOLD_LOT} as the fictional sample technician, so you can approve it.`;
@@ -1411,7 +1419,7 @@ export class LabService {
   > {
     const owner = randomUUID();
     if (!(await this.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
-      throw new Error("Sample setup or reset is already running.");
+      throw appError(APP_ERROR_CODE, "Sample setup or reset is already running.");
     try {
       const settings = await this.settings(site);
       let existing = await this.db.listRecords(site);
@@ -1422,7 +1430,7 @@ export class LabService {
       ]);
       if (request && "operation" in request) {
         if (!resetting || request.operation !== generation)
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             "This sample reset is no longer active. Reload to check the current sample.",
           );
       } else if (
@@ -1431,14 +1439,14 @@ export class LabService {
           (!resetting && !generation && !existing.length) ||
           request.generation !== (generation ?? legacyResetGeneration(existing)))
       ) {
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The sample lab changed. Reload and confirm Reset for the current sample lab.",
         );
       }
       const operation = (resetting && generation) || owner;
       const expected = sampleIdentities();
       if (existing.some((entry) => !expected.has(identity(entry.record))))
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Reset stopped: the notebook contains records outside the app's samples.",
         );
       if (existing.some((entry) => !entry.issueId && !entry.ready)) {
@@ -1450,7 +1458,7 @@ export class LabService {
             verify && (async (entry) => { await verify(settings, [entry]); }),
           );
         if (existing.some((entry) => !entry.issueId && !entry.ready))
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             recover
               ? "Reset stopped: a work-item create has an unknown outcome. Wait for Jira search to index it, then retry Reset sample lab."
               : "Reset stopped: a work-item create has an unknown outcome. Retry Create sample lab to recover its issue id before resetting.",
@@ -1671,7 +1679,7 @@ export class LabService {
         found.fields.project.id !== settings.projectId ||
         !found.fields.labels.includes(SAMPLE_LABEL))
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "A sample identity is already used by another work item. Resolve it before retrying setup.",
       );
     return found;
@@ -1730,7 +1738,7 @@ export class LabService {
           !(allowPendingMirrors && pendingMirror(entry, settings)),
       )
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Finish creating the sample lab before running a look-back.",
       );
     const items = await Promise.all(
@@ -1740,13 +1748,13 @@ export class LabService {
             ? (issues?.get(entry.issueId) ?? (await readIssue(entry.issueId)))
             : undefined;
           if (issue && issue.fields.project.id !== settings.projectId)
-            throw new Error(
+            throw appError(APP_ERROR_CODE,
               "A lab record has moved. Repair its mapping before running.",
             );
           return { record: entry.record, issue };
         }
         if (!entry.issueId)
-          throw new Error("A lab record has no Jira work item.");
+          throw appError(APP_ERROR_CODE, "A lab record has no Jira work item.");
         const issue =
           issues?.get(entry.issueId) ?? (await readIssue(entry.issueId));
         const record = parseRecord(issue.properties?.asfound);
@@ -1754,12 +1762,12 @@ export class LabService {
           issue.fields.project.id !== settings.projectId ||
           identity(record) !== identity(entry.record)
         )
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             "A lab record has moved or its identity changed. Repair its mapping before running.",
           );
         if (record.kind === "lot" && entry.record.kind === "lot" &&
           record.data.customer !== PRIVATE_LOT_CUSTOMER && record.data.customer !== entry.record.data.customer)
-          throw new Error("Resolve the legacy Jira lot customer conflict before opening current evidence.");
+          throw appError(APP_ERROR_CODE, "Resolve the legacy Jira lot customer conflict before opening current evidence.");
         return {
           record:
             record.kind === "lot" && entry.record.kind === "lot"
@@ -1771,7 +1779,7 @@ export class LabService {
     );
     const conflicts = await this.db.lotCustomerConflicts(site);
     if (items.some(({ record, issue }) => record.kind === "lot" && issue && conflicts.has(issue.id)))
-      throw new Error("Resolve the legacy Jira lot customer conflict before opening current evidence.");
+      throw appError(APP_ERROR_CODE, "Resolve the legacy Jira lot customer conflict before opening current evidence.");
     if (settings.recordsMode === "jira") {
       for (const { record, issue } of items) {
         for (const target of targets(record)) {
@@ -1788,7 +1796,7 @@ export class LabService {
                 link.outwardIssue?.id === parent.issue!.id,
             )
           )
-            throw new Error(
+            throw appError(APP_ERROR_CODE,
               `Missing issue link from ${record.data.id} to instrument ${target}. Repair the link before running.`,
             );
         }
@@ -1815,7 +1823,7 @@ export class LabService {
         lot.record.kind !== "lot" ||
         !lot.record.data.instrumentIds.includes(row.instrumentId)
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           `Measurement ${row.id} has no matching lot/instrument record.`,
         );
       const specification = lot.record.data.specifications.find(
@@ -1834,7 +1842,7 @@ export class LabService {
             (invalidGuardBand(specification) || invalidGuardBand(row))
           ))
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           `Lot ${row.lot} specification conflicts with recorded release evidence. Repair the lot specification or its measurement records before running.`,
         );
       row.customer = lot.record.data.customer;
@@ -1849,7 +1857,7 @@ export class LabService {
         (expected) => !lab.checks?.some((row) => row.id === expected.id),
       )
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Finish creating the sample measurements and checks before running a look-back.",
       );
     orderForCalculation(lab);
@@ -1914,7 +1922,7 @@ export class LabService {
     display = false,
   ): Promise<LabSnapshot> {
     if (await this.db.isResetting(site))
-      throw new Error("Finish the sample reset before opening the lab.");
+      throw appError(APP_ERROR_CODE, "Finish the sample reset before opening the lab.");
     const settings = await this.settings(site);
     const notebook = await this.notebook(
       site,
@@ -1945,7 +1953,8 @@ export class LabService {
           )
         : [],
     );
-    validateCalibrations(
+    engineCalculation(
+      validateCalibrations,
       guardBandRepairs.length
         ? {
             ...notebook.lab,
@@ -2005,7 +2014,7 @@ export class LabService {
     await access?.verifySnapshot(snapshot);
     const firstPage = cursor?.startsWith("0.");
     if (firstPage && cursor !== `0.${snapshot.revision}`)
-      throw new Error("Stored evidence changed. Refresh the panel and retry.");
+      throw appError(APP_ERROR_CODE, "Stored evidence changed. Refresh the panel and retry.");
     const view = this.panelSnapshot(snapshot, issueId, true);
     if (snapshot.unavailableOnsetIds?.length || view.onsetRecovery)
       return {
@@ -2306,7 +2315,7 @@ export class LabService {
       issueId,
     ).report;
     if (!report)
-      throw new Error("Open a failed Calibration to investigate it.");
+      throw appError(APP_ERROR_CODE, "Open a failed Calibration to investigate it.");
     const standard = snapshot.records.find(
       (entry) =>
         entry.record.kind === "instrument" &&
@@ -2320,7 +2329,7 @@ export class LabService {
         root.id !== standard.issueId ||
         root.fields.project.id !== snapshot.settings.projectId
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The standard moved outside the configured software space.",
         );
       const links = [
@@ -2334,7 +2343,7 @@ export class LabService {
         ),
       ];
       if (links.length > 200)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The standard has too many context links. Narrow its linked context before investigating.",
         );
       const from = report.exposures.find(
@@ -2494,7 +2503,7 @@ export class LabService {
         item.id !== mapped.issueId ||
         item.fields.project.id !== snapshot.settings.projectId
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "A proposal item is outside the configured software space.",
         );
       if (!item.fields.labels.includes(CHECK_PROPOSAL_LABEL)) continue;
@@ -2502,7 +2511,7 @@ export class LabService {
         item.properties?.["asfound-check-proposal"],
       );
       if (proposal.instrumentId !== mapped.record.data.id)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The check proposal identifies a different instrument.",
         );
       const hash = proposalHash(proposal);
@@ -2546,7 +2555,7 @@ export class LabService {
     const options = parseWhatIf(input);
     const snapshot = await this.readSnapshot(site);
     await verifySnapshot?.(snapshot);
-    if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
+    if (snapshot.guardBandRepairs?.length) throw appError(APP_ERROR_CODE, GUARD_BAND_REPAIR);
     const failure = snapshot.failures.find(
       (entry) => entry.issueId === issueId,
     );
@@ -2554,7 +2563,7 @@ export class LabService {
       (entry) => entry.id === failure?.id,
     );
     if (!original || snapshot.records.some((entry) => !entry.ready))
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Open a ready failed Calibration to preview its evidence.",
       );
     const calibration = {
@@ -2567,7 +2576,8 @@ export class LabService {
         entry.id === calibration.id ? calibration : entry,
       ),
     };
-    const baseline = reportForCalibration(
+    const baseline = engineCalculation(
+      reportForCalibration,
       lab,
       calibration,
       snapshot.settings.policy,
@@ -2577,7 +2587,8 @@ export class LabService {
       snapshot.lab.checks as AcceptedCheck[] | undefined
     )?.some((check) => check.assessment?.calibrationId === calibration.id);
     const ranking = options.check
-      ? rankChecks(
+      ? engineCalculation(
+          rankChecks,
           {
             ...lab,
             calibrations: lab.calibrations.filter(
@@ -2598,7 +2609,8 @@ export class LabService {
         )
       : [];
     const report = options.check
-      ? reportForCalibration(
+      ? engineCalculation(
+          reportForCalibration,
           { ...lab, checks: [...(lab.checks ?? []), options.check] },
           calibration,
           snapshot.settings.policy,
@@ -2630,10 +2642,10 @@ export class LabService {
         userLeaseWaitMs(started, this.leaseWaitMs),
       ))
     )
-      throw new Error("Another lab operation is running. Retry shortly.");
+      throw appError(APP_ERROR_CODE, "Another lab operation is running. Retry shortly.");
     try {
       if (await this.db.isSampleCreating(site))
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Finish creating the sample lab before accepting its proposal.",
         );
       const snapshot = await this.readSnapshot(site);
@@ -2647,7 +2659,7 @@ export class LabService {
           entry.record.kind === "instrument",
       );
       if (!failure || !instrument)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Choose a mapped instrument proposal and failed Calibration.",
         );
       await authorize(issueId);
@@ -2658,7 +2670,7 @@ export class LabService {
         item.fields.project.id !== snapshot.settings.projectId ||
         !item.fields.labels.includes(CHECK_PROPOSAL_LABEL)
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Reload the current instrument proposal before accepting it.",
         );
       const proposal = parseCheckProposal(
@@ -2668,7 +2680,7 @@ export class LabService {
         proposal.instrumentId !== instrument.record.data.id ||
         proposalHash(proposal) !== hash
       )
-        throw new Error("The proposal changed. Reload before accepting it.");
+        throw appError(APP_ERROR_CODE, "The proposal changed. Reload before accepting it.");
       const check: AcceptedCheck = {
         id: `check-${hash}`,
         ...proposal,
@@ -2680,11 +2692,11 @@ export class LabService {
         (entry) => entry.id === check.id,
       );
       if (existing && canonical(existing) !== canonical(check))
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "This reading was accepted with a different assessment choice. Reload its evidence.",
         );
       if (!existing && snapshot.revision !== revision)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "The lab changed. Reload before accepting the proposal.",
         );
       if (!existing)
@@ -2723,7 +2735,7 @@ export class LabService {
               ),
             ) !== hash
           )
-            throw new Error(
+            throw appError(APP_ERROR_CODE,
               "The proposal changed. Reload before accepting it.",
             );
         },
@@ -2731,7 +2743,7 @@ export class LabService {
       await verifySnapshot?.(fresh);
       const report = await this.runUnderLease(site, issueId, verifySnapshot);
       if (!report)
-        throw new Error("The failed Calibration changed. Reload its evidence.");
+        throw appError(APP_ERROR_CODE, "The failed Calibration changed. Reload its evidence.");
       const confirmed = await this.readSnapshot(site);
       await verifySnapshot?.(confirmed);
       return { report, revision: confirmed.revision };
@@ -2773,7 +2785,7 @@ export class LabService {
       if (error instanceof JiraError && error.status === 429) throw error;
       signal?.throwIfAborted();
       if (error instanceof JiraError && (error.status === 408 || error.status >= 500))
-        throw new Error("Jira could not verify stored evidence. Retry stored evidence.");
+        throw appError(APP_ERROR_CODE, "Jira could not verify stored evidence. Retry stored evidence.");
       // An unreadable or malformed Jira source cannot authorize a stored copy.
       return undefined;
     }
@@ -2829,7 +2841,7 @@ export class LabService {
         start % PANEL_RECEIPTS_PER_PAGE !== 0 ||
         !current.size)
     )
-      throw new Error("Stored evidence changed. Refresh the panel and retry.");
+      throw appError(APP_ERROR_CODE, "Stored evidence changed. Refresh the panel and retry.");
     const end = Math.min(start + PANEL_RECEIPTS_PER_PAGE, receipts.length);
     for (let offset = start; offset < end; offset += PANEL_RECEIPT_CONCURRENCY) {
       signal.throwIfAborted();
@@ -2888,7 +2900,7 @@ export class LabService {
           } catch (error: unknown) {
             if (error instanceof JiraError && error.status === 429) throw error;
             if (error instanceof JiraError && (error.status === 408 || error.status >= 500))
-              throw new Error("Jira could not verify stored evidence. Retry stored evidence.");
+              throw appError(APP_ERROR_CODE, "Jira could not verify stored evidence. Retry stored evidence.");
             // Restricted and absent comments grant no access to SQL identities.
           }
         }
@@ -2923,7 +2935,7 @@ export class LabService {
           ),
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => {
-              const error = new Error("Stored evidence took too long to verify. Refresh the panel and retry.");
+              const error = appError(APP_ERROR_CODE, "Stored evidence took too long to verify. Refresh the panel and retry.");
               controller.abort(error);
               reject(error);
             }, PANEL_EVIDENCE_TIMEOUT_MS);
@@ -3077,7 +3089,7 @@ export class LabService {
     )
       throw new EvidenceUnavailable();
     if (!input)
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "This stored evidence is no longer available. Refresh the panel.",
       );
     return input;
@@ -3098,7 +3110,7 @@ export class LabService {
     )
       throw new EvidenceUnavailable();
     if (!run)
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "This stored evidence is no longer available. Refresh the panel.",
       );
     return summary(run.report);
@@ -3109,9 +3121,9 @@ export class LabService {
   }
 
   private panelSnapshot(snapshot: LabSnapshot, issueId: string, allowOnsetRecovery = false): PanelSnapshot {
-    if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
+    if (snapshot.guardBandRepairs?.length) throw appError(APP_ERROR_CODE, GUARD_BAND_REPAIR);
     if (snapshot.records.some((entry) => !entry.ready))
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Finish saving the pending failed calibration on the Lab page before opening its look-back.",
       );
     const failure = snapshot.failures.find(
@@ -3127,7 +3139,7 @@ export class LabService {
         reports = Object.fromEntries(
           (["step", "linear", "bounded"] as Model[]).map((policy) => [
             policy,
-            reportForCalibration(snapshot.lab, calibration, policy),
+            engineCalculation(reportForCalibration, snapshot.lab, calibration, policy),
           ]),
         ) as Record<Model, LookBackReport>;
     } catch (error) {
@@ -3171,7 +3183,7 @@ export class LabService {
     let issueKey = found?.key;
     if (!found) {
       if (pendingMirror(previous, settings))
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "A previous work-item create has an unknown outcome. Wait for Jira search to index it and save this pending calibration again.",
         );
       await this.db.putRecord(site, record, undefined, undefined, false);
@@ -3207,7 +3219,7 @@ export class LabService {
       issue.fields.project.id !== settings.projectId ||
       !issue.fields.labels.includes(SAMPLE_LABEL)
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "The new failure item does not identify this lab record. Repair it before retrying the save.",
       );
     if (canonical(property) !== canonical(record))
@@ -3369,7 +3381,7 @@ export class LabService {
     const confirmation = rows && onMeasurementsSaved?.();
     const checkDeadline = () => {
       if (confirmation && (confirmation.expired || Date.now() >= confirmation.deadline))
-        throw new Error("Measurement confirmation timed out.");
+        throw appError(APP_ERROR_CODE, "Measurement confirmation timed out.");
     };
     let fresh: LabSnapshot;
     try {
@@ -3746,7 +3758,7 @@ export class LabService {
         userLeaseWaitMs(started, this.leaseWaitMs),
       ))
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Lab setup or another operation is running; retry shortly.",
       );
     try {
@@ -3757,19 +3769,19 @@ export class LabService {
         (entry) => identity(entry.record) === identity(record),
       );
       if (!mapped)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Choose an existing lab record; its identity cannot change.",
         );
       if (record.kind === "lot") {
         if (revision !== snapshot.revision)
-          throw new Error("The lab changed. Reload before saving your edit.");
+          throw appError(APP_ERROR_CODE, "The lab changed. Reload before saving your edit.");
         if (
           mapped.record.kind !== "lot" ||
           !snapshot.guardBandRepairs?.some(
             (repair) => repair.lotId === record.data.id,
           )
         )
-          throw new Error("Edit an instrument or calibration on the Lab page.");
+          throw appError(APP_ERROR_CODE, "Edit an instrument or calibration on the Lab page.");
         const permitted = structuredClone(mapped.record);
         for (const specification of permitted.data.specifications) {
           if (
@@ -3783,13 +3795,13 @@ export class LabService {
             (entry) => entry.instrumentId === specification.instrumentId,
           );
           if (proposed?.decisionRule.kind !== "guarded")
-            throw new Error(
+            throw appError(APP_ERROR_CODE,
               "Repair the affected guard band while retaining the recorded limits and guarded decision rule.",
             );
           specification.decisionRule = proposed.decisionRule;
         }
         if (canonical(permitted) !== canonical(record))
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             "Repair only the affected guard band. Retain the lot identity, shipment, customer, instruments and other release specifications.",
           );
         const rows = snapshot.lab.measurements
@@ -3823,16 +3835,16 @@ export class LabService {
           site, snapshot, verifySnapshot, record, rows, authorizeMirror,
         );
       }
-      if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
+      if (snapshot.guardBandRepairs?.length) throw appError(APP_ERROR_CODE, GUARD_BAND_REPAIR);
       if (pendingMirror(mapped, snapshot.settings)) {
         if (canonical(record) !== canonical(mapped.record))
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             "Finish saving the exact pending calibration before changing its data.",
           );
       } else if (revision !== snapshot.revision)
-        throw new Error("The lab changed. Reload before saving your edit.");
+        throw appError(APP_ERROR_CODE, "The lab changed. Reload before saving your edit.");
       if (canonical(targets(mapped.record)) !== canonical(targets(record)))
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Calibration instrument and standard links cannot change in this editor.",
         );
       if (
@@ -3856,7 +3868,7 @@ export class LabService {
               entry.record.data.instrumentIds.includes(record.data.id),
           ))
       )
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           `Cannot change unit for ${record.data.id}: historical evidence uses ${mapped.record.data.unit}.`,
         );
       mapped.record = record;
@@ -3914,7 +3926,7 @@ export class LabService {
         userLeaseWaitMs(started, this.leaseWaitMs),
       ))
     )
-      throw new Error("Another lab operation is running. Retry shortly.");
+      throw appError(APP_ERROR_CODE, "Another lab operation is running. Retry shortly.");
     try {
       const settings = await this.settings(site);
       const issue = await authorize(settings.projectId, issueId);
@@ -3934,18 +3946,18 @@ export class LabService {
           sqlCustomer: saved?.sqlCustomer ?? mapped.record.data.customer }
         : saved;
       if (!current) {
-        if (resolution) throw new Error("The lot customer conflict changed. Reload before resolving it.");
+        if (resolution) throw appError(APP_ERROR_CODE, "The lot customer conflict changed. Reload before resolving it.");
         return;
       }
       const previous = saved && saved.jiraCustomer !== current.jiraCustomer ? saved : null;
       const version = createHash("sha256").update(canonical({ current, previous })).digest("hex");
       if (!resolution) return { ...current, previous, version };
-      if (resolution.version !== version) throw new Error("The lot customer conflict changed. Reload before resolving it.");
+      if (resolution.version !== version) throw appError(APP_ERROR_CODE, "The lot customer conflict changed. Reload before resolving it.");
       if (rawCustomer !== undefined) {
         const fresh = await this.jira.issue(issueId);
         if (fresh.id !== issueId || fresh.fields.project.id !== settings.projectId ||
           !fresh.fields.labels.includes(SAMPLE_LABEL) || canonical(parseRecord(fresh.properties?.asfound)) !== canonical(record))
-          throw new Error("The lot customer conflict changed. Reload before resolving it.");
+          throw appError(APP_ERROR_CODE, "The lot customer conflict changed. Reload before resolving it.");
         await this.db.preserveLotCustomerConflict(site, issueId, current, previous ?? undefined);
         await this.jira.setRecord(issueId, settings.recordsMode === "jira" ? record : mapped.record);
       }
@@ -3974,7 +3986,7 @@ export class LabService {
         userLeaseWaitMs(started, this.leaseWaitMs),
       ))
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Lab setup or another operation is running; retry shortly.",
       );
     // Include resolver authorization in the 25-second budget. Only arm the
@@ -3989,7 +4001,7 @@ export class LabService {
       acknowledge = () => {
         timer = setTimeout(() => {
           confirmation.expired = true;
-          reject(new Error("Measurement confirmation timed out."));
+          reject(appError(APP_ERROR_CODE, "Measurement confirmation timed out."));
         }, Math.max(0, confirmation.deadline - Date.now()));
         return confirmation;
       };
@@ -3998,16 +4010,16 @@ export class LabService {
     try {
       const snapshot = await this.readSnapshot(site);
       await verifySnapshot?.(snapshot);
-      if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
+      if (snapshot.guardBandRepairs?.length) throw appError(APP_ERROR_CODE, GUARD_BAND_REPAIR);
       if (revision !== snapshot.revision)
-        throw new Error("The lab changed. Reload before saving your edit.");
+        throw appError(APP_ERROR_CODE, "The lab changed. Reload before saving your edit.");
       if (!Array.isArray(input) || input.length === 0 || input.length > 1000)
-        throw new Error(
+        throw appError(APP_ERROR_CODE,
           "Import at least one measurement and at most 1000 rows per batch.",
         );
       const rows = input.map(parseMeasurement);
       if (new Set(rows.map((row) => row.id)).size !== rows.length)
-        throw new Error("Duplicate measurement ids in the import batch.");
+        throw appError(APP_ERROR_CODE, "Duplicate measurement ids in the import batch.");
       const proposed = new Map(
         snapshot.lab.measurements.map((row) => [row.id, row]),
       );
@@ -4021,7 +4033,7 @@ export class LabService {
           (previous.lot !== row.lot ||
             previous.instrumentId !== row.instrumentId)
         )
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             `Measurement ${row.id} cannot move to another lot or instrument.`,
           );
         const lot = snapshot.records.find(
@@ -4029,7 +4041,7 @@ export class LabService {
             entry.record.kind === "lot" && entry.record.data.id === row.lot,
         );
         if (!lot?.issueId || lot.record.kind !== "lot")
-          throw new Error(`Measurement ${row.id} needs a mapped lot.`);
+          throw appError(APP_ERROR_CODE, `Measurement ${row.id} needs a mapped lot.`);
         const specification = lot.record.data.specifications.find(
           (entry) => entry.instrumentId === row.instrumentId,
         );
@@ -4041,7 +4053,7 @@ export class LabService {
           specification.k !== (row.k ?? 2) ||
           canonical(specification.decisionRule) !== canonical(row.decisionRule)
         )
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             `Measurement ${row.id} must retain the lot's recorded release limits, uncertainty and decision rule.`,
           );
         row.customer = lot.record.data.customer;
@@ -4158,7 +4170,7 @@ export class LabService {
       ))
     ) {
       if (background) return undefined;
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Lab setup or another look-back is running; retry shortly.",
       );
     }
@@ -4213,7 +4225,7 @@ export class LabService {
           record.data.specifications.some(invalidGuardBand),
       ) || notebook.lab.measurements.some(invalidGuardBand)
     )
-      throw new Error(GUARD_BAND_REPAIR);
+      throw appError(APP_ERROR_CODE, GUARD_BAND_REPAIR);
     if (verifySnapshot) {
       const snapshot = { settings, ...notebook };
       await verifySnapshot({
@@ -4226,7 +4238,7 @@ export class LabService {
       (entry) => entry.id === property.data.id,
     );
     if (!calibration)
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "The failed calibration is missing from the loaded notebook.",
       );
     if (
@@ -4236,7 +4248,7 @@ export class LabService {
       await this.recoverEvidence(site, settings, issueId);
       return undefined;
     }
-    const report = reportForCalibration(lab, calibration, settings.policy);
+    const report = engineCalculation(reportForCalibration, lab, calibration, settings.policy);
     const previous = await this.db.getRun(site, issueId, report.hash);
     if (!previous) {
       await this.db.putResults(site, issueId, report);
@@ -4332,7 +4344,7 @@ export class LabService {
             pointer: PANEL_POINTER,
           });
         } else if (entries.length > 1)
-          throw new Error(
+          throw appError(APP_ERROR_CODE,
             "Stored evidence records are missing. Restore them before duplicate recovery.",
           );
       }
@@ -4404,7 +4416,7 @@ export class LabService {
       if (hash === report?.hash) activeId = commentId;
     }
     if (activePending)
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "The evidence POST has an unknown outcome or is pending visibility. Retry recovery later.",
       );
     return activeId;

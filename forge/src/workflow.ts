@@ -1,3 +1,4 @@
+import { APP_ERROR_CODE, appError, markDeliberate, responseText } from "./app-error.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { JiraError, type JiraTransport } from "./jira.ts";
@@ -71,7 +72,12 @@ export interface ReleaseObservation {
   checkedAt: string;
 }
 
-class WorkflowResponseError extends Error {}
+class WorkflowResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    markDeliberate(this);
+  }
+}
 
 const WORKFLOW_ACTION =
   "Retry the workflow check or open the workflow editor to review the release gate.";
@@ -238,7 +244,7 @@ function validateInput(input: WorkflowSetupInput): void {
     (input.additionalReleaseStatuses ?? []).some((status) =>
       !status.trim() || status.length > 255 || /[\u0000-\u001f]/.test(status))
   )
-    throw new Error("Invalid release-gate workflow configuration.");
+    throw appError(APP_ERROR_CODE, "Invalid release-gate workflow configuration.");
 }
 
 export class WorkflowSetup {
@@ -373,7 +379,7 @@ export class WorkflowSetup {
         read.identifier(project.id, "issue.fields.project.id") !== input.projectId ||
         read.identifier(issuetype.id, "issue.fields.issuetype.id") !== input.issueTypeId
       )
-        throw new Error("The fictional lot no longer uses the configured space and work-item type.");
+        throw appError(APP_ERROR_CODE, "The fictional lot no longer uses the configured space and work-item type.");
       const status = read.object(fields.status, "issue.fields.status");
       return {
         id: read.identifier(status.id, "issue.fields.status.id"),
@@ -416,7 +422,7 @@ export class WorkflowSetup {
       body: JSON.stringify({ transition: { id: transition.id } }),
     });
     if (response.status === 408 || response.status >= 500)
-      throw new Error("Jira did not acknowledge whether the release transition ran.");
+      throw appError(APP_ERROR_CODE, "Jira did not acknowledge whether the release transition ran.");
     const after = await readStatus();
     if (after.id !== before.id || after.name !== before.name)
       return "The fictional lot's status changed. Inspect the work item's history and repair the release workflow before retrying.";
@@ -424,7 +430,7 @@ export class WorkflowSetup {
       return "Jira accepted the fictional release transition. Inspect the work item's history and repair the release workflow before retrying.";
     if (response.status !== 400)
       return `Jira returned HTTP ${response.status}. The status is unchanged, but Jira did not confirm a Containment validator refusal.`;
-    const content = await response.text();
+    const content = await responseText(response);
     let failure: JsonObject;
     try {
       const parsed: unknown = JSON.parse(content);
@@ -464,7 +470,7 @@ export class WorkflowSetup {
           ? `Jira is busy (HTTP ${response.status}). Try again in a minute.`
           : `Jira workflow setup returned ${response.status}. Check the workflow permissions and app consent, then retry from a fresh workflow version or use the workflow editor.`,
       );
-    return JSON.parse(await response.text()) as unknown;
+    return JSON.parse(await responseText(response)) as unknown;
   }
 
   private async exclusiveProject(
@@ -801,7 +807,7 @@ export class WorkflowSetup {
       "validation",
     );
     if (read.objects(validation.errors, "validation.errors").length > 0)
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "Workflow validation returned warnings or errors. Review the workflow in Jira before adding the release gate; nothing was changed.",
       );
     const fresh = read.object(
@@ -815,7 +821,7 @@ export class WorkflowSetup {
       !isDeepStrictEqual(current[0], workflow) ||
       !isDeepStrictEqual(fresh.statuses, inventoryRead.statuses)
     )
-      throw new Error(
+      throw appError(APP_ERROR_CODE,
         "The workflow changed during release-gate validation. Nothing was changed; reload and retry from its current version.",
       );
     if (!(await this.exclusiveProject(workflowId, projectId)))
