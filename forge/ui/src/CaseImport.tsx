@@ -12,6 +12,7 @@ import type {
 } from "../../src/case-import.ts";
 import { CASE_MAX_BYTES } from "../../src/records.ts";
 import pressureExample from "../../test/fixtures/cases/pressure.json" with { type: "json" };
+import pressureReversal from "../../test/fixtures/cases/pressure-reversal.json" with { type: "json" };
 import torqueExample from "../../test/fixtures/cases/torque.json" with { type: "json" };
 import type { Client } from "./client.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
@@ -19,6 +20,11 @@ import { LookBack } from "./Panel.tsx";
 
 const EXAMPLES = [
   { name: "pressure", label: "Load pressure example", data: pressureExample },
+  {
+    name: "pressure-reversal",
+    label: "Load pressure reversal example",
+    data: pressureReversal,
+  },
   { name: "torque", label: "Load torque example", data: torqueExample },
 ] as const;
 const isExampleCase = (caseId: string) =>
@@ -29,6 +35,16 @@ type AmendmentRow = Pick<
   "id" | "instrumentId" | "at" | "value" | "lot"
 >;
 type CaseReview = NonNullable<CaseView["reviews"]>[number];
+const PRESSURE_EXCHANGE = "Preview 001 ↔ 003 exchange";
+const [pressureFirst, , pressureThird] = pressureReversal.measurements;
+
+function pressureExchange(measurements: readonly AmendmentRow[]) {
+  const first = measurements.find(({ id }) => id === pressureFirst.id);
+  const third = measurements.find(({ id }) => id === pressureThird.id);
+  if (first?.value !== pressureFirst.value || third?.value !== pressureThird.value)
+    return;
+  return [{ ...first, value: third.value }, { ...third, value: first.value }];
+}
 
 /** Mirrors the Rovo advisories: read-only notes that never change a verdict. */
 export function uncertaintyNotes(
@@ -207,24 +223,30 @@ function CaseComparison({
 
 function Consequences({
   preview,
-  saved,
+  before,
+  exchange = false,
 }: {
   preview: CasePreview;
-  saved?: CasePreview;
+  before?: CasePreview;
+  exchange?: boolean;
 }) {
   if (!preview.lookBacks.length)
     return <p>No failed calibration recorded in this case.</p>;
-  const all = [...preview.lookBacks, ...(saved?.lookBacks ?? [])];
+  const all = [...preview.lookBacks, ...(before?.lookBacks ?? [])];
   const madeWorse = all.some((entry) => entry.counts["not made worse"] > 0);
   const rejected = all.some(
     (entry) => entry.counts["not accepted at release"] > 0,
   );
   const held = all.some((entry) => entry.held.length > 0);
-  const value = (before: string | number, after: string | number) =>
-    saved ? (
+  const value = (original: string | number, after: string | number) =>
+    before ? (
       <span>
-        <span className="case-comparison-value">Saved {before}</span>
-        <span className="case-comparison-value">Proposed {after}</span>
+        <span className="case-comparison-value">
+          {exchange ? "Before exchange" : "Saved"} {original}
+        </span>
+        <span className="case-comparison-value">
+          {exchange ? "After exchange" : "Proposed"} {after}
+        </span>
       </span>
     ) : (
       after
@@ -232,10 +254,12 @@ function Consequences({
   return (
     <table className="case-table">
       <caption>
-        {saved
-          ? "Saved evidence against proposed measurement amendment"
-          : "Calculated consequences"}{" "}
-        under the saved {preview.policy} policy
+        {exchange
+          ? "Before and after the pressure exchange"
+          : before
+            ? "Saved evidence against proposed measurement amendment"
+            : "Calculated consequences"}{" "}
+        under the {exchange ? "" : "saved "}{preview.policy} policy
       </caption>
       <thead>
         <tr>
@@ -251,7 +275,7 @@ function Consequences({
       </thead>
       <tbody>
         {preview.lookBacks.map((entry) => {
-          const before = saved?.lookBacks.find(
+          const original = before?.lookBacks.find(
             (row) => row.calibrationId === entry.calibrationId,
           );
           return (
@@ -259,26 +283,26 @@ function Consequences({
               <th scope="row">{entry.calibrationId}</th>
               <td data-label="Still conforms">
                 {value(
-                  before?.counts["still conforms"] ?? 0,
+                  original?.counts["still conforms"] ?? 0,
                   entry.counts["still conforms"],
                 )}
               </td>
               <td data-label="Now fails">
                 {value(
-                  before?.counts["now fails"] ?? 0,
+                  original?.counts["now fails"] ?? 0,
                   entry.counts["now fails"],
                 )}
               </td>
               <td data-label="Indeterminate">
                 {value(
-                  before?.counts.indeterminate ?? 0,
+                  original?.counts.indeterminate ?? 0,
                   entry.counts.indeterminate,
                 )}
               </td>
               {madeWorse && (
                 <td data-label="Not made worse">
                   {value(
-                    before?.counts["not made worse"] ?? 0,
+                    original?.counts["not made worse"] ?? 0,
                     entry.counts["not made worse"],
                   )}
                 </td>
@@ -286,14 +310,14 @@ function Consequences({
               {rejected && (
                 <td data-label="Not accepted at release">
                   {value(
-                    before?.counts["not accepted at release"] ?? 0,
+                    original?.counts["not accepted at release"] ?? 0,
                     entry.counts["not accepted at release"],
                   )}
                 </td>
               )}
               <td data-label="Shipped customers requiring review">
                 {value(
-                  before?.customers
+                  original?.customers
                     .map(
                       ({ customer, lots }) =>
                         `${customer} (${lots.join(", ")})`,
@@ -310,7 +334,7 @@ function Consequences({
               {held && (
                 <td data-label="Unshipped lots requiring review">
                   {value(
-                    before?.held.join(", ") || "None",
+                    original?.held.join(", ") || "None",
                     entry.held.join(", ") || "None",
                   )}
                 </td>
@@ -513,6 +537,10 @@ export function CaseImport({
   const [listingCases, setListingCases] = useState(false);
   const [json, setJson] = useState("");
   const [preview, setPreview] = useState<CasePreview>();
+  const [exchangePreview, setExchangePreview] = useState<{
+    before: CasePreview;
+    after: CasePreview;
+  }>();
   const [saved, setSaved] = useState<CaseView>();
   const [reviewKeys, setReviewKeys] = useState(() => new Map<CaseReview, string>());
   const [csv, setCsv] = useState("");
@@ -793,7 +821,33 @@ export function CaseImport({
     });
   }
 
-  function previewMeasurements() {
+  function previewPressureExchange(before: CasePreview) {
+    const rows = pressureExchange(before.measurements);
+    if (!rows) return;
+    const source = {
+      ...pressureReversal,
+      measurements: pressureReversal.measurements.map((row) => ({
+        ...row,
+        value: rows.find(({ id }) => id === row.id)?.value ?? row.value,
+      })),
+    };
+    void request<CasePreview>(
+      "previewCase",
+      { json: JSON.stringify(source) },
+      "Previewing pressure exchange…",
+      (after) => {
+        if (after.existingCase || after.policy !== before.policy) {
+          setPreview(undefined);
+          setError("The case or its policy changed. Preview the original case again.");
+          return;
+        }
+        setExchangePreview({ before, after });
+        setStatus("Read-only exchange preview. Import saves the original readings.");
+      },
+    );
+  }
+
+  function previewMeasurements(source = csv) {
     if (!saved) return;
     setAmendment(undefined);
     setAmendmentError("");
@@ -805,7 +859,7 @@ export function CaseImport({
         })),
         ...saved.lots.map((data) => ({ kind: "lot" as const, data })),
       ];
-      const rows = parseMeasurementCsv(csv, records).map(
+      const rows = parseMeasurementCsv(source, records).map(
         ({ id, instrumentId, at, value, lot }) => ({
           id,
           instrumentId,
@@ -837,6 +891,10 @@ export function CaseImport({
       );
     }
   }
+
+  const savedExchange = saved?.caseId === pressureReversal.caseId
+    ? pressureExchange(saved.measurements)
+    : undefined;
 
   return (
     <section
@@ -954,7 +1012,22 @@ export function CaseImport({
               {preview.counts.evidence} dated evidence records
               {preview.existingCase ? "." : " will be created."}
             </p>
-            <Consequences preview={preview} />
+            {preview.caseId === pressureReversal.caseId &&
+              !preview.existingCase &&
+              json === JSON.stringify(pressureReversal, null, 2) && (
+                <button
+                  type="button"
+                  disabled={!!busy}
+                  onClick={() => previewPressureExchange(preview)}
+                >
+                  {PRESSURE_EXCHANGE}
+                </button>
+              )}
+            {exchangePreview?.before === preview ? (
+              <Consequences preview={exchangePreview.after} before={preview} exchange />
+            ) : (
+              <Consequences preview={preview} />
+            )}
             {preview.comparison && <CaseComparison comparison={preview.comparison} />}
             <CaseRecords preview={preview} />
             {preview.existingCase === "same-source" ? (
@@ -1263,6 +1336,26 @@ export function CaseImport({
                 Use the measurement CSV header <code>{CSV_HEADER}</code>.
                 Recorded lot specifications and shipment information apply.
               </p>
+              {savedExchange && !csv && (
+                <div className="actions">
+                  <button
+                    type="button"
+                    disabled={!!busy || !!refreshError}
+                    onClick={() => {
+                      const source = [
+                        CSV_HEADER,
+                        ...savedExchange.map(({ id, instrumentId, at, value, lot }) =>
+                          [id, instrumentId, at, value, lot].join(","),
+                        ),
+                      ].join("\n");
+                      setCsv(source);
+                      previewMeasurements(source);
+                    }}
+                  >
+                    {PRESSURE_EXCHANGE}
+                  </button>
+                </div>
+              )}
               <label>
                 Case measurement CSV
                 <textarea
@@ -1298,7 +1391,7 @@ export function CaseImport({
                 <button
                   type="button"
                   disabled={!!busy || !!refreshError || !csv.trim()}
-                  onClick={previewMeasurements}
+                  onClick={() => previewMeasurements()}
                 >
                   Preview measurement amendment
                 </button>
@@ -1330,7 +1423,7 @@ export function CaseImport({
               {amendment && (
                 <div className="case-preview">
                   <h3>Measurement amendment preview</h3>
-                  <Consequences preview={amendment.view} saved={saved} />
+                  <Consequences preview={amendment.view} before={saved} />
                   {amendment.view.comparison && <CaseComparison comparison={amendment.view.comparison} />}
                   <table className="case-table">
                     <caption>Proposed measurement values</caption>
