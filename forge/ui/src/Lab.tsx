@@ -23,6 +23,10 @@ const TABS: [Tab, string][] = [
   ["edit", "Record edit"],
   ["csv", "CSV import"],
 ];
+/** How an empty Lab card names the one setup path. */
+export const EMPTY_LAB_GUIDANCE =
+  "A Jira admin opens Apps > Manage apps > Containment > Configure and chooses Run guided setup. To use your own records, open Import case below.";
+
 const KEYS: Record<string, (index: number) => number> = {
   ArrowRight: (index) => (index + 1) % TABS.length,
   ArrowLeft: (index) => (index + TABS.length - 1) % TABS.length,
@@ -100,6 +104,10 @@ export function Lab({
   loading?: boolean;
   caseRefreshVersion?: number;
 }) {
+  const emptyLab = data?.lab.instruments.length === 0;
+  const caseImport = props.client && (
+    <CaseImport client={props.client} refreshVersion={caseRefreshVersion} />
+  );
   return (
     <>
       <header>
@@ -120,9 +128,7 @@ export function Lab({
           </p>
         )}
       </header>
-      {props.client && (
-        <CaseImport client={props.client} refreshVersion={caseRefreshVersion} />
-      )}
+      {!emptyLab && caseImport}
       {data ? (
         <SampleLab {...props} data={data} />
       ) : loading ? (
@@ -132,6 +138,7 @@ export function Lab({
           <div />
         </div>
       ) : null}
+      {emptyLab && caseImport}
     </>
   );
 }
@@ -487,10 +494,7 @@ function SampleLab({
         {data.lab.instruments.length === 0 ? (
           <div className="empty">
             <h2>No sample lab is set up</h2>
-            <p>
-              Use Import case for your laboratory records, or create a fictional
-              sample lab in configuration.
-            </p>
+            <p>{EMPTY_LAB_GUIDANCE}</p>
           </div>
         ) : data.failures.length === 0 ? (
           <div className="empty">
