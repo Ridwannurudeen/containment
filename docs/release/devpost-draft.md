@@ -1,6 +1,6 @@
 # Devpost submission draft (for owner review)
 
-**Status.** Draft only. Nothing here has been entered into the Devpost form or submitted. Pinned to commit `ae8a7a1`. Before anything is pasted into the form, the owner rewrites it in his own voice, fills every `[OWNER: ...]` slot, and confirms every pending live-check item on the exact installed build; staging receipts are not proof on the judged build. Bracketed numbers such as [3] point to the source list at the end; each source was checked at the line given.
+**Status.** Draft only. Nothing here has been entered into the Devpost form or submitted. Pinned to commit `ce1163a`. Before anything is pasted into the form, the owner rewrites it in his own voice, fills every `[OWNER: ...]` slot, and confirms every pending live-check item on the exact installed build; staging receipts are not proof on the judged build. Bracketed numbers such as [3] point to the source list at the end; each source was checked at the line given.
 
 All lab, instrument, lot and customer names in this draft come from the fictional `mass-v3` sample. None of them is a real organisation or real data.
 
@@ -18,7 +18,7 @@ The rules list these items. The form itself has not been opened, so its exact fi
 | Installation link for judges, created from the Forge developer console [R1] | [Links](#links) | `[OWNER]` |
 | All configuration steps and integrations judges must set up [R1] | [Testing instructions](#testing-instructions-for-judges) | Draft, live checks pending |
 | Demo video under five minutes, public on YouTube, showing the project working and the specifics of each bonus selected, no third-party trademarks or unlicensed music [R2][R10] | [Links](#links) | `[OWNER]` |
-| Thumbnail and gallery images (Devpost default, unverified for this form) | `[OWNER]` | Use the hero ledger and swap-census graphics (`docs/validation/*.svg`) rendered to PNG |
+| Thumbnail and gallery images (Devpost default, unverified for this form) | `[OWNER]` | Gallery kit in `../film-kit/gallery/` beside the app repository: `out/thumbnail-16x9-1920x1080.png`, `out/thumbnail-3x2-1500x1000.png`, stills `out/01-question-card-1920x1080.png` to `out/08-template-jira-refusal-1920x1080.png`, and `contact-sheet.png`. Both thumbnails come from one question card; confirm the form's ratio and size limit. Stills 07 and 08 are empty captioned frames for the owner's live screenshots and are never mocked. `copy.json` and `README.md` hold the copy and the checks. |
 | Final name free of Atlassian marks; "for Jira" only as descriptive text (Developer Terms 7.1) [R11] | [Name](#name-and-elevator-pitch) | Check |
 | Everything in English [R5] | Whole draft | Met once the owner's final text is in English |
 | End User Privacy Policy that says the operator, not Atlassian, is responsible for end-user data, who it is shared with and where it is stored [R6] | [Links](#links) | `[OWNER]`: `docs/privacy-policy-draft.md` still has open owner fields |
@@ -164,13 +164,15 @@ Three separate kinds of evidence, kept apart on purpose.
 - None yet. An independent metrologist brief is written and the signed ruling is still open [22][24]. [OWNER: if a signed ruling arrives, quote every No answer and rejected feature verbatim and link the full ruling, as the brief commits to.]
 - The practitioner challenge has not run (see above) [25].
 
-**Verified live on staging (19 Dec 2026); judged-build check pending.**
-Staging receipts from 19 Dec 2026 are recorded here; each still needs its judged-build live check:
+**Verified live on staging (19 and 20 Dec 2026); judged-build check pending.**
+Staging receipts from 19 and 20 Dec 2026 are recorded here; each still needs its judged-build live check:
 - The release gate refused release of held GP-26Q4 with "Release requirements are outstanding."; guided setup reached all four steps Done; the hero walkthrough passed draft notice, approval, correction, stale-approval refusal, withdrawal, repair hold, approval and release; Teamwork Graph found 1 candidate that direct links did not. Verified on staging candidate 3, 19 Dec 2026. [VERIFY LIVE] (checklist row 19)
 - The panel loaded through "Updating evidence…" without a click, and Review containment brought Lots and customers into view. Verified on staging candidate 5, 19 Dec 2026. [VERIFY LIVE] (checklist row 26)
 - The saved-onset header read "Saved-onset exercise: The 14 July onset is saved. Next action: Continue the saved-onset exercise…" Verified on staging candidate 6, 19 Dec 2026. [VERIFY LIVE] (checklist row 26)
 - Adding a label and reloading during the issueUpdated trigger loaded without a lease error; the warm panel load took about 5 seconds after Jira rendered. Verified on staging candidate 7, 19 Dec 2026. [VERIFY LIVE] (checklist row 26)
-- Still open on the judged build and production: Rovo chat (no Rovo entry point on staging candidate 4, 19 Dec 2026), MCP tools and refusal, live non-mass Case Import, the 375 px live check, an independent metrologist ruling and a practitioner session. The release checklist keeps these open [21][22][23]. [VERIFY LIVE] (checklist row 27) [40]
+- The saved-onset next action appeared once, in the header, and the panel loaded without an error or Retry. Verified on staging candidate 8, 20 Dec 2026. [VERIFY LIVE] (checklist row 26)
+- The Look-back panel loaded normally with the new Jira response readers; the admin preflight and guided setup were not re-run live on this candidate. Verified on staging candidate 9, 20 Dec 2026. [VERIFY LIVE] (checklist row 26)
+- Still open on the judged build and production: the fresh-install cold storage path (not yet seen live), Rovo chat (no Rovo entry point on staging candidate 4, 19 Dec 2026), MCP tools and refusal, live non-mass Case Import, the 375 px live check, an independent metrologist ruling and a practitioner session. The release checklist keeps these open [21][22][23]. [VERIFY LIVE] (checklist row 27) [40]
 
 ## Challenges
 
@@ -216,7 +218,7 @@ Use the [judge guide](judge-guide.md) as the final text (about 15 minutes in all
 1. Install from the private link as the site's **organization administrator** (the creator of a free Jira site has that role; the Teamwork Graph scope needs it). Configuration needs **Administer Jira** [20][35]. Use an isolated Jira software space.
 2. Open **Manage apps** > **Containment** > **Configure** [VERIFY LIVE] (checklist row 8) (path `/jira/settings/apps/configure/<appId>/<envId>`; if the list shows a different app name, open the path directly; the **Configure** entry may still show the registered app name until the owner renames the app in the developer console; the Forge CLI `Check it out` link returned 404 in the 19 Dec staging install test). Pick the space and types, keep **Step change**, choose **Post as the app** and release status **Done**, then click **Run guided setup**. It saves settings, creates the fictional sample with its fictional hold on GP-26Q4, installs the release gate and checks Jira's refusal on the held lot [20]. All four setup steps reached Done and the walkthrough was verified on staging candidate 3, 19 Dec 2026; re-check on the judged build. [VERIFY LIVE] (checklist row 9)
 3. Open the failed calibration's **Look-back**: 71 measurements, 65 in scope, 49 conforming / 8 failing / 8 indeterminate, 16 needing review, customers B and C [2][3].
-4. Draft Customer B's notice from GP-26Q2 and leave it unsent; approve GP-26Q4 as the second person and leave it unreleased; then import the corrected export in **Edit lab** > **CSV import**: **Load corrected export**, **Preview import**, **Import 2 measurements**. Totals stay 49 / 8 / 8 with 16 needing review; Customer B leaves review, Customer C stays, GP-26Q2 goes from 1 to 0 and GP-26Q4 goes from 7 to 8 [3][4].
+4. Draft Customer B's notice from GP-26Q2 and leave it unsent; approve GP-26Q4 as the second person and leave it unreleased; then import the corrected export in **Edit lab** > **CSV import**: **Load corrected export**, **Preview import**, **Import 2 measurements**. After **Preview import** the verdict line reads "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8." Totals stay 49 / 8 / 8 with 16 needing review; Customer B leaves review, Customer C stays, GP-26Q2 goes from 1 to 0 and GP-26Q4 goes from 7 to 8 [3][4].
 5. Try the release transition on GP-26Q4: Jira refuses because the approval covers the earlier evidence. Withdraw B's draft, repair the hold, approve again, and release [15]. Verified on staging candidate 3, 19 Dec 2026. [VERIFY LIVE] (checklist row 19)
 6. Preview 14 July in **Measurement timeline** > **Linked onset candidates**; with Teamwork Graph active, the item labelled `Teamwork Graph: two links away` sits under the line `Jira links read. Teamwork Graph found 1 candidate that direct links did not.` and previews review falling from 16 to 11 (54 conforming, 4 failing, 7 indeterminate). Choose **Clear preview** to return to 49 / 8 / 8 and 16 [35]. The Graph clue and reference counts were verified on staging candidate 3, 19 Dec 2026. [VERIFY LIVE] (checklist row 27)
 7. Optional: ask the **Containment look-back** Rovo agent about the failed calibration; enable MCP tools in Connected apps. Observed on staging candidate 4, 19 Dec 2026: no Rovo entry point. [VERIFY LIVE] (checklist row 27)
@@ -237,9 +239,9 @@ One judge can complete the walkthrough alone: the fictional technician places th
 
 ## Sources
 
-**Pinning note.** These citations are pinned to commit `ae8a7a1`, the merged head on 19 Dec 2026, which includes the Decision summary, exchange explorer, Impact review-scope view, offline Impact verifier and Containment rename. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
+**Pinning note.** These citations are pinned to commit `ce1163a`, the merged lane head on 20 Dec 2026, which includes the Decision summary, exchange explorer, Impact review-scope view, offline Impact verifier and Containment rename. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
 
-App repository, at commit `ae8a7a1`:
+App repository, at commit `ce1163a`:
 
 1. `docs/numbers.md:21-23`: failed standard REF-100G, failed calibration 2026-11-18T09:00Z, as-found error 80 mg.
 2. `docs/numbers.md:33-39`: 71 measurements, 65 in scope, baseline 49 / 8 / 8 with 16 requiring review; saved 14 July onset 54 / 4 / 7 with 11.
@@ -260,7 +262,7 @@ App repository, at commit `ae8a7a1`:
 17. `forge/manifest.yml:214-228`: Jira update trigger, five-minute reconcile, hourly privacy report, Forge SQL.
 18. `forge/manifest.yml:249-250`: `read:graph:issue:jira` and `report:personal-data` scopes.
 19. `docs/data-flows.md:17`, `:18`, `:20`, `:21`: Teamwork Graph queried as the user and checked against Jira access; Realtime change flag; workflow enforcement; native Rovo and MCP use four read-only actions.
-20. `docs/release/judge-guide.md:57`, `:64` and `:68`: installer roles; the four steps of Run guided setup; Self-test 71 of 71; in-memory and CSV correction previews; draft withdrawal and impact record.
+20. `docs/release/judge-guide.md:59`, `:66` and `:70`: installer roles; the four steps of Run guided setup; Self-test 71 of 71; in-memory and CSV correction previews; draft withdrawal and impact record.
 21. `docs/release/checklist.md:9-13`: oracle, graphics and census, unit conversion and notice check ticked as offline, author-run items only.
 22. `docs/release/checklist.md:30`: G3 signed metrologist verdict, practitioner runs and live unseen-case import remain open.
 23. `docs/release/checklist.md:31`: G4 MCP live proof and "Gate the bonus ... on the observed result".
@@ -268,19 +270,19 @@ App repository, at commit `ae8a7a1`:
 25. `docs/validation/practitioner-challenge.md:9`, `:113`, `:140`: 8 to 10 practitioners planned; no-session wording.
 26. `docs/release/remote-keep-or-remove.md:3` and `:18`: native-only decision of 15 December 2026; physical acquisition out of release claims.
 27. `docs/release/checklist.md:11-12`: linear unit conversion across mass, pressure, torque, length, force and electrical; live non-mass import still open.
-28. `docs/release/judge-guide.md:82`: fictional pressure and torque case examples.
+28. `docs/release/judge-guide.md:84`: fictional pressure and torque case examples.
 29. `shared/engine.ts:250`: `CALCULATION_SEMANTICS_VERSION = 2`.
-30. `docs/release/judge-guide.md:65`: the notice draft names the lot; the customer name stays in protected Forge SQL.
+30. `docs/release/judge-guide.md:67`: the notice draft names the lot; the customer name stays in protected Forge SQL.
 31. `docs/release/checklist.md:51`: judge build stays link-shared and unlicensed; Marketplace uses a separate identity.
 32. `forge/manifest.yml:3`: `nodejs24.x` runtime.
 33. `forge/package.json:24`: `react` 18.3.1.
-34. `docs/release/judge-guide.md:64` and `:66`: fictional hold on GP-26Q4 placed by the fictional technician; the judge approves as the second person.
-35. Teamwork Graph change: `docs/release/judge-guide.md:57`, `:70` and `:76` (organization administrator install; the Graph-only two-hop clue, its label, the same 16 to 11 preview, no onset proposal); `docs/data-flows.md:17` (query shapes as the user, Jira re-read); `forge/ui/src/Panel.tsx:116-121` (source labels) and `:388-394` (proposal offered only for direct Jira-link events).
+34. `docs/release/judge-guide.md:66` and `:68`: fictional hold on GP-26Q4 placed by the fictional technician; the judge approves as the second person.
+35. Teamwork Graph change: `docs/release/judge-guide.md:59`, `:72` and `:78` (organization administrator install; the Graph-only two-hop clue, its label, the same 16 to 11 preview, no onset proposal); `docs/data-flows.md:17` (query shapes as the user, Jira re-read); `forge/ui/src/Panel.tsx:116-121` (source labels) and `:388-394` (proposal offered only for direct Jira-link events).
 36. Decision summary: `forge/ui/src/DecisionDelta.tsx:102-133` and `:221` (`Decision summary`); `forge/ui/test/decision-delta.test.tsx:181-186` pins the sample headline. `forge/ui/src/Reversal.tsx:293` (`What the correction changed`).
-37. Exchange explorer: `forge/ui/src/Amendment.tsx:857-870` (filters including `Changes shipped customers`), `:896-1000` (`SwapAtlas`), and `:962` (the collapsed heading `How often do totals hide the wrong decision?`).
+37. Exchange explorer: `forge/ui/src/Amendment.tsx:905-921` (filters including `Changes shipped customers`), `:944-1136` (`SwapAtlas`), and `:1010` (the collapsed heading `How often do totals hide the wrong decision?`).
 38. Review scope: `forge/ui/src/Impact.tsx:76-135` (`ReviewScopeComparison`), `forge/ui/src/review-scope.ts:44-51` (`reviewScope`), `forge/test/judge-integration.test.ts:127-132` (`SCOPE_BLANKET`, `SCOPE_BASELINE`, `SCOPE_CORRECTED`), and `forge/ui/test/review-scope.test.tsx:299-303`. Evidence: the engine computes 65 / 4 lots / 3 shipped customers for blanket review and 16 / 3 / 2 before, 16 / 2 / 1 after the correction.
 39. Impact verifier: `scripts/impact-verifier/verify.mjs:22-35` (canonical JSON and SHA-256) and `scripts/impact-verifier/USAGE.md:4-25` and `:34-45` (no packages or network; check one record or compare two). Test: `scripts/impact-verifier/verify.test.mjs`.
-40. Staging receipts, 19 Dec 2026: `docs/release/judge-guide.md:20-22` (staging evidence: candidates 3, 5, 6 and 7), `docs/release/judge-guide.md:29` (candidate 5: `Updating evidence…`), `:32` (candidate 4: no Rovo entry point), and `docs/release/devpost-draft.md:167-172` (the receipts listed above).
+40. Staging receipts, 19 and 20 Dec 2026: `docs/release/judge-guide.md:20-22` (staging evidence: candidates 3 to 9), `docs/release/judge-guide.md:29` (candidate 5: `Updating evidence…`), `:34` (candidate 4: no Rovo entry point), and `docs/release/devpost-draft.md:167-175` (the receipts listed above).
 
 Rules (planning folder beside the app repository, `research/`):
 

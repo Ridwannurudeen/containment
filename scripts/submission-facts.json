@@ -158,6 +158,12 @@
       "evidenceDirected": { "measurements": 16, "lots": 2, "shippedCustomers": 1 }
     }
   },
+  "releaseCopy": {
+    "step4Preview": "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8.",
+    "emptyLabHeading": "No sample lab is set up",
+    "emptyLabHeader": "No sample lab is set up. Follow the setup steps below.",
+    "emptyLabGuidance": "A Jira admin opens Apps > Manage apps > Containment > Configure and chooses Run guided setup. To use your own records, open Import case below."
+  },
   "rovoEval": {
     "questions": 34
   },
