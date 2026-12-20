@@ -22,6 +22,7 @@ import { StoragePendingError, type Database, type SqlValue } from "./database.ts
 import { assertValidEvidenceBody, type AdfNode } from "./evidence-comment.ts";
 import { CASE_REVIEW_STALE_LABEL, JiraError, commentBody, type Jira, type JiraIssue } from "./jira.ts";
 import {
+  EvidenceUnavailable,
   evidenceError,
   readAppContext,
   readEvidenceIssue,
@@ -987,9 +988,8 @@ function caseReviewDescription(issue: Pick<JiraIssue, "fields">) {
 }
 
 function resendSettleRemaining(review: Pick<CaseReview, "jiraSentAt">, now = Date.now()): number {
-  if (!review.jiraSentAt) return 0;
-  const sentAt = Date.parse(review.jiraSentAt);
-  if (!Number.isFinite(sentAt)) return 0;
+  const sentAt = review.jiraSentAt ? Date.parse(review.jiraSentAt) : Number.NaN;
+  if (!Number.isFinite(sentAt)) return CASE_REVIEW_RESEND_SETTLE_MS;
   return Math.max(0, sentAt + CASE_REVIEW_RESEND_SETTLE_MS - now);
 }
 
@@ -1434,8 +1434,24 @@ export function createCaseHandlers({
             if (!current || current.jiraCreation !== "sending" || current.issueId ||
                 current.jiraReceipt || current.jiraSuperseded)
               throw appError(APP_ERROR_CODE, "The saved Jira review claim changed. Reload the case before continuing.");
-            const remaining = resendSettleRemaining(current);
-            if (remaining > 0) throw appError(APP_ERROR_CODE, resendWaitMessage(remaining));
+            const sentAt = current.jiraSentAt && Number.isFinite(Date.parse(current.jiraSentAt))
+              ? current.jiraSentAt
+              : new Date().toISOString();
+            const remaining = resendSettleRemaining({ jiraSentAt: sentAt });
+            if (remaining > 0) {
+              if (sentAt !== current.jiraSentAt) {
+                const reviews = latest.reviews.map((entry) =>
+                  entry.label === label ? { ...entry, jiraSentAt: sentAt } : entry);
+                try {
+                  await replace(latest, parseCase(latest.json), latest.revision, reviews);
+                } catch (error: unknown) {
+                  const again = await refreshSaved();
+                  if (!again.reviews.some((entry) => entry.label === label && entry.jiraSentAt === sentAt))
+                    throw error;
+                }
+              }
+              throw appError(APP_ERROR_CODE, resendWaitMessage(remaining));
+            }
             if (!current.jiraResendReady) {
               const reviews = latest.reviews.map((entry) =>
                 entry.label === label ? { ...entry, jiraResendReady: true as const } : entry);
@@ -1504,7 +1520,8 @@ export function createCaseHandlers({
               if (entry.label !== label) return entry;
               const {
                 jiraIdentityUnverified: _unverified, jiraCreation: _creation,
-                jiraSendOwner: _owner, jiraResendReady: _ready, jiraSentAt: _sentAt, ...previous
+                jiraSendOwner: _owner, jiraResendReady: _ready, jiraSentAt: _sentAt,
+                jiraSuperseded: _superseded, ...previous
               } = entry;
               return {
                 ...previous, issueId,
@@ -1602,6 +1619,20 @@ export function createCaseHandlers({
             let claim = evidenceReviews.filter((entry) => !entry.jiraSuperseded).at(-1);
             const confirmKey = input.confirmIssueKey === undefined
               ? undefined : parseText(input.confirmIssueKey, "Jira review key", 128);
+            if (confirmKey) {
+              for (const candidate of evidenceReviews) {
+                if (!candidate.issueId) continue;
+                try {
+                  if ((await readEvidenceIssue(reviewJira, projectId, candidate.issueId)).key === confirmKey) {
+                    claim = candidate;
+                    break;
+                  }
+                } catch (error: unknown) {
+                  // An unreadable saved reference cannot match the displayed key.
+                  if (!(error instanceof EvidenceUnavailable)) throw error;
+                }
+              }
+            }
             if (name !== "resendCaseReview" && claim?.issueId && !confirmKey &&
                 ((claim.jiraReceipt && name === "createCaseReview") ||
                   (!claim.jiraReceipt &&
@@ -1614,7 +1645,8 @@ export function createCaseHandlers({
               throw appError(APP_ERROR_CODE, "This review claim is no longer available. Reload the case before creating a new review.");
             if (name === "checkCaseReview" && !confirmKey) {
               const latest = await discoverRetainedOriginal();
-              if (latest.reviews.some((entry) => entry.jiraSuperseded === true && entry.issueId)) {
+              if ((claim?.issueId || claim?.jiraReceipt) &&
+                  latest.reviews.some((entry) => entry.jiraSuperseded === true && entry.issueId)) {
                 return { ok: true as const, value: await viewSavedCase(
                   latest.revision === saved.revision ? evaluated
                     : evaluate(parseCase(latest.json), latest.policy, calibrationId),
