@@ -828,6 +828,94 @@ describe("submission-truth facts match the engine and sample", () => {
       assert.equal(/residual risk/i.test(text), false, `${name} carries no residual-risk note`);
   });
 
+  test("judge docs assign the recovery messages to the branches that show them", () => {
+    const final = readRepo("docs/release/judge-guide-final.md");
+    const owner = readRepo("docs/release/judge-guide-final-owner-checklist.md");
+    const draft = readRepo("docs/release/devpost-draft.md");
+    const app = readRepo("forge/ui/src/App.tsx");
+    const admin = readRepo("forge/static/admin.ts");
+    const platformReply = readRepo("forge/ui/src/platform-reply.ts");
+    const containment = readRepo("forge/src/containment.ts");
+    const components = readRepo("forge/ui/test/components.test.tsx");
+    const firstLoad = readRepo("forge/ui/test/first-load.test.tsx");
+
+    // DP-04: Configure reads use the read sentence and Retry; only unconfirmed writes offer Reload.
+    assert.ok(platformReply.includes("^(?:bootstrap|projectDetails|preflightWorkflow|selfTest|storedEvidence|whatIf|onsetCandidates|preview|listCases|openCase)"));
+    assert.ok(platformReply.includes("return new PlatformReplyError(read ? PLATFORM_READ_ERROR : PLATFORM_WRITE_ERROR);"));
+    assert.ok(admin.includes('request("bootstrap")'));
+    assert.ok(admin.includes('request("selfTest")'));
+    assert.ok(admin.includes('retry.textContent = reloadOnly ? "Reload" : "Retry";'));
+    assert.ok(admin.includes("(error instanceof PlatformReplyError && error.message === PLATFORM_WRITE_ERROR));"));
+    assert.ok(final.includes("a rejected, missing, malformed or non-matching reply to a write shows `Forge did not confirm this action. Refresh to see whether it finished before trying again.` with the **Reload** button"));
+    assert.ok(final.includes("A rejected, missing or malformed reply to a Configure read, such as the page load, the workflow check or **Self-test**, shows the read sentence"));
+    assert.ok(final.includes("a rejected, missing or malformed Configure read such as the page load, the workflow check or **Self-test** shows the read sentence with **Retry** instead"));
+    assert.equal(final.includes("On Configure, a rejected, malformed or non-matching reply shows `Forge did not confirm"), false);
+    assert.ok(draft.includes("a rejected, missing or malformed Configure read such as the page load, the workflow check or **Self-test** shows the read sentence"));
+    assert.ok(draft.includes("a rejected, missing or malformed Configure read such as the page load or **Self-test** shows `Forge did not return a reply. This can happen on the first open after install or an update.` with **Retry**"));
+    assert.ok(draft.includes("On Configure, an unconfirmed write shows the write sentence with **Reload**"));
+    assert.ok(owner.includes("On Configure, a rejected, missing or malformed read such as the page load or **Self-test** shows `Forge did not return a reply. This can happen on the first open after install or an update.` with **Retry**; an unconfirmed write shows the write sentence with **Reload**."));
+
+    // DP-05: only a valid pending approval reply continues; an unconfirmed write is never retried automatically.
+    assert.ok(app.includes("result = await client.request(action, { ...input, revision: data.revision });"));
+    assert.ok(app.includes("} while (result.pending);"));
+    assert.ok(containment.includes('return phase === "complete" ? {} : { pending: true };'));
+    assert.ok(components.includes('test("onset approval resumes pending stages before confirming the refreshed saved onset"'));
+    assert.ok(components.includes("assert.equal(calls.length, 3);"));
+    assert.equal(/writes or other actions are never retried/.test(final), false);
+    assert.equal(/writes or other actions are never retried/.test(draft), false);
+    assert.equal(/its own message, writes are never retried/.test(draft), false);
+    assert.equal(/and a write is never repeated/.test(final), false);
+    assert.equal(/the write is never repeated/.test(draft), false);
+    assert.ok(final.includes("an unconfirmed write or other action is never retried automatically"));
+    assert.ok(final.includes("One save continues on purpose: in the optional saved-onset exercise, a valid pending approval reply makes the panel send the same approval request again, with the same action and input, until the reply is no longer pending"));
+    assert.ok(final.includes("When an approval reply validly reports that applying the approved onset is still pending, the panel sends the same approval request again, with the same action and input, until the reply is no longer pending. That is a continuation of a valid pending reply, not a retry of an unconfirmed write."));
+    assert.ok(draft.includes("an unconfirmed write is never retried automatically"));
+    assert.ok(draft.includes("In the optional saved-onset exercise, a valid pending approval reply makes the panel send the same approval request again, with the same action and input, until the reply is no longer pending."));
+    assert.ok(draft.includes("(a valid pending approval reply in the optional saved-onset exercise is sent again as a continuation)"));
+
+    // DP-01: saved warnings apply only to an immediate failed read with no pending retry or invalidation; both exceptions apply.
+    assert.ok(app.includes("if (next || pendingInvalidation.current) return;"));
+    assert.ok(app.includes("if (retryTimer.current === undefined)"));
+    assert.match(app, /withdrawing\s*\?\s*PLATFORM_WRITE_ERROR\s*:\s*"The change was saved, but the refreshed look-back could not be read/);
+    assert.match(app, /clearing\s*\?\s*PLATFORM_WRITE_ERROR\s*:\s*"The change was saved, but the refreshed lot could not be read/);
+    assert.match(app, /if \(mode === "panel"\) \{\s*clearContainment\(\);\s*setStatus\(undefined\);/);
+    assert.ok(firstLoad.includes('test("RC-01: clearing a hold or withdrawing a notice requires matching readback"'));
+    assert.ok(final.includes("If Forge confirms a write but the read that immediately follows it fails, and no automatic retry or pending refresh is scheduled"));
+    assert.ok(final.includes("**Withdraw draft** and **Clear stale hold** are the exceptions: when their following read fails they show the unconfirmed sentence instead."));
+    assert.ok(final.includes("if the retries end without a reading, the panel status is cleared and the read error alert stays on screen."));
+    assert.ok(draft.includes("**Withdraw draft** and **Clear stale hold** show the unconfirmed sentence instead when their following read fails."));
+    assert.ok(draft.includes("with no automatic retry or pending refresh scheduled"));
+    assert.ok(owner.includes("no automatic retry or pending refresh scheduled"));
+    assert.ok(owner.includes("**Withdraw draft** and **Clear stale hold** show `Forge did not confirm this action. Refresh to see whether it finished before trying again.` instead when their following read fails."));
+    assert.equal(final.includes("A withdrawal whose refreshed row cannot be read shows the unconfirmed sentence instead."), false);
+    assert.equal(owner.includes("or **Reload** on Configure;"), false);
+
+    // DP-02: a failed action request shows the alert and its button; a successful read with a mismatched result sets status only.
+    assert.ok(app.includes("const containmentFeedback = unresolved && (unresolved.error || error)"));
+    assert.ok(app.includes("} Refresh this lot before trying again.`,"));
+    assert.ok(final.includes("A matching reply followed by a successful refresh that does not show the expected result sets that unconfirmed sentence as the status only: there is no alert, recovery prompt or **Retry** button, and **Refresh** in the toolbar rereads the panel."));
+    assert.ok(final.includes("**Refresh Look-back** and **Retry** appear only in those alerts for failed requests; after a valid reply whose successful refresh shows a different or missing result, the unconfirmed sentence is the status only and **Refresh** rereads the panel."));
+    assert.ok(final.includes("a failed action request shows a row alert with its message"));
+    assert.ok(final.includes("When the action reply was valid but the successful refresh shows a different or missing result, only the status line shows this sentence, with no alert, recovery prompt or one of those buttons; use **Refresh** to reread."));
+    assert.equal(final.includes("Refresh with the button shown to see whether it finished before trying again."), false);
+    assert.ok(draft.includes("When the action request succeeds but the refreshed read shows a different or missing result, only the status line shows"));
+    assert.ok(draft.includes("When the action request succeeds but the refreshed read shows a different or missing result, only the status line shows the unconfirmed sentence, with no alert, recovery prompt or Retry button; **Refresh** rereads the panel."));
+    assert.ok(owner.includes("only the status line reads the unconfirmed sentence, with no alert, recovery prompt or Retry button; **Refresh** rereads the panel."));
+
+    // DP-03: mismatched submitted readings belong to the measurement warning; reconciling distinguishes unchanged and changed revisions.
+    assert.match(app, /\(!savedMeasurements\.acknowledged \|\|\s*next\.revision === savedMeasurements\.previousRevision\)/);
+    const genericRow = final.split("\n").find((line) => line.startsWith("| `Forge did not confirm this action.") && line.includes("Forge did not confirm a write or other action"));
+    assert.ok(genericRow, "the generic unconfirmed message has its own table row");
+    assert.equal(/submitted readings/.test(genericRow), false, "the generic row does not assign mismatched submitted readings to the generic sentence");
+    assert.equal(/measurement import/i.test(genericRow), false, "the generic row does not assign measurement imports to the generic sentence");
+    assert.ok(final.includes("If the readings have not appeared and the revision is unchanged, the status stays and the alert reads `The refreshed lab has not caught up or the original readings were restored. Check again or use the current readings.`, with the **Check saved measurements** and **Use current readings** buttons still shown."));
+    assert.ok(final.includes("If the refreshed lab now holds different readings at a new revision, reconciliation ends: the status alone reads `Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.`, the **Check saved measurements** and **Use current readings** buttons are no longer shown, and you review the current evidence before another edit."));
+    assert.ok(final.includes("At an unchanged revision, use **Check saved measurements** or **Use current readings** before another edit. At a changed revision with different readings, review the current evidence before another edit."));
+    assert.equal(final.includes("If the readings do not appear, use **Check saved measurements** or **Use current readings** before another edit."), false);
+    assert.equal(final.includes("the lab then rereads by itself and shows `The refreshed lab has not caught up"), false);
+    assert.ok(owner.includes("at an unchanged revision with the readings still absent, the alert `The refreshed lab has not caught up or the original readings were restored. Check again or use the current readings.` with **Check saved measurements** and **Use current readings**; at a new revision with different readings, reconciliation ends with the status `Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.` and no recovery buttons."));
+  });
+
   test("every cited source file contains the recorded fact; citation line drift is reported, not failed", (t) => {
     const drift: string[] = [];
     for (const [key, sources] of Object.entries(facts.sources)) {
