@@ -34,6 +34,7 @@ import {
 import {
   createAdminResolver,
   createLabResolver,
+  createIssueUpdated,
   createReleaseValidator,
 } from "../src/index.ts";
 import {
@@ -136,6 +137,8 @@ class MemorySql implements SqlAdapter {
   readonly migrations = new Set<string>();
   now = 1_800_000_000;
   beforeQuery?: (statement: string) => Promise<void>;
+  beforeExecute?: (statement: string) => void;
+  afterExecute?: (statement: string, parameters: SqlValue[]) => void | Promise<void>;
 
   constructor() {
     this.db.function("UNIX_TIMESTAMP", () => this.now);
@@ -200,10 +203,12 @@ class MemorySql implements SqlAdapter {
       .replace("INSERT IGNORE INTO", "INSERT OR IGNORE INTO")
       .replace("ON DUPLICATE KEY UPDATE", "ON CONFLICT DO UPDATE SET")
       .replace(/VALUES\((\w+)\)/g, "excluded.$1");
+    this.beforeExecute?.(statement);
     const handle = this.db.prepare(translated);
     const rows = translated.startsWith("UPDATE asfound_imported_cases")
       ? { affectedRows: Number(handle.run(...parameters).changes) }
       : handle.all(...parameters);
+    if (this.afterExecute) await this.afterExecute(statement, parameters);
     return { rows };
   }
 }
@@ -223,6 +228,7 @@ function createWorld() {
   let failCreateAfter: number | undefined;
   let createdCount = 0;
   let validateRelease: ReturnType<typeof createReleaseValidator>;
+  let beforeReleaseCommit: (() => Promise<boolean>) | undefined;
 
   const json = (status: number, body: unknown) => ({
     ok: status >= 200 && status < 300,
@@ -411,6 +417,7 @@ function createWorld() {
             context: { cloudId: SITE },
           });
           if (!verdict.result) return json(400, { errorMessages: [verdict.errorMessage] });
+          if (beforeReleaseCommit && !(await beforeReleaseCommit())) return json(503, {});
         }
         issue.fields.status = { name: id === "21" ? "Held" : "Done" };
         return json(204, undefined);
@@ -441,6 +448,16 @@ function createWorld() {
     appContext,
     jira: appJira,
     containment,
+  });
+
+  const issueUpdated = createIssueUpdated({
+    appContext,
+    releaseIntake: db.releaseGuardIntake(),
+    prepareStorage: async () => { await db.ensureSchema("core"); },
+    service,
+    containment,
+    labPath: (projectKey) => `/lab/${projectKey}`,
+    pause: async () => {},
   });
 
   const admin = createAdminResolver({
@@ -513,6 +530,8 @@ function createWorld() {
     appJira,
     userTransport,
     validateRelease,
+    issueUpdated,
+    setBeforeReleaseCommit: (hook: () => Promise<boolean>) => { beforeReleaseCommit = hook; },
     actions,
     invokeAdmin,
     invokeLab,
@@ -944,23 +963,23 @@ async function releaseValidation(w: World, lotIssueId: string) {
   });
 }
 
-async function completeTransition(w: World, lotIssueId: string) {
-  const response = await w.userTransport(`/rest/api/3/issue/${lotIssueId}/transitions`, {
+function postRelease(w: World, lotIssueId: string) {
+  return w.userTransport(`/rest/api/3/issue/${lotIssueId}/transitions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ transition: { id: "31" } }),
   });
+}
+
+async function completeTransition(w: World, lotIssueId: string) {
+  const response = await postRelease(w, lotIssueId);
   assert.equal(response.status, 204);
   assert.equal(w.issues.get(lotIssueId)!.fields.status.name, "Done");
 }
 
 async function refusedTransition(w: World, lotIssueId: string) {
   const recorded = w.issues.get(lotIssueId)!.fields.status.name;
-  const response = await w.userTransport(`/rest/api/3/issue/${lotIssueId}/transitions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ transition: { id: "31" } }),
-  });
+  const response = await postRelease(w, lotIssueId);
   assert.equal(response.status, 400);
   assert.deepEqual(JSON.parse(await response.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
   assert.equal(w.issues.get(lotIssueId)!.fields.status.name, recorded);
@@ -1124,6 +1143,140 @@ test("IE-01 and IE-04 native GP-26Q4 skips imported reads and refuses a concurre
   };
   await refusedTransition(w, lot.issueId!);
   assert.equal(correctedBeforeNativeDecision, true);
+});
+
+describe("release lease handoff", () => {
+  async function signedOriginalHold() {
+    const w = createWorld();
+    await prepareAndConfigure(w);
+    await createSampleFully(w);
+    const records = await w.db.listRecords(SITE);
+    const failure = records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId);
+    const lot = records.find(({ record }) => record.data.id === FIXTURE_HOLD_LOT);
+    assert.ok(failure?.issueId && lot?.issueId);
+    const ext = { project: { id: PROJECT_ID }, issue: { id: failure.issueId } };
+    const baseline = await panelSnapshot(w, ext);
+    const signed = await w.invokeLab("signRelease", {
+      lotId: FIXTURE_HOLD_LOT,
+      hash: baseline.report.hash,
+      revision: baseline.revision,
+    }, ext, SIGNER);
+    assert.equal(signed.ok, true, signed.error);
+    assert.equal(w.issues.get(lot.issueId)?.fields.status.name, "Held");
+    assert.deepEqual(await releaseValidation(w, lot.issueId), { result: true });
+    return { w, ext, lotIssueId: lot.issueId, baseline };
+  }
+
+  for (const disconnect of [false, true]) {
+    test(`refuses a correction saved after lease deletion with a ${disconnect ? "lost" : "delayed"} SQL reply`, { timeout: 15_000 }, async () => {
+      const { w, ext, lotIssueId, baseline } = await signedOriginalHold();
+      let notifyDeleted!: () => void;
+      const deleted = new Promise<void>((resolve) => { notifyDeleted = resolve; });
+      let returnReply!: () => void;
+      const reply = new Promise<void>((resolve) => { returnReply = resolve; });
+      w.sql.afterExecute = async (statement, parameters) => {
+        const unlock = statement.startsWith("DELETE FROM asfound_leases") ||
+          statement.startsWith("UPDATE asfound_leases SET expires_at = 0");
+        if (!unlock || parameters[1] !== "sample") return;
+        w.sql.afterExecute = undefined;
+        notifyDeleted();
+        await reply;
+        if (disconnect) throw new Error("SQL lease deletion reply lost");
+      };
+
+      const transition = postRelease(w, lotIssueId);
+      try {
+        await Promise.race([
+          deleted,
+          transition.then(() => assert.fail("Jira replied before the lease deletion barrier")),
+        ]);
+        assert.equal(await w.db.leaseSecondsRemaining(SITE, "sample"), 0);
+        await importCorrectedExport(w);
+        const measurements = await w.db.listMeasurements(SITE);
+        for (const [id, value] of MASS_V3_CORRECTIONS) {
+          assert.equal(measurements.find((row) => row.id === id)?.value, value);
+        }
+        assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+      } finally {
+        returnReply();
+      }
+      const response = await transition;
+      assert.equal(response.status, 400);
+      assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+      assert.equal(await w.db.leaseSecondsRemaining(SITE, "sample"), 0);
+      const corrected = await panelSnapshot(w, ext);
+      assert.notEqual(corrected.revision, baseline.revision);
+      assert.notEqual(corrected.report.hash, baseline.report.hash);
+      await refusedTransition(w, lotIssueId);
+    });
+  }
+
+  test("an interrupted Jira transition leaves Held and correction is refused on retry", async () => {
+    const { w, lotIssueId } = await signedOriginalHold();
+    w.setBeforeReleaseCommit(async () => false);
+    assert.equal((await postRelease(w, lotIssueId)).status, 503);
+    assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+    assert.equal(await w.db.leaseSecondsRemaining(SITE, "sample"), 0);
+    await importCorrectedExport(w);
+    await refusedTransition(w, lotIssueId);
+  });
+
+  test("a failed expiry write releases the validator's lease for a clean retry", async () => {
+    const { w, lotIssueId } = await signedOriginalHold();
+    w.sql.beforeExecute = (statement) => {
+      if (!statement.startsWith("UPDATE asfound_leases SET expires_at = 0")) return;
+      w.sql.beforeExecute = undefined;
+      throw new Error("SQL lease expiry failed before writing");
+    };
+    assert.equal((await postRelease(w, lotIssueId)).status, 400);
+    assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+    assert.equal(await w.db.leaseSecondsRemaining(SITE, "sample"), 0);
+    await completeTransition(w, lotIssueId);
+  });
+
+  test("a lost final ownership read refuses and leaves the next attempt usable", async () => {
+    const { w, lotIssueId } = await signedOriginalHold();
+    w.sql.afterExecute = (statement) => {
+      if (statement.includes("AND expires_at = 0")) {
+        w.sql.afterExecute = undefined;
+        throw new Error("SQL ownership read reply lost");
+      }
+    };
+    assert.equal((await postRelease(w, lotIssueId)).status, 400);
+    assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+    assert.equal(await w.db.leaseSecondsRemaining(SITE, "sample"), 0);
+    await completeTransition(w, lotIssueId);
+  });
+
+  for (const boundary of ["after the final SQL read", "after the validator reply"]) {
+    test(`the issue update guard catches a correction committed ${boundary}`, async () => {
+      const { w, lotIssueId } = await signedOriginalHold();
+      if (boundary === "after the final SQL read") {
+        w.sql.afterExecute = async (statement) => {
+          if (!statement.includes("AND expires_at = 0")) return;
+          w.sql.afterExecute = undefined;
+          await importCorrectedExport(w);
+        };
+      } else {
+        w.setBeforeReleaseCommit(async () => {
+          await importCorrectedExport(w);
+          return true;
+        });
+      }
+      await completeTransition(w, lotIssueId);
+      assert.equal(w.sql.afterExecute, undefined, "the SQL barrier must be reached");
+      await w.issueUpdated({
+        issue: { id: lotIssueId, fields: { project: { id: PROJECT_ID } } },
+        changelog: {
+          id: "90001",
+          items: [{ field: "status", from: "10002", to: "10001", toString: "Done" }],
+        },
+      }, { cloudId: SITE });
+      assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
+      assert.deepEqual(await w.db.listReleaseGuards(SITE), []);
+      await refusedTransition(w, lotIssueId);
+    });
+  }
 });
 
 describe("seven-step judge journey integration", () => {
