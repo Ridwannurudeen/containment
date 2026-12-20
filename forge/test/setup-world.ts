@@ -1069,6 +1069,7 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
   return {
     options,
     close: () => sql.db.close(),
+    advanceSql: (seconds: number) => { sql.now += seconds; },
     fixture,
     projectKey,
     startStatus,

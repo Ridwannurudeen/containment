@@ -565,6 +565,64 @@ export class Jira {
     }
   }
 
+  async freshSpaceLead(): Promise<string> {
+    const read = jiraReader("current user", "Reload Configure and retry.");
+    const raw = read.object(await this.json<unknown>("/rest/api/3/myself"), "myself");
+    const accountId = read.text(raw.accountId, "myself.accountId");
+    if (!accountId.trim() || accountId.length > 128)
+      throw appError(APP_ERROR_CODE, "Jira could not identify the administrator creating the software space.");
+    return accountId;
+  }
+
+  async createSoftwareSpace(input: {
+    key: string;
+    name: string;
+    description: string;
+    leadAccountId: string;
+  }): Promise<string> {
+    const read = jiraReader("create project", "Retry to recover the software space.");
+    const raw = read.object(
+      await this.json<unknown>("/rest/api/3/project", "POST", {
+        ...input,
+        projectTypeKey: "software",
+        projectTemplateKey: "com.pyxis.greenhopper.jira:gh-simplified-agility-kanban",
+      }),
+      "createProject",
+    );
+    const id = read.identifier(raw.id, "createProject.id");
+    if (!/^[1-9]\d{0,19}$/.test(id) || raw.key !== input.key)
+      throw appError(APP_ERROR_CODE, "Jira did not confirm the requested software space. Retry to recover it.");
+    return id;
+  }
+
+  async freshSpaceProject(idOrKey: string): Promise<{
+    id: string;
+    key: string;
+    name: string;
+    description?: string;
+    projectTypeKey?: string;
+    style?: string;
+  } | undefined> {
+    const read = jiraReader("project", "Reload Configure and retry.");
+    try {
+      const raw = read.object(
+        await this.json<unknown>(`/rest/api/3/project/${segment(idOrKey)}`),
+        "project",
+      );
+      return {
+        id: read.identifier(raw.id, "project.id"),
+        key: read.text(raw.key, "project.key"),
+        name: read.text(raw.name, "project.name"),
+        description: read.textOrNull(raw.description ?? null, "project.description") ?? undefined,
+        projectTypeKey: read.optionalText(raw.projectTypeKey, "project.projectTypeKey"),
+        style: read.optionalText(raw.style, "project.style"),
+      };
+    } catch (error: unknown) {
+      if (error instanceof JiraError && error.status === 404) return undefined;
+      throw error;
+    }
+  }
+
   async project(id: string): Promise<Project> {
     const read = jiraReader("project", "Reload Configure and retry.");
     const raw = read.object(
