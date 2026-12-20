@@ -56,6 +56,7 @@ export const selectors = {
     consequence: { css: "header.failure-heading p.consequence" }, // Panel.tsx:1116
     lotsTable: { css: "section[aria-labelledby='containment'] table.lots-table" }, // Panel.tsx:1075, 1240-1245
     lotsTableRows: { css: "section[aria-labelledby='containment'] table.lots-table tbody tr" }, // Panel.tsx:1255-1298
+    lotsQ2Row: { css: "table.lots-table tbody tr[data-lot-id='GP-26Q2']" }, // Panel.tsx:1263 (row key and data-lot-id)
     reviewContainmentLink: { role: "link", name: "Review containment", exact: true }, // App.tsx:1219
     impactRecordLink: { role: "link", name: "Impact record", exact: true }, // App.tsx:1225
     editLabButton: { role: "button", name: "Edit lab", exact: true }, // App.tsx:1210

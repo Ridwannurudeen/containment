@@ -18,15 +18,15 @@ The script was built and unit tested offline. It was not run against any Jira, C
 The script performs the same writes the judge guide asks a judge to make, on the fictional sample only:
 
 1. **Install and open Configure**: opens `REHEARSAL_CONFIGURE_URL` and checks the page headed `Lab settings` is ready with no problem.
-2. **Preview**: clicks **Preview the investigation** and **Preview the correction** before any setup, checking both run in memory with the fictional notice and baseline and corrected evidence hashes. With `REHEARSAL_CUSTOM_PREVIEW=1` on a build that offers it, it also opens **Choose two readings**, recalculates `GP-BAL01-03` with `GP-BAL01-18` (counts and both customers unchanged) and with `GP-BAL01-17` (Customer B leaves review), then clicks **Use canonical example** to restore `03` with `20`.
+2. **Preview**: clicks **Preview the investigation** and **Preview the correction** before any setup, checking both run in memory with the fictional notice and baseline and corrected evidence hashes. With `REHEARSAL_CUSTOM_PREVIEW=1` on a build that offers it, it also opens **Choose two readings**, recalculates `GP-BAL01-03` with `GP-BAL01-18` (counts and both customers unchanged) and with `GP-BAL01-17` (Customer B leaves review), then clicks **Use canonical example** to restore `03` with `20` and revalidates the restored table, summary and both canonical hashes.
 3. **Run guided setup**: picks the space and work-item type, keeps **Step change**, **Post as the app** and the release status (default **Done**), runs **Check release workflow**, **Run guided setup** (waits for four **Done** steps and `Guided setup ready...`), then **Self-test** (71 of 71 reference rows and **Workflow protection**).
-4. **Open failed calibration and Look-back**: clicks **Open failed calibration**, opens the `Look-back: REF-100G` panel, reads the baseline verdict counts, consequence, lots table and evidence hash, and records the link to verdict timing mark.
+4. **Open failed calibration**: clicks **Open failed calibration**, opens the `Look-back: REF-100G` panel, reads the 71 measurements, baseline verdict counts, consequence, lots table and evidence hash, and records the link to verdict timing mark from the first valid visible verdict.
 5. **Draft the notice**: clicks **Review containment**, **Draft notice** on GP-26Q2, opens the draft Jira work item to check its text, leaves it unsent and returns. It also exercises the optional **Test yourself** disclosure if present.
 6. **See the first refusal**: selects GP-26Q4 in the lots table, opens its lot panel and checks for the fictional technician hold, attempts the release transition (expects a validator refusal and an unchanged Jira status), records the first refusal timing mark, and reloads the lot panel to confirm the status.
 7. **Approve the original evidence**: chooses **Approve release** under the held source calibration, records the second-person approval and checks the lot stays unreleased with Jira status unchanged.
 8. **Import the correction**: chooses **Open source calibration**, **Edit lab** -> **CSV import** -> **Load corrected export** -> **Preview import** -> **Import 2 measurements** -> **Return to failed calibration**. Checks the Lab header has 71 measurements, the preview counts and customers, and the saved corrected totals, customers and hash.
 9. **See the stale refusal and withdraw the draft**: opens the lot again and checks the stale refusal and unchanged Jira status, returns to the failed calibration, opens the obsolete draft, chooses **Withdraw draft**, reopens the withdrawn draft, then opens the **Impact record** and checks both revisions and look-back hashes. It then opens the lot again and attempts the release a second time: after withdrawal the validator still refuses and the Jira status stays unchanged.
-10. **Re-hold, approve and release**: chooses **Repair hold**, then **Approve release**, confirms current approval for the corrected evidence, and completes the real Jira release transition until the lot shows `Jira status Done.` It then runs the Go deeper optional judge test 3: opens the 14 July **Direct Jira link** marker in **Linked onset candidates**, checks the `Requiring review: 16 to 11` preview with 54 still conform, 4 now fail and 7 indeterminate, chooses **Clear preview**, and confirms the withdrawn draft and the completed release remain recorded.
+10. **Re-hold, approve and release**: chooses **Repair hold**, then **Approve release**, confirms the renewed approval left the Jira status unchanged and unreleased, and then completes the real Jira release transition until the lot shows `Jira status Done.` With `REHEARSAL_JULY14_PREVIEW=1` it also runs the Go deeper optional judge test 3: opens the 14 July **Direct Jira link** marker in **Linked onset candidates**, checks the `Requiring review: 16 to 11` preview with 54 still conform, 4 now fail and 7 indeterminate, chooses **Clear preview**, and confirms the withdrawn draft and the completed release remain recorded. The Quickstart result does not depend on this optional exercise, which is skipped by default.
 
 It does not send the notice, reset or delete the sample, change workflows, or touch any other work items. After a run the sample is left corrected, the draft withdrawn and the lot released. Use a fresh install or **Reset sample lab** before running it again.
 
@@ -66,6 +66,7 @@ It does not send the notice, reset or delete the sample, change workflows, or to
 | `REHEARSAL_RELEASE_STATUS` | no | Release status to use. Default `Done`. |
 | `REHEARSAL_CHANNEL` | no | `chrome` (default, installed Chrome) or `chromium` (bundled Playwright browser after `npx playwright-core install chromium`). |
 | `REHEARSAL_CUSTOM_PREVIEW` | no | Set to `1` to open **Choose two readings** inside the **Preview the correction** result and recalculate the control and customer-changing exchanges. Default off, because the lane building that control is still merging it; the step fails clearly if the flag is on and the build has no such control. |
+| `REHEARSAL_JULY14_PREVIEW` | no | Set to `1` to run the optional Go deeper 14 July preview exercise after the release. Default off, so a missing 14 July marker never fails the ten-step Quickstart. |
 | `REHEARSAL_ACTION_TIMEOUT_MS` | no | Per-control timeout. Default 20000. |
 | `REHEARSAL_LOAD_TIMEOUT_MS` | no | Page and panel load timeout. Default 45000. |
 | `REHEARSAL_CONFIGURE_TIMEOUT_MS` | no | Configure page load timeout. Default 120000. |
@@ -90,6 +91,8 @@ $env:REHEARSAL_CONFIGURE_URL = "https://your-test-site.example/<path to the Cont
 $env:REHEARSAL_PROJECT      = "LAB"
 # Optional, on a build that includes Choose two readings:
 # $env:REHEARSAL_CUSTOM_PREVIEW = "1"
+# Optional, to also run the Go deeper 14 July preview exercise:
+# $env:REHEARSAL_JULY14_PREVIEW = "1"
 
 node rehearse.mjs
 ```
@@ -103,7 +106,7 @@ Exit codes: `0` when the summary outcome is PASS (all ten steps and all active e
 Each run writes to `scripts/judge-rehearsal/out/<timestamp>/` (gitignored):
 
 - `summary.md`: start here. Overall PASS or FAIL, start and finish times, elapsed time, **Link to verdict** and **Link to first refusal** timing marks, a table with PASS/FAIL per step (elapsed time, Jira status, evidence hash, counts, screenshot), the expected-outcomes table, every refusal observed, and per-step check details.
-- `summary.json`: the same data, machine readable, including the candidate commit (`git rev-parse HEAD`), `timing` (`linkToVerdictMs`, `linkToFirstRefusalMs` and their raw timestamps) and `customPreview`.
+- `summary.json`: the same data, machine readable, including the candidate commit (`git rev-parse HEAD`), `timing` (`linkToVerdictMs`, `linkToFirstRefusalMs` and their raw timestamps), `customPreview` and `july14Preview`.
 - `run.log`: scrubbed log lines (masked host only), including the two timing marks as they are recorded.
 - `NN-*.png`: screenshots taken at each step, prefixed with the step number. Examples: `01-configure-open.png`, `02-preview-investigation.png`, `02-preview-correction.png`, `02-preview-custom-correction.png` (flag on), `03-configure-ready.png`, `04-lookback.png`, `05-draft.png`, `06-refusal-initial.png`, `06-first-refusal.png`, `07-approved.png`, `08-preview.png`, `08-corrected-lookback.png`, `09-withdrawn-draft.png`, `09-impact-record.png`, `09-refusal-after-withdrawal.png`, `10-renewed-approval.png`, `10-released.png`, `10-preview-july14.png`.
 
@@ -116,7 +119,7 @@ The `out/` folder can identify you and your site. Review it before you share it,
 - The raw site host is removed from every string in `summary.json` and `summary.md` (refusal messages and every check's observed values included) and from every `run.log` line, and replaced with the masked label. Other identifying text is not removed.
 - The sample customer names are fictional, from the app's sample lab.
 
-Per step the script records elapsed time, the visible counts (71 measurements in the Lab header, 65 in scope, 49 conform / 8 fail / 8 indeterminate, 16 needing review, the per-lot changes and the 14 July 54 / 4 / 7 preview), the Jira release status read from the lot panel's own "Jira status ..." line, and the evidence hash and revision shown. When a status is not visible in that step the summary shows the last status observed earlier and marks it as such.
+Per step the script records elapsed time, the visible counts (71 measurements from the Look-back verdict line in step 4 and the Lab header in step 8, 65 in scope, 49 conform / 8 fail / 8 indeterminate, 16 needing review, the per-lot changes and, when enabled, the 14 July 54 / 4 / 7 preview), the Jira release status read from the lot panel's own "Jira status ..." line, and the evidence hash and revision shown. When a status is not visible in that step the summary shows the last status observed earlier and marks it as such.
 
 ### Refusal classification
 
@@ -150,10 +153,11 @@ After changing a selector, re-run against a fresh sample or after Reset sample l
 - `test_yourself_optional` (step 5): opens **Test yourself**, picks the first option in each card, reveals the three engine answers and chooses **Reset challenge**. A miss here is a warning, not a step failure.
 - `withdrawn_label` (step 9): looks for `asfound-notice-withdrawn` in the withdrawn draft's visible issue page text. If Jira hides labels in your issue view, the check reports a warning; confirm the label manually. Withdrawal itself is still verified by the panel moving from **Open obsolete draft** to **Open withdrawn draft** and the text being kept.
 - `custom_correction_preview` (step 2): only runs with `REHEARSAL_CUSTOM_PREVIEW=1`. When enabled it is a required check and its expectation joins the expected-outcomes table; when disabled it is skipped and not compared.
+- `preview_july_14` and `clear_preview` (step 10): only run with `REHEARSAL_JULY14_PREVIEW=1`. When enabled they are required checks and their expectation joins the expected-outcomes table; when disabled the exercise is skipped and a missing 14 July marker cannot fail the Quickstart.
 
 ## Offline unit test
 
-The pure parts (summary building, refusal classification, transition decisions, host masking and redaction, preview comparison and custom-preview checks, timing marks, expectation comparison, text parsers) have an offline test that needs no browser. Run it from the repository root, using the file form (on Node 24 the directory form `node --test scripts/judge-rehearsal/` fails with MODULE_NOT_FOUND):
+The pure parts (summary building, refusal classification, transition decisions, host masking and redaction, preview comparison and custom-preview checks, timing marks, expectation comparison, text parsers) and all ten step bodies against an offline stub UI (ordered events, raw DOM text arrays, status observations, withdrawal key guard, fake-clock timing and optional exercise gating) have an offline test that needs no browser. Run it from the repository root, using the file form (on Node 24 the directory form `node --test scripts/judge-rehearsal/` fails with MODULE_NOT_FOUND):
 
 ```powershell
 node --test scripts/judge-rehearsal/rehearsal.test.mjs
@@ -163,5 +167,5 @@ node --test scripts/judge-rehearsal/rehearsal.test.mjs
 
 - This lane ran only offline. The Jira chrome selectors (status opener and its current-status fallback, transition target, dialog and confirm button), panel reveal controls, the layout of Jira's refusal flag around the validator message, the new-tab draft screenshots and the app-frame detection are unverified live. The summary records exactly what was seen so the owner can adjust `selectors.mjs` and re-run.
 - The **Choose two readings** selectors target lane feat-pick's control (`details.preview-exchange` with **First reading**, **Second reading**, **Recalculate exchange** and **Use canonical example**). That lane had not merged into the base used here, so the flag defaults off and the custom-preview run is unverified until the owner enables it on the merged build.
-- The script drives the main walkthrough and the 14 July optional judge test. Optional integrations (Rovo, MCP, Teamwork Graph) and the other optional tests are not driven.
+- The script drives the main walkthrough and, when `REHEARSAL_JULY14_PREVIEW=1` is set, the 14 July optional judge test. Optional integrations (Rovo, MCP, Teamwork Graph) and the other optional tests are not driven.
 - The script expects a fresh, ready installation where **Run guided setup** creates the sample. If a sample already exists, use **Reset sample lab** or a fresh install first.

@@ -5,7 +5,22 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { issuePage } from "./offline.mjs";
-import { openAdminFrame, readConfig } from "./rehearse.mjs";
+import {
+  compactItems,
+  createStepContext,
+  openAdminFrame,
+  readConfig,
+  step1OpenConfigure,
+  step10ReapproveRelease,
+  step2Preview,
+  step3GuidedSetup,
+  step4OpenLookBack,
+  step5DraftNotice,
+  step6FirstRefusal,
+  step7ApproveOriginal,
+  step8ImportCorrection,
+  step9StaleRefusalWithdraw,
+} from "./rehearse.mjs";
 import {
   EXPECTATIONS,
   HASHES,
@@ -27,6 +42,7 @@ import {
   extractRefusalMessage,
   formatCounts,
   formatMilliseconds,
+  hasVerdictCounts,
   july14PreviewPass,
   looksLikeErrorMessage,
   maskHost,
@@ -37,6 +53,7 @@ import {
   parseJiraStatus,
   parseLabHeaderCounts,
   parseLotsTable,
+  parseMeasurementTotal,
   parsePreviewComparison,
   parsePreviewCounts,
   parsePreviewExchangeHashes,
@@ -444,6 +461,7 @@ test("checkBaselinePanel passes the expected baseline and fails wrong counts", (
     consequence: parseConsequence(BASELINE_CONSEQUENCE),
     lots: parseLotsTable(LOT_ROWS),
     evidenceHash: HASHES.baseline,
+    measurements: 71,
   });
   assert.ok(good.every((check) => check.pass));
   assert.deepEqual(good.map((check) => check.id), [
@@ -456,6 +474,7 @@ test("checkBaselinePanel passes the expected baseline and fails wrong counts", (
     consequence: parseConsequence(CORRECTED_CONSEQUENCE),
     lots: parseLotsTable(LOT_ROWS),
     evidenceHash: "0".repeat(64),
+    measurements: 71,
   });
   assert.ok(bad.every((check) => !check.pass));
 });
@@ -594,7 +613,9 @@ function customPreviewFixture() {
     restored: {
       caption: "Before and after the fictional exchange GP-BAL01-03 ↔ GP-BAL01-20",
       feedback: "Canonical example restored.",
+      rows: PREVIEW_CORRECTION_ROWS,
       summary: CORRECTION_SUMMARY,
+      evidenceText: PREVIEW_EVIDENCE,
     },
   });
 }
@@ -656,13 +677,16 @@ test("readConfig enables the custom correction preview only with REHEARSAL_CUSTO
   };
   const base = readConfig(baseEnv);
   assert.equal(base.customPreview, false);
+  assert.equal(base.july14Preview, false);
   assert.equal(base.releaseStatus, "Done");
   assert.equal(base.site.host, "acme-test.example");
   for (const value of ["1", "true", "yes", "on", "TRUE"]) {
     assert.equal(readConfig({ ...baseEnv, REHEARSAL_CUSTOM_PREVIEW: value }).customPreview, true, value);
+    assert.equal(readConfig({ ...baseEnv, REHEARSAL_JULY14_PREVIEW: value }).july14Preview, true, value);
   }
   for (const value of ["", "0", "false", "no", "custom"]) {
     assert.equal(readConfig({ ...baseEnv, REHEARSAL_CUSTOM_PREVIEW: value }).customPreview, false, value);
+    assert.equal(readConfig({ ...baseEnv, REHEARSAL_JULY14_PREVIEW: value }).july14Preview, false, value);
   }
   assert.throws(() => readConfig({}), /REHEARSAL_PROFILE_DIR/);
 });
@@ -727,10 +751,10 @@ test("checkCorrectedPanel passes the expected corrected evidence and fails stale
 });
 
 function passingSteps(options = {}) {
-  const { customPreview = false } = options;
+  const { customPreview = false, july14Preview = false } = options;
   const checksFor = (step) => {
     const ids = new Set(
-      activeExpectations({ customPreview })
+      activeExpectations({ customPreview, july14Preview })
         .filter((expectation) => expectation.step === step)
         .flatMap((expectation) => expectation.checks),
     );
@@ -752,7 +776,16 @@ function passingSteps(options = {}) {
   }));
 }
 
-test("STEPS follows the ten quickstart steps in docs/release/judge-guide-final.md", async () => {
+function quickstartHeadings(guide) {
+  const quickstart = guide.slice(guide.indexOf("## Quickstart"), guide.indexOf("## If something goes wrong"));
+  return quickstart
+    .split(/\r?\n/)
+    .map((line) => line.match(/^(\d+)\.\s+\*\*(.+?)\*\*/))
+    .filter(Boolean)
+    .map((match) => ({ step: Number(match[1]), title: match[2].replace(/\.$/, "").trim() }));
+}
+
+test("STEPS titles match the numbered Quickstart guide headings in order and the reported titles", async () => {
   assert.deepEqual(STEPS.map((step) => step.step), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   assert.deepEqual(STEPS.map((step) => step.id), [
     "open-configure",
@@ -767,37 +800,56 @@ test("STEPS follows the ten quickstart steps in docs/release/judge-guide-final.m
     "reapprove-release",
   ]);
   const guide = await readFile(new URL("../../docs/release/judge-guide-final.md", import.meta.url), "utf8");
-  const quickstart = guide.slice(guide.indexOf("## Quickstart"), guide.indexOf("## If something goes wrong"));
-  const titles = [
-    "Install and open Configure.",
-    "Preview.",
-    "Run guided setup.",
-    "Open failed calibration.",
-    "Draft the notice.",
-    "See the first refusal.",
-    "Approve the original evidence.",
-    "Import the correction.",
-    "See the stale refusal and withdraw the draft.",
-    "Re-hold, approve and release.",
-  ];
-  let cursor = 0;
-  for (const title of titles) {
-    const at = quickstart.indexOf(title, cursor);
-    assert.ok(at >= cursor, `docs/release/judge-guide-final.md Quickstart is missing "${title}" in order`);
-    cursor = at + title.length;
+  const headings = quickstartHeadings(guide);
+  assert.equal(headings.length, 10, "Quickstart must have ten numbered bold headings");
+  assert.deepEqual(headings.map((heading) => heading.step), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(STEPS.map((step) => step.title), headings.map((heading) => heading.title));
+  assert.deepEqual(headings.map((heading) => heading.title), [
+    "Install and open Configure",
+    "Preview",
+    "Run guided setup",
+    "Open failed calibration",
+    "Draft the notice",
+    "See the first refusal",
+    "Approve the original evidence",
+    "Import the correction",
+    "See the stale refusal and withdraw the draft",
+    "Re-hold, approve and release",
+  ]);
+  const summary = buildSummary({
+    candidateCommit: "abc123",
+    startedAt: "2026-12-19T10:00:00.000Z",
+    finishedAt: "2026-12-19T10:01:00.000Z",
+    siteMasked: "ac*******",
+    releaseStatus: "Done",
+    steps: passingSteps(),
+  });
+  assert.deepEqual(summary.steps.map((step) => step.title), headings.map((heading) => heading.title));
+  const markdown = renderSummaryMarkdown(summary);
+  for (const heading of headings) {
+    assert.ok(markdown.includes(`| ${heading.step} | ${heading.title} | **PASS** |`), `summary.md is missing step ${heading.step} ${heading.title}`);
   }
 });
 
-test("activeExpectations gates the custom correction preview on its flag", () => {
+test("activeExpectations gates the custom correction preview and July 14 exercise on their flags", () => {
   const unflagged = activeExpectations();
-  assert.equal(unflagged.length, EXPECTATIONS.length - 1);
+  assert.equal(unflagged.length, EXPECTATIONS.length - 2);
   assert.ok(!unflagged.some((expectation) => expectation.id === "custom_correction_preview"));
-  const flagged = activeExpectations({ customPreview: true });
-  assert.equal(flagged.length, EXPECTATIONS.length);
-  assert.ok(flagged.some((expectation) => expectation.id === "custom_correction_preview"));
+  assert.ok(!unflagged.some((expectation) => expectation.id === "preview_july_14"));
+  const custom = activeExpectations({ customPreview: true });
+  assert.equal(custom.length, EXPECTATIONS.length - 1);
+  assert.ok(custom.some((expectation) => expectation.id === "custom_correction_preview"));
+  assert.ok(!custom.some((expectation) => expectation.id === "preview_july_14"));
+  const july = activeExpectations({ july14Preview: true });
+  assert.equal(july.length, EXPECTATIONS.length - 1);
+  assert.ok(july.some((expectation) => expectation.id === "preview_july_14"));
+  assert.ok(!july.some((expectation) => expectation.id === "custom_correction_preview"));
+  const both = activeExpectations({ customPreview: true, july14Preview: true });
+  assert.equal(both.length, EXPECTATIONS.length);
   for (const id of [
     "configure_open",
     "guide_previews",
+    "custom_correction_preview",
     "setup_ready",
     "baseline_look_back",
     "draft_notice",
@@ -811,10 +863,11 @@ test("activeExpectations gates the custom correction preview on its flag", () =>
     "release_succeeds",
     "preview_july_14",
   ]) {
-    assert.ok(flagged.some((expectation) => expectation.id === id), `missing expectation ${id}`);
+    assert.ok(both.some((expectation) => expectation.id === id), `missing expectation ${id}`);
   }
   assert.ok(EXPECTATIONS.find((expectation) => expectation.id === "initial_release_refused").checks.includes("first_refusal_status_unchanged"));
   assert.ok(EXPECTATIONS.find((expectation) => expectation.id === "post_withdrawal_refused").checks.includes("post_withdrawal_status_unchanged"));
+  assert.ok(EXPECTATIONS.find((expectation) => expectation.id === "renewed_approval").checks.includes("renewed_approval_status_unchanged"));
 });
 
 test("stepStatus requires every required check and treats optional checks as warnings", () => {
@@ -828,9 +881,10 @@ test("stepStatus requires every required check and treats optional checks as war
 test("compareExpectations maps checks to the expected outcomes and gates the custom preview", () => {
   const steps = passingSteps();
   const expectations = compareExpectations(steps);
-  assert.equal(expectations.length, EXPECTATIONS.length - 1);
+  assert.equal(expectations.length, EXPECTATIONS.length - 2);
   assert.ok(expectations.every((expectation) => expectation.pass));
   assert.ok(!expectations.some((expectation) => expectation.id === "custom_correction_preview"));
+  assert.ok(!expectations.some((expectation) => expectation.id === "preview_july_14"));
   steps[7].checks.find((check) => check.id === "correction_preview").pass = false;
   const failed = compareExpectations(steps).find((expectation) => expectation.id === "two_reading_correction");
   assert.equal(failed.pass, false);
@@ -840,9 +894,15 @@ test("compareExpectations maps checks to the expected outcomes and gates the cus
   const flagged = passingSteps({ customPreview: true });
   flagged[1].checks.find((check) => check.id === "custom_correction_preview").pass = false;
   const withFlag = compareExpectations(flagged, { customPreview: true });
-  assert.equal(withFlag.length, EXPECTATIONS.length);
+  assert.equal(withFlag.length, EXPECTATIONS.length - 1);
   assert.equal(withFlag.find((expectation) => expectation.id === "custom_correction_preview").pass, false);
   assert.equal(withFlag.find((expectation) => expectation.id === "guide_previews").pass, true);
+  const julySteps = passingSteps({ july14Preview: true });
+  julySteps[9].checks.find((check) => check.id === "clear_preview").pass = false;
+  const withJuly = compareExpectations(julySteps, { july14Preview: true });
+  assert.equal(withJuly.length, EXPECTATIONS.length - 1);
+  assert.equal(withJuly.find((expectation) => expectation.id === "preview_july_14").pass, false);
+  assert.equal(withJuly.find((expectation) => expectation.id === "release_succeeds").pass, true);
 });
 
 test("buildSummary passes only when all ten steps and every active expectation pass", () => {
@@ -929,7 +989,10 @@ test("renderSummaryMarkdown shows PASS/FAIL per step, timing marks and expectati
   assert.match(markdown, /Link to verdict: 12\.4 s/);
   assert.match(markdown, /Link to first refusal: 25\.0 s/);
   assert.match(markdown, /\| 1 \| Install and open Configure \| \*\*PASS\*\* \|/);
-  assert.match(markdown, /\| 2 \| Preview the investigation and correction \| \*\*PASS\*\* \|/);
+  assert.match(markdown, /\| 2 \| Preview \| \*\*PASS\*\* \|/);
+  assert.match(markdown, /\| 3 \| Run guided setup \| \*\*PASS\*\* \|/);
+  assert.match(markdown, /\| 4 \| Open failed calibration \| \*\*PASS\*\* \|/);
+  assert.match(markdown, /\| 5 \| Draft the notice \| \*\*PASS\*\* \|/);
   assert.match(markdown, /\| 6 \| See the first refusal \| \*\*PASS\*\* \|/);
   assert.match(markdown, /\| 10 \| Re-hold, approve and release \| \*\*PASS\*\* \|/);
   assert.match(markdown, /\| 1 \| \*\*PASS\*\* \| configure_open: PASS observed/);
@@ -943,7 +1006,7 @@ test("renderSummaryMarkdown shows PASS/FAIL per step, timing marks and expectati
   failed.outcome = "FAIL";
   const failedMarkdown = renderSummaryMarkdown(failed);
   assert.match(failedMarkdown, /Outcome: \*\*FAIL\*\*/);
-  assert.match(failedMarkdown, /\| 2 \| Preview the investigation and correction \| \*\*FAIL\*\*/);
+  assert.match(failedMarkdown, /\| 2 \| Preview \| \*\*FAIL\*\*/);
   assert.match(failedMarkdown, /Error: Preview did not render/);
 });
 test("selectors map is well formed and carries the labels read from source", async () => {
@@ -963,6 +1026,7 @@ test("selectors map is well formed and carries the labels read from source", asy
   }
   assert.equal(selectors.admin.prepareButton.name, "Run guided setup");
   assert.equal(selectors.panel.lotLink.name, "Open lot GP-26Q4");
+  assert.equal(selectors.panel.lotsQ2Row.css, "table.lots-table tbody tr[data-lot-id='GP-26Q2']");
   assert.equal(selectors.admin.checkWorkflowButton.name, "Check release workflow");
   assert.equal(selectors.panel.draftNoticeQ2Button.name, "Draft notice for lot GP-26Q2");
   assert.equal(selectors.panel.reviewContainmentLink.name, "Review containment");
@@ -1289,4 +1353,714 @@ test("formatCounts summarises the counts recorded at each step", () => {
   assert.equal(formatCounts({ referenceRows: { matched: 71, total: 71 } }), "reference 71/71");
   assert.equal(formatCounts({ preview: { before: 16, after: 11 } }), "preview review 16 to 11");
   assert.equal(formatCounts(null), "");
+});
+
+// ---------------------------------------------------------------------------
+// Offline step orchestration against a stub UI (no browser, no host)
+
+function baselineLookback(overrides = {}) {
+  return {
+    verdictText: "71 measurements, 65 in scope. Saved policy, Step change: 49 still conforms 8 now fails 8 indeterminate.",
+    consequenceText: BASELINE_CONSEQUENCE,
+    verdicts: { stillConforms: 49, nowFails: 8, indeterminate: 8 },
+    consequence: parseConsequence(BASELINE_CONSEQUENCE),
+    lots: parseLotsTable(LOT_ROWS),
+    inScope: 65,
+    measurements: 71,
+    verdictObservedAt: 1500,
+    ...overrides,
+  };
+}
+
+function correctedLookback(overrides = {}) {
+  return baselineLookback({
+    consequenceText: CORRECTED_CONSEQUENCE,
+    consequence: parseConsequence(CORRECTED_CONSEQUENCE),
+    ...overrides,
+  });
+}
+
+function validatorRefusal(overrides = {}) {
+  return {
+    outcome: "refused",
+    classification: "validator",
+    message: VALIDATOR_REFUSAL,
+    signals: [{ classification: "validator", message: VALIDATOR_REFUSAL }],
+    statusAfter: "To Do",
+    dialogSeen: false,
+    point: "test",
+    observedAt: 3000,
+    ...overrides,
+  };
+}
+
+function releasedAttempt(overrides = {}) {
+  return {
+    outcome: "released",
+    classification: "none",
+    message: null,
+    signals: [],
+    statusAfter: "Done",
+    dialogSeen: false,
+    point: "test",
+    observedAt: null,
+    ...overrides,
+  };
+}
+
+function stubUi() {
+  const events = [];
+  const data = {
+    withdrawClicks: 0,
+    lookBack: baselineLookback({ verdictObservedAt: 1500 }),
+    lookBackHash: HASHES.baseline,
+    calibrationPanel: {
+      counts: baselineLookback({ verdictObservedAt: 1500 }),
+      evidence: { hash: HASHES.baseline, stored: ["Stored run 1"], assumptions: "" },
+    },
+    lotBefore: {
+      status: "To Do",
+      consequenceText: "Jira status To Do. Hold recorded.",
+      headerText: "Lot GP-26Q4 Held by the fictional sample technician.",
+      sourceTexts: ["7 readings require review under the saved policy. Review this source again. Its hold or approval is for older evidence."],
+      allText: "Lot GP-26Q4. Held by the fictional sample technician. Review this source again. Its hold or approval is for older evidence.",
+    },
+    refusals: [validatorRefusal(), validatorRefusal(), validatorRefusal(), releasedAttempt()],
+    renewalBefore: {
+      status: "To Do",
+      consequenceText: "Jira status To Do. Hold recorded.",
+      headerText: "Lot GP-26Q4",
+      sourceTexts: [],
+      allText: "Lot GP-26Q4. Its hold or approval is for older evidence.",
+    },
+    renewed: {
+      status: "To Do",
+      consequenceText: "Jira status To Do. No hold is visible in this view.",
+      headerText: "Lot GP-26Q4 Second-person approval is current for the held source calibration.",
+      sourceTexts: ["Second-person approval is current for the held source calibration. Approval applies to this evidence only."],
+      allText: "Second-person approval is current for the held source calibration. Approval applies to this evidence only. The current evidence satisfies the release requirements.",
+    },
+    onsetCandidates: [
+      {
+        index: 0,
+        datetime: "2026-07-14T09:00:00.000Z",
+        text: "2026-07-14 Direct Jira link Fixed-asset audit: an adhesive asset label was applied to REF-100G.",
+        openLabel: "Open context EV-0714-LABEL",
+      },
+    ],
+    previewObservation: {
+      labelText: "Requiring review: 16 to 11. Timeline and arithmetic: preview, not saved.",
+      summaryText: "54 still conforms, 4 now fails, 7 indeterminate. Saved policy, Step change.",
+      hashText: `Preview evidence hash: ${HASHES.july14Preview}`,
+      markerLabel: "14 July",
+    },
+    cleared: {
+      afterClear: baselineLookback(),
+      savedHash: HASHES.correctedExport,
+      withdrawnVisible: true,
+      withdrawnLabel: "Open withdrawn draft LAB-12",
+      finalLot: { status: "Done", consequenceText: "Jira status Done. No hold is visible in this view.", headerText: "Lot GP-26Q4", sourceTexts: [], allText: "Jira status Done." },
+    },
+    impactText: WITHDRAWAL_TEXT,
+    withdrawLabel: "Withdraw draft LAB-12",
+    obsoleteLabel: "Open obsolete draft LAB-12",
+  };
+  const ui = {
+    screenshot: async (s, ctx, label) => {
+      events.push(`screenshot:${label}`);
+    },
+    openConfigure: async () => {
+      events.push("openConfigure");
+      return { heading: "Lab settings", problemHidden: true, fieldsEnabled: true };
+    },
+    previewInvestigation: async () => {
+      events.push("previewInvestigation");
+      return { ...INVESTIGATION_PREVIEW_FIXTURE };
+    },
+    previewCorrection: async () => {
+      events.push("previewCorrection");
+      return {
+        notice: CORRECTION_NOTICE,
+        rows: PREVIEW_CORRECTION_ROWS,
+        summary: CORRECTION_SUMMARY.map((line) => `  ${line}\n`),
+        evidenceText: PREVIEW_EVIDENCE,
+        caption: "Before and after the fictional exchange GP-BAL01-03 \u2194 GP-BAL01-20",
+      };
+    },
+    exerciseCustomPreview: async () => {
+      events.push("exerciseCustomPreview");
+      const fixture = customPreviewFixture();
+      const pad = (entry) => ({ ...entry, summary: entry.summary.map((line) => ` ${line}\n`) });
+      return { control: pad(fixture.control), changed: pad(fixture.changed), restored: pad(fixture.restored) };
+    },
+    runGuidedSetup: async () => {
+      events.push("runGuidedSetup");
+      return {
+        chosenSettings: { project: "Lab", issueType: "Task", linkType: "Relates", policy: "Step change", writeBack: "Post as the app", releaseStatus: "Done" },
+        workflowCheck: { ok: true, message: "The release workflow is valid and reaches Done." },
+        rail: { done: true, stopped: false, states: ["Done", "Done", "Done", "Done"], status: "Guided setup ready. Open the failed calibration to begin.", problem: "" },
+        focusAfterReady: "open-failed",
+      };
+    },
+    runSelfTest: async () => {
+      events.push("runSelfTest");
+      return {
+        statusText: "Investigation ready. Core setup self-test passed.",
+        problem: "",
+        coreItems: [
+          "  Reference arithmetic: passed\n71 of 71 reference rows match. This build's engine recomputed the fictional mass-v3 sample and reproduced every row of the frozen reference workbook in docs/validation: scope, saved Step verdict, Step-corrected value and Bounded range.  ",
+          "Coverage check: passed All ten readings were checked.",
+        ],
+        optionalItems: [
+          " Workflow protection: ready\nWorkflow protection verified in Jira on 2026-12-19. The validator refused the sample transition and the lot stayed To Do. Validator coverage inspected separately on all transitions. ",
+          "Teamwork Graph: not checked\nGraph access is not checked here.",
+        ],
+        gateProtection: "Workflow protection verified in Jira on 2026-12-19.",
+        openFailureLabel: "Open failed calibration CAL-REF100G-FAILED",
+      };
+    },
+    openLookBack: async () => {
+      events.push("openLookBack");
+      return { counts: data.lookBack, evidence: { hash: data.lookBackHash, stored: ["Stored run 1"], assumptions: "" } };
+    },
+    draftNotice: async () => {
+      events.push("draftNotice");
+      return {
+        openDraftLabel: "Open draft LAB-12",
+        draftText: "DRAFT CUSTOMER NOTICE: human review and sending required.\nCustomer: [held in protected Forge SQL: review in Look-back]. Lot: GP-26Q2.\nThis is a draft notice for human review.",
+      };
+    },
+    exerciseTestYourself: async () => {
+      events.push("exerciseTestYourself");
+      return { exercised: true, answers: [] };
+    },
+    readCalibrationPanel: async () => {
+      events.push("readCalibrationPanel");
+      return { counts: data.calibrationPanel.counts, evidence: data.calibrationPanel.evidence };
+    },
+    openLotAndAttemptRelease: async (s, ctx, options) => {
+      events.push(`openLotAndAttemptRelease:${options.point}`);
+      const refusal = data.refusals.shift() ?? validatorRefusal();
+      return { before: data.lotBefore, refusal: { ...refusal, point: options.point } };
+    },
+    attemptRelease: async (s, ctx, options) => {
+      events.push(`attemptRelease:${options.point}`);
+      const refusal = data.refusals.shift() ?? validatorRefusal();
+      return { ...refusal, point: options.point };
+    },
+    approveOriginalRelease: async () => {
+      events.push("approveOriginalRelease");
+      return {
+        before: data.lotBefore,
+        approved: {
+          status: "To Do",
+          consequenceText: "Jira status To Do. Hold recorded.",
+          headerText: "Lot GP-26Q4\nSecond-person approval is current for the held source calibration.",
+          sourceTexts: ["Second-person approval is current for the held source calibration.", "Approval applies to this evidence only."],
+          allText: "Second-person approval is current for the held source calibration. Approval applies to this evidence only.",
+        },
+      };
+    },
+    openLabForCorrection: async () => {
+      events.push("openLabForCorrection");
+      return { headerText: "4 instruments \u00b7 9 calibrations \u00b7 71 measurements" };
+    },
+    loadCorrectedExport: async () => {
+      events.push("loadCorrectedExport");
+      return "id,value\nGP-BAL01-03,100015\nGP-BAL01-20,100034";
+    },
+    previewCorrectionImport: async () => {
+      events.push("previewCorrectionImport");
+      return {
+        heading: "Import preview",
+        bodyRows: Object.entries(PREVIEW_TABLE).map(([label, row]) => [label, row.saved, row.proposed]),
+      };
+    },
+    importCorrection: async () => {
+      events.push("importCorrection");
+      return {
+        importLabel: "Import 2 measurements",
+        saved: {
+          status: "Saved. Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. Return to the failed calibration to review the correction.",
+        },
+      };
+    },
+    returnToCorrectedLookBack: async () => {
+      events.push("returnToCorrectedLookBack");
+      data.calibrationPanel = {
+        counts: correctedLookback(),
+        evidence: { hash: HASHES.correctedExport, stored: ["Stored run 2"], assumptions: "" },
+      };
+      return { after: data.calibrationPanel.counts, afterHash: HASHES.correctedExport };
+    },
+    openCalibrationFromLot: async () => {
+      events.push("openCalibrationFromLot");
+    },
+    inspectWithdrawalTarget: async () => {
+      events.push("inspectWithdrawalTarget");
+      return {
+        obsoleteLabel: data.obsoleteLabel,
+        draftText: "DRAFT CUSTOMER NOTICE: human review and sending required. Customer: [held in protected Forge SQL: review in Look-back]. Lot: GP-26Q2.",
+        withdrawLabel: data.withdrawLabel,
+      };
+    },
+    withdrawDraft: async (s, ctx, expectedKey) => {
+      events.push(`withdrawDraft:${expectedKey}`);
+      data.withdrawClicks += 1;
+      const withdrawKey = data.withdrawLabel.split(/\s+/).pop();
+      return {
+        withdrawLabel: data.withdrawLabel,
+        withdrawKey,
+        withdrawnLabel: "Open withdrawn draft LAB-12",
+        withdrawnKey: "LAB-12",
+        afterWithdrawText: "DRAFT CUSTOMER NOTICE: human review and sending required. Customer: [held in protected Forge SQL: review in Look-back]. Lot: GP-26Q2. Labels: asfound-notice-withdrawn",
+      };
+    },
+    readImpactRecord: async () => {
+      events.push("readImpactRecord");
+      return data.impactText;
+    },
+    readCurrentLotPanel: async () => {
+      events.push("readCurrentLotPanel");
+      return data.renewalBefore;
+    },
+    repairHold: async () => {
+      events.push("repairHold");
+      return { ok: true };
+    },
+    renewApproval: async () => {
+      events.push("renewApproval");
+      return { renewed: data.renewed };
+    },
+    openSourceAfterRelease: async () => {
+      events.push("openSourceAfterRelease");
+    },
+    listOnsetCandidates: async () => {
+      events.push("listOnsetCandidates");
+      return data.onsetCandidates.map((item) => ({ ...item }));
+    },
+    clickOnsetMarker: async (s, ctx, candidate) => {
+      events.push(`clickOnsetMarker:${candidate.index}`);
+      return data.previewObservation;
+    },
+    clearPreview: async () => {
+      events.push("clearPreview");
+      return data.cleared;
+    },
+  };
+  return { ui, data, events };
+}
+
+function makeStepState(ui, configOverrides = {}) {
+  const lines = [];
+  const log = (message) => {
+    lines.push(String(message));
+  };
+  log.lines = () => lines.join("\n");
+  log.scrub = (value) => String(value ?? "");
+  const clock = { t: 1000 };
+  const baseConfig = readConfig({
+    REHEARSAL_PROFILE_DIR: "C:\\rehearsal-profile",
+    REHEARSAL_SITE: "https://acme-test.example",
+    REHEARSAL_CONFIGURE_URL: "https://acme-test.example/configure",
+  });
+  const config = { ...baseConfig, ...configOverrides };
+  const state = {
+    config,
+    log,
+    outDir: "out",
+    ui,
+    timing: { linkOpenedAt: null, firstVerdictAt: null, firstRefusalAt: null },
+    calibrationKey: null,
+    calibrationUrl: "https://acme-test.example/failed",
+    lotUrl: null,
+    draftKey: null,
+    lastStatus: null,
+    measurements: null,
+    now: () => clock.t,
+  };
+  return { state, clock, lines };
+}
+
+async function runStep(state, number, fn) {
+  const ctx = createStepContext(state, number);
+  await fn(state, ctx);
+  const record = ctx.toJSON();
+  record.elapsedMs = 1000 * number;
+  return { ctx, record };
+}
+
+function checkById(ctx, id) {
+  const check = ctx.checks.find((item) => item.id === id);
+  assert.ok(check, `missing check ${id}`);
+  return check;
+}
+
+const STEP_FUNCTIONS = [
+  [1, step1OpenConfigure],
+  [2, step2Preview],
+  [3, step3GuidedSetup],
+  [4, step4OpenLookBack],
+  [5, step5DraftNotice],
+  [6, step6FirstRefusal],
+  [7, step7ApproveOriginal],
+  [8, step8ImportCorrection],
+  [9, step9StaleRefusalWithdraw],
+  [10, step10ReapproveRelease],
+];
+
+async function runAllSteps(configOverrides = {}, tuneStub = () => {}) {
+  const stub = stubUi();
+  tuneStub(stub);
+  const { state, clock } = makeStepState(stub.ui, configOverrides);
+  const steps = [];
+  const ctxs = [];
+  for (const [number, fn] of STEP_FUNCTIONS) {
+    const { ctx, record } = await runStep(state, number, fn);
+    ctxs.push(ctx);
+    steps.push(record);
+  }
+  return { stub, state, clock, steps, ctxs };
+}
+
+test("all ten step bodies run against a stub UI and record ordered events and observations", async () => {
+  const { stub, state, steps, ctxs } = await runAllSteps();
+  assert.equal(steps.length, 10);
+  assert.ok(steps.every((step) => step.status === "PASS"), steps.filter((step) => step.status !== "PASS").map((step) => `${step.step}: ${step.error ?? "failed check"}`).join("; "));
+  assert.equal(state.calibrationKey, "CAL-REF100G-FAILED");
+  assert.equal(state.draftKey, "LAB-12");
+  assert.equal(state.timing.linkOpenedAt, 1000);
+  assert.equal(state.timing.firstVerdictAt, 1500);
+  assert.equal(state.timing.firstRefusalAt, 3000);
+  assert.equal(stub.data.withdrawClicks, 1);
+
+  // Explicit property mappings in every status observation (the five former standalone statusAfter shorthands).
+  assert.equal(checkById(ctxs[5], "initial_release_refused").observed.statusAfter, "To Do");
+  assert.equal(checkById(ctxs[5], "first_refusal_status_unchanged").observed.statusAfter, "To Do");
+  assert.equal(checkById(ctxs[8], "stale_release_refused").observed.statusAfter, "To Do");
+  assert.equal(checkById(ctxs[8], "stale_refusal_status_unchanged").observed.statusAfter, "To Do");
+  assert.equal(checkById(ctxs[8], "post_withdrawal_release_refused").observed.statusAfter, "To Do");
+  assert.equal(checkById(ctxs[8], "post_withdrawal_status_unchanged").observed.statusAfter, "To Do");
+  assert.equal(checkById(ctxs[9], "renewed_approval_status_unchanged").observed.statusAfter, "To Do");
+  assert.equal(checkById(ctxs[9], "release_succeeds").observed.statusBefore, "To Do");
+  assert.equal(checkById(ctxs[9], "release_succeeds").observed.statusAfter, "Done");
+
+  const observationEvents = stub.events.filter((name) => !name.startsWith("screenshot:"));
+  const fromStep6 = observationEvents.slice(observationEvents.indexOf("readCalibrationPanel"));
+  assert.deepEqual(fromStep6, [
+    "readCalibrationPanel",
+    "openLotAndAttemptRelease:first release attempt (before approval)",
+    "approveOriginalRelease",
+    "openLabForCorrection",
+    "loadCorrectedExport",
+    "previewCorrectionImport",
+    "importCorrection",
+    "returnToCorrectedLookBack",
+    "readCalibrationPanel",
+    "openLotAndAttemptRelease:release attempt on the stale approval",
+    "openCalibrationFromLot",
+    "inspectWithdrawalTarget",
+    "withdrawDraft:LAB-12",
+    "readImpactRecord",
+    "openLotAndAttemptRelease:release attempt after draft withdrawal",
+    "readCurrentLotPanel",
+    "repairHold",
+    "renewApproval",
+    "attemptRelease:release attempt after renewed approval",
+  ]);
+
+  const summary = buildSummary({
+    candidateCommit: "abc123",
+    startedAt: "2026-12-20T10:00:00.000Z",
+    finishedAt: "2026-12-20T10:01:00.000Z",
+    siteMasked: "ac*******",
+    releaseStatus: "Done",
+    steps,
+    timing: state.timing,
+    customPreview: false,
+    july14Preview: false,
+  });
+  assert.equal(summary.outcome, "PASS");
+  assert.equal(summary.timing.linkToVerdictMs, 500);
+  assert.equal(summary.timing.linkToFirstRefusalMs, 2000);
+  assert.ok(summary.expectations.every((expectation) => expectation.pass));
+  assert.ok(!summary.expectations.some((expectation) => expectation.id === "preview_july_14"));
+});
+
+test("step 2 maps every raw preview item with a unary callback and gates the custom preview on its flag", async () => {
+  assert.deepEqual(compactItems([" a  b ", "", "  c\n"]), ["a b", "c"]);
+  assert.deepEqual(compactItems(["first long sentence that must stay whole", "second long sentence that must stay whole"]), [
+    "first long sentence that must stay whole",
+    "second long sentence that must stay whole",
+  ]);
+
+  const unflagged = stubUi();
+  const unflaggedState = makeStepState(unflagged.ui).state;
+  const withoutFlag = await runStep(unflaggedState, 2, step2Preview);
+  assert.deepEqual(withoutFlag.ctx.checks.map((check) => check.id), ["preview_investigation", "preview_correction"]);
+  assert.ok(withoutFlag.ctx.checks.every((check) => check.pass));
+  assert.ok(checkById(withoutFlag.ctx, "preview_correction").observed.summary.includes("GP-26Q4 gains a failure: now fails 2 → 3, requiring review 7 → 8."));
+  assert.ok(!unflagged.events.includes("exerciseCustomPreview"));
+
+  const flagged = stubUi();
+  const flaggedState = makeStepState(flagged.ui, { customPreview: true }).state;
+  const withFlag = await runStep(flaggedState, 2, step2Preview);
+  assert.deepEqual(withFlag.ctx.checks.map((check) => check.id), ["preview_investigation", "preview_correction", "custom_correction_preview"]);
+  assert.ok(withFlag.ctx.checks.every((check) => check.pass));
+  const custom = checkById(withFlag.ctx, "custom_correction_preview");
+  assert.equal(custom.observed.controlPass, true);
+  assert.equal(custom.observed.changedPass, true);
+  assert.equal(custom.observed.restoredOk, true);
+  assert.ok(flagged.events.includes("exerciseCustomPreview"));
+});
+
+test("Self-test reader keeps 71 of 71 and workflow protection from raw item arrays", async () => {
+  const stub = stubUi();
+  const state = makeStepState(stub.ui).state;
+  const { ctx } = await runStep(state, 3, step3GuidedSetup);
+  const selfTest = checkById(ctx, "self_test");
+  assert.equal(selfTest.pass, true);
+  assert.deepEqual(selfTest.observed.reference, { matched: 71, total: 71 });
+  assert.ok(selfTest.observed.coreChecks[0].includes("71 of 71 reference rows match"));
+  const workflow = checkById(ctx, "workflow_protection");
+  assert.equal(workflow.pass, true);
+  assert.ok(workflow.observed.workflowLine.includes("Workflow protection: ready"));
+  assert.ok(workflow.observed.workflowLine.includes("Workflow protection verified"));
+  assert.equal(state.calibrationKey, "CAL-REF100G-FAILED");
+});
+
+test("step 4 checks the 71 measurements and records the verdict time only for valid counts", async () => {
+  assert.equal(parseMeasurementTotal("71 measurements, 65 in scope."), 71);
+  assert.equal(parseMeasurementTotal("70 measurements, 65 in scope."), 70);
+  assert.equal(parseMeasurementTotal("no count here"), null);
+  assert.equal(hasVerdictCounts({ stillConforms: 49, nowFails: 8, indeterminate: 8 }), true);
+  assert.equal(hasVerdictCounts({}), false);
+  assert.equal(hasVerdictCounts(null), false);
+
+  const wrong70 = stubUi();
+  wrong70.data.lookBack = baselineLookback({ measurements: 70, verdictObservedAt: 1500 });
+  const state70 = makeStepState(wrong70.ui).state;
+  state70.timing.linkOpenedAt = 1000;
+  const run70 = await runStep(state70, 4, step4OpenLookBack);
+  assert.equal(checkById(run70.ctx, "baseline_totals").pass, false);
+  assert.equal(checkById(run70.ctx, "baseline_totals").observed.measurements, 70);
+  assert.equal(checkById(run70.ctx, "baseline_customers").pass, true);
+  assert.equal(checkById(run70.ctx, "baseline_hash").pass, true);
+
+  const empty = stubUi();
+  empty.data.lookBack = baselineLookback({ verdicts: {}, measurements: null, consequenceText: "", consequence: parseConsequence(""), lots: [], inScope: 0, verdictObservedAt: 1500 });
+  empty.data.lookBackHash = "0".repeat(64);
+  const emptyState = makeStepState(empty.ui).state;
+  const runEmpty = await runStep(emptyState, 4, step4OpenLookBack);
+  assert.equal(runEmpty.ctx.checks.every((check) => check.pass === false), true);
+  assert.equal(emptyState.timing.firstVerdictAt, null);
+
+  const delayed = stubUi();
+  delayed.data.lookBack = baselineLookback({ verdictObservedAt: 1500 });
+  const delayedState = makeStepState(delayed.ui).state;
+  delayedState.timing.linkOpenedAt = 1000;
+  const originalOpenLookBack = delayed.ui.openLookBack;
+  delayed.ui.openLookBack = async (stepState) => {
+    const out = await originalOpenLookBack(stepState);
+    delayedState.now = () => 9000;
+    return out;
+  };
+  const runDelayed = await runStep(delayedState, 4, step4OpenLookBack);
+  assert.equal(delayedState.timing.firstVerdictAt, 1500);
+  assert.equal(timingMarks(delayedState.timing).linkToVerdictMs, 500);
+  assert.equal(checkById(runDelayed.ctx, "baseline_totals").pass, true);
+});
+
+test("step 9 refuses a mismatched withdrawal key before clicking and requires the step 5 key in the Impact record", async () => {
+  const mismatch = stubUi();
+  mismatch.data.withdrawLabel = "Withdraw draft LAB-99";
+  const mismatchState = makeStepState(mismatch.ui).state;
+  mismatchState.draftKey = "LAB-12";
+  await assert.rejects(() => runStep(mismatchState, 9, step9StaleRefusalWithdraw), /Refusing to withdraw draft LAB-99/);
+  assert.equal(mismatch.data.withdrawClicks, 0);
+  assert.ok(mismatch.events.includes("inspectWithdrawalTarget"));
+  assert.ok(!mismatch.events.some((name) => name.startsWith("withdrawDraft")));
+  assert.ok(!mismatch.events.some((name) => name.startsWith("openLotAndAttemptRelease:release attempt after")));
+
+  const wrongImpact = stubUi();
+  wrongImpact.data.impactText = WITHDRAWAL_TEXT.replace("GP-26Q2 \u00b7 LAB-12", "GP-26Q2 \u00b7 LAB-99");
+  const impactState = makeStepState(wrongImpact.ui).state;
+  impactState.draftKey = "LAB-12";
+  const impactRun = await runStep(impactState, 9, step9StaleRefusalWithdraw);
+  assert.equal(wrongImpact.data.withdrawClicks, 1);
+  const impact = checkById(impactRun.ctx, "impact_record");
+  assert.equal(impact.pass, false);
+  assert.deepEqual(impact.observed, { withdrawalsFound: 1 });
+  assert.equal(impactRun.ctx.revision, null);
+});
+
+test("step 6 rejects missing attempts and changed or unreadable status, and step 10 rejects a failed final transition", async () => {
+  const missing = stubUi();
+  missing.data.refusals = [validatorRefusal({ outcome: "unobserved", classification: "none", message: "No refusal message or status change appeared within 6 s.", signals: [] })];
+  const missingState = makeStepState(missing.ui).state;
+  const missingRun = await runStep(missingState, 6, step6FirstRefusal);
+  assert.equal(checkById(missingRun.ctx, "initial_release_refused").pass, false);
+  assert.equal(checkById(missingRun.ctx, "first_refusal_status_unchanged").pass, true);
+  assert.equal(missingState.timing.firstRefusalAt, null);
+
+  const changed = stubUi();
+  changed.data.refusals = [validatorRefusal({ statusAfter: "Done" })];
+  const changedState = makeStepState(changed.ui).state;
+  const changedRun = await runStep(changedState, 6, step6FirstRefusal);
+  assert.equal(checkById(changedRun.ctx, "initial_release_refused").pass, false);
+  assert.equal(checkById(changedRun.ctx, "first_refusal_status_unchanged").pass, false);
+  assert.equal(checkById(changedRun.ctx, "initial_release_refused").observed.statusAfter, "Done");
+  assert.equal(changedState.timing.firstRefusalAt, null);
+
+  const unreadable = stubUi();
+  unreadable.data.refusals = [validatorRefusal({ statusAfter: null })];
+  const unreadableState = makeStepState(unreadable.ui).state;
+  const unreadableRun = await runStep(unreadableState, 6, step6FirstRefusal);
+  assert.equal(checkById(unreadableRun.ctx, "initial_release_refused").pass, false);
+  assert.equal(checkById(unreadableRun.ctx, "first_refusal_status_unchanged").pass, false);
+  assert.equal(checkById(unreadableRun.ctx, "initial_release_refused").observed.statusAfter, null);
+  assert.equal(unreadableState.timing.firstRefusalAt, null);
+
+  const failedFinal = stubUi();
+  failedFinal.data.refusals = [validatorRefusal({ statusAfter: "To Do" })];
+  const failedState = makeStepState(failedFinal.ui).state;
+  const failedRun = await runStep(failedState, 10, step10ReapproveRelease);
+  assert.equal(checkById(failedRun.ctx, "renewed_approval").pass, true);
+  assert.equal(checkById(failedRun.ctx, "renewed_approval_status_unchanged").pass, true);
+  assert.equal(checkById(failedRun.ctx, "release_succeeds").pass, false);
+  assert.equal(checkById(failedRun.ctx, "release_succeeds").observed.statusAfter, "To Do");
+
+  const noStatusChange = stubUi();
+  noStatusChange.data.refusals = [releasedAttempt({ statusAfter: "To Do" })];
+  const noChangeState = makeStepState(noStatusChange.ui).state;
+  const noChangeRun = await runStep(noChangeState, 10, step10ReapproveRelease);
+  assert.equal(checkById(noChangeRun.ctx, "release_succeeds").pass, false);
+
+  const moved = stubUi();
+  moved.data.renewed = { ...moved.data.renewed, status: "Done" };
+  const movedState = makeStepState(moved.ui).state;
+  await assert.rejects(() => runStep(movedState, 10, step10ReapproveRelease), /Renewed approval left the lot status changed/);
+  assert.ok(!moved.events.some((name) => name.startsWith("attemptRelease")));
+});
+
+test("timing marks keep the first observed validator message time and ignore invalid refusals", async () => {
+  const valid = stubUi();
+  valid.data.refusals = [validatorRefusal({ observedAt: 2000 })];
+  const validState = makeStepState(valid.ui).state;
+  validState.timing.linkOpenedAt = 1000;
+  const originalAttempt = valid.ui.openLotAndAttemptRelease;
+  valid.ui.openLotAndAttemptRelease = async (stepState, ctx, options) => {
+    const out = await originalAttempt(stepState, ctx, options);
+    // Simulate the 1500 ms veto wait, screenshot and status reloads after the message appeared.
+    validState.now = () => 12000;
+    return out;
+  };
+  await runStep(validState, 6, step6FirstRefusal);
+  assert.equal(validState.timing.firstRefusalAt, 2000);
+  assert.equal(timingMarks(validState.timing).linkToFirstRefusalMs, 1000);
+
+  const invalid = stubUi();
+  invalid.data.refusals = [validatorRefusal({ classification: "validator-error", outcome: "refused", observedAt: 2000 })];
+  const invalidState = makeStepState(invalid.ui).state;
+  invalidState.timing.linkOpenedAt = 1000;
+  const originalInvalidAttempt = invalid.ui.openLotAndAttemptRelease;
+  invalid.ui.openLotAndAttemptRelease = async (stepState, ctx, options) => {
+    const out = await originalInvalidAttempt(stepState, ctx, options);
+    invalidState.now = () => 12000;
+    return out;
+  };
+  const invalidRun = await runStep(invalidState, 6, step6FirstRefusal);
+  assert.equal(checkById(invalidRun.ctx, "initial_release_refused").pass, false);
+  assert.equal(invalidState.timing.firstRefusalAt, null);
+});
+
+test("custom preview restored check rejects a stale 03 to 17 hash, missing rows or a wrong summary", () => {
+  const good = customPreviewFixture();
+  const passed = checkCustomCorrectionPreview(good);
+  assert.equal(passed.pass, true);
+  assert.equal(passed.observed.restored.totals, true);
+  assert.equal(passed.observed.restored.customers, true);
+  assert.equal(passed.observed.restored.lots, true);
+  assert.equal(passed.observed.restored.summaryPass, true);
+  assert.equal(passed.observed.restored.hashPass, true);
+
+  const stale = customPreviewFixture();
+  stale.restored.evidenceText = `Evidence hash before the exchange: ${HASHES.baseline}\nEvidence hash after the exchange: ${"b".repeat(64)}`;
+  const staleResult = checkCustomCorrectionPreview(stale);
+  assert.equal(staleResult.pass, false);
+  assert.equal(staleResult.observed.restoredOk, false);
+  assert.equal(staleResult.observed.restored.hashPass, false);
+  assert.equal(staleResult.observed.restored.totals, true);
+
+  const missingRows = customPreviewFixture();
+  missingRows.restored.rows = PREVIEW_CORRECTION_ROWS.filter((row) => !row[0].startsWith("GP-26Q4"));
+  const missingResult = checkCustomCorrectionPreview(missingRows);
+  assert.equal(missingResult.pass, false);
+  assert.equal(missingResult.observed.restoredOk, false);
+  assert.equal(missingResult.observed.restored.lots, false);
+  assert.equal(missingResult.observed.restored.hashPass, true);
+
+  const emptyRows = customPreviewFixture();
+  emptyRows.restored.rows = [];
+  assert.equal(checkCustomCorrectionPreview(emptyRows).pass, false);
+
+  const wrongSummary = customPreviewFixture();
+  wrongSummary.restored.summary = CORRECTION_SUMMARY.slice(0, 2);
+  const summaryResult = checkCustomCorrectionPreview(wrongSummary);
+  assert.equal(summaryResult.pass, false);
+  assert.equal(summaryResult.observed.restored.summaryPass, false);
+  assert.equal(summaryResult.observed.restored.hashPass, true);
+});
+
+test("optional July 14 exercise is gated off by default and cannot fail a successful release", async () => {
+  const withoutJuly = await runAllSteps({}, (stub) => {
+    stub.data.onsetCandidates = [];
+    const originalClick = stub.ui.clickOnsetMarker;
+    stub.ui.clickOnsetMarker = async (...args) => {
+      await originalClick(...args);
+      throw new Error("July marker must not be opened when the flag is off");
+    };
+  });
+  const summary = buildSummary({
+    candidateCommit: "abc123",
+    startedAt: "2026-12-20T10:00:00.000Z",
+    finishedAt: "2026-12-20T10:01:00.000Z",
+    siteMasked: "ac*******",
+    releaseStatus: "Done",
+    steps: withoutJuly.steps,
+    timing: withoutJuly.state.timing,
+    july14Preview: false,
+  });
+  assert.equal(summary.outcome, "PASS");
+  assert.equal(checkById(withoutJuly.ctxs[9], "release_succeeds").pass, true);
+  assert.ok(!withoutJuly.stub.events.includes("openSourceAfterRelease"));
+  assert.ok(!withoutJuly.stub.events.includes("listOnsetCandidates"));
+  assert.ok(!withoutJuly.ctxs[9].checks.some((check) => check.id === "preview_july_14" || check.id === "clear_preview"));
+  assert.ok(!summary.expectations.some((expectation) => expectation.id === "preview_july_14"));
+
+  const withJuly = await runAllSteps({ july14Preview: true });
+  const julySummary = buildSummary({
+    candidateCommit: "abc123",
+    startedAt: "2026-12-20T10:00:00.000Z",
+    finishedAt: "2026-12-20T10:01:00.000Z",
+    siteMasked: "ac*******",
+    releaseStatus: "Done",
+    steps: withJuly.steps,
+    timing: withJuly.state.timing,
+    july14Preview: true,
+  });
+  assert.equal(julySummary.outcome, "PASS");
+  assert.equal(checkById(withJuly.ctxs[9], "preview_july_14").pass, true);
+  assert.equal(checkById(withJuly.ctxs[9], "clear_preview").pass, true);
+  assert.ok(julySummary.expectations.find((expectation) => expectation.id === "preview_july_14").pass);
+  assert.ok(withJuly.stub.events.includes("openSourceAfterRelease"));
+  assert.ok(withJuly.stub.events.includes("listOnsetCandidates"));
+  assert.ok(withJuly.stub.events.includes("clickOnsetMarker:0"));
+  assert.ok(withJuly.stub.events.includes("clearPreview"));
+
+  const flaggedNoMarker = stubUi();
+  flaggedNoMarker.data.onsetCandidates = [];
+  const flaggedState = makeStepState(flaggedNoMarker.ui, { july14Preview: true }).state;
+  await assert.rejects(() => runStep(flaggedState, 10, step10ReapproveRelease), /No Linked onset candidates entry dated/);
+  assert.ok(!flaggedNoMarker.events.includes("clickOnsetMarker:0"));
 });

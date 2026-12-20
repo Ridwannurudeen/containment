@@ -16,10 +16,10 @@ export const CORRECTION_CSV_ROWS = Object.freeze([
 
 export const STEPS = Object.freeze([
   { step: 1, id: "open-configure", title: "Install and open Configure" },
-  { step: 2, id: "preview", title: "Preview the investigation and correction" },
-  { step: 3, id: "guided-setup", title: "Run guided setup and Self-test" },
-  { step: 4, id: "open-look-back", title: "Open failed calibration and Look-back" },
-  { step: 5, id: "draft-notice", title: "Draft Customer B's notice" },
+  { step: 2, id: "preview", title: "Preview" },
+  { step: 3, id: "guided-setup", title: "Run guided setup" },
+  { step: 4, id: "open-look-back", title: "Open failed calibration" },
+  { step: 5, id: "draft-notice", title: "Draft the notice" },
   { step: 6, id: "first-refusal", title: "See the first refusal" },
   { step: 7, id: "approve-original", title: "Approve the original evidence" },
   { step: 8, id: "import-correction", title: "Import the correction" },
@@ -258,6 +258,21 @@ export function parseVerdictCounts(text) {
   return out;
 }
 
+/** True only when all three saved-policy verdict counts parsed as numbers. */
+export function hasVerdictCounts(verdicts) {
+  return (
+    Number.isFinite(verdicts?.stillConforms) &&
+    Number.isFinite(verdicts?.nowFails) &&
+    Number.isFinite(verdicts?.indeterminate)
+  );
+}
+
+/** Reads the measurement total from the Look-back verdict line: "71 measurements, 65 in scope." */
+export function parseMeasurementTotal(text) {
+  const match = String(text ?? "").match(/(\d+)\s+measurements?\b/i);
+  return match ? Number(match[1]) : null;
+}
+
 /** Reads the look-back consequence sentence. */
 export function parseConsequence(text) {
   const flat = String(text ?? "").replace(/\s+/g, " ").trim();
@@ -483,14 +498,14 @@ export function checkInvestigationPreview({ notice, heading, figures, consequenc
   };
 }
 
-/** Checks Configure's in-memory Preview the correction result against the canonical 03 to 20 exchange. */
-export function checkCorrectionPreviewPanel({ notice, rows, summary, evidenceText }) {
+const CORRECTION_NOTICE_TEXT =
+  "Preview only: fictional sample data computed in memory. The correction is applied in memory only; nothing is saved, held or released in Jira.";
+
+/** Reads the canonical 03 to 20 correction comparison table, summary and both evidence hashes. */
+function canonicalCorrectionFacts({ rows, summary, evidenceText }) {
   const table = parsePreviewComparison(rows);
   const hashes = parsePreviewExchangeHashes(evidenceText);
   const text = previewText(summary);
-  const noticePass = String(notice ?? "").includes(
-    "Preview only: fictional sample data computed in memory. The correction is applied in memory only; nothing is saved, held or released in Jira.",
-  );
   const totals =
     previewMatches(table, "Still conforms", "49", "49") &&
     previewMatches(table, "Now fails", "8", "8") &&
@@ -514,11 +529,27 @@ export function checkCorrectionPreviewPanel({ notice, rows, summary, evidenceTex
     text.includes("GP-26Q2 loses a failure: now fails 1 → 0, requiring review 1 → 0.") &&
     text.includes("GP-26Q4 gains a failure: now fails 2 → 3, requiring review 7 → 8.");
   const hashPass = hashes.before === HASHES.baseline && hashes.after === HASHES.correctedExport;
+  return { table, hashes, text, totals, customers, lots, summaryPass, hashPass };
+}
+
+/** Checks Configure's in-memory Preview the correction result against the canonical 03 to 20 exchange. */
+export function checkCorrectionPreviewPanel({ notice, rows, summary, evidenceText }) {
+  const facts = canonicalCorrectionFacts({ rows, summary, evidenceText });
+  const noticePass = String(notice ?? "").includes(CORRECTION_NOTICE_TEXT);
   return {
-    pass: noticePass && totals && customers && lots && summaryPass && hashPass,
+    pass: noticePass && facts.totals && facts.customers && facts.lots && facts.summaryPass && facts.hashPass,
     expected:
       "Preview the correction shows 49/8/8 unchanged, 16 needing review, shipped customers B and C to C, GP-26Q2 1 to 0, GP-26Q4 7 to 8, baseline then corrected-export hash, and the in-memory correction notice",
-    observed: { noticePass, totals, customers, lots, summaryPass, hashPass, hashes, summary: text },
+    observed: {
+      noticePass,
+      totals: facts.totals,
+      customers: facts.customers,
+      lots: facts.lots,
+      summaryPass: facts.summaryPass,
+      hashPass: facts.hashPass,
+      hashes: facts.hashes,
+      summary: facts.text,
+    },
   };
 }
 
@@ -582,10 +613,19 @@ export function checkCustomCorrectionPreview({ control, changed, restored }) {
   const changedHashPass =
     changedHashes.before === HASHES.baseline && isHash(changedHashes.after) && changedHashes.after !== changedHashes.before;
 
+  const restoredFacts = canonicalCorrectionFacts({
+    rows: restored?.rows,
+    summary: restored?.summary,
+    evidenceText: restored?.evidenceText,
+  });
   const restoredOk =
     String(restored?.caption ?? "").includes("GP-BAL01-03 ↔ GP-BAL01-20") &&
     String(restored?.feedback ?? "").includes("Canonical example restored.") &&
-    previewText(restored?.summary).includes("Fictional Customer B leaves review. Fictional Customer C stays in review.");
+    restoredFacts.totals &&
+    restoredFacts.customers &&
+    restoredFacts.lots &&
+    restoredFacts.summaryPass &&
+    restoredFacts.hashPass;
 
   const controlPass =
     String(control?.caption ?? "").includes("GP-BAL01-03 ↔ GP-BAL01-18") &&
@@ -603,15 +643,25 @@ export function checkCustomCorrectionPreview({ control, changed, restored }) {
       restoredOk,
       control: { customers: controlCustomers, lots: controlLots, summary: controlSummary, hashes: controlHashes },
       changed: { customers: changedCustomers, lots: changedLots, summary: changedSummary, hashes: changedHashes },
-      restored: { caption: restored?.caption ?? "", feedback: restored?.feedback ?? "" },
+      restored: {
+        caption: restored?.caption ?? "",
+        feedback: restored?.feedback ?? "",
+        totals: restoredFacts.totals,
+        customers: restoredFacts.customers,
+        lots: restoredFacts.lots,
+        summaryPass: restoredFacts.summaryPass,
+        hashPass: restoredFacts.hashPass,
+        hashes: restoredFacts.hashes,
+      },
     },
   };
 }
 
 /** Checks the initial (saved baseline) look-back panel. */
-export function checkBaselinePanel({ verdicts, consequence, lots, evidenceHash }) {
+export function checkBaselinePanel({ verdicts, consequence, lots, evidenceHash, measurements }) {
   const inScope = sumLotMeasurements(lots);
   const totalsPass =
+    measurements === 71 &&
     verdicts.stillConforms === 49 &&
     verdicts.nowFails === 8 &&
     verdicts.indeterminate === 8 &&
@@ -629,8 +679,8 @@ export function checkBaselinePanel({ verdicts, consequence, lots, evidenceHash }
     {
       id: "baseline_totals",
       pass: totalsPass,
-      expected: "65 in scope, 49 still conform, 8 now fail, 8 indeterminate, 16 needing review (the 71 measurements are checked from the Lab header in step 4)",
-      observed: { verdicts, requireReview: consequence.requireReview, inScope },
+      expected: "71 measurements, 65 in scope, 49 still conform, 8 now fail, 8 indeterminate, 16 needing review (all read from the Look-back verdict line in step 4)",
+      observed: { measurements, verdicts, requireReview: consequence.requireReview, inScope },
     },
     {
       id: "baseline_customers",
@@ -838,8 +888,8 @@ export const EXPECTATIONS = Object.freeze([
   {
     id: "renewed_approval",
     step: 10,
-    description: "Repair hold and second-person approval recorded for the corrected evidence",
-    checks: ["renewed_approval"],
+    description: "Repair hold and second-person approval recorded for the corrected evidence; Jira status unchanged and unreleased",
+    checks: ["renewed_approval", "renewed_approval_status_unchanged"],
   },
   {
     id: "release_succeeds",
@@ -852,6 +902,7 @@ export const EXPECTATIONS = Object.freeze([
     step: 10,
     description: "Optional judge test: 14 July preview shows 54/4/7 with review 16 to 11; Clear preview restores 16; withdrawn draft and Done remain recorded",
     checks: ["preview_july_14", "clear_preview"],
+    requiresFlag: "july14Preview",
   },
 ]);
 
@@ -862,9 +913,14 @@ export function stepStatus(step) {
   return required.every((check) => check.pass === true) ? "PASS" : "FAIL";
 }
 
-/** Returns only the expectations enabled for this run (the custom preview sits behind its flag). */
-export function activeExpectations({ customPreview = false } = {}) {
-  return EXPECTATIONS.filter((expectation) => !expectation.requiresFlag || (expectation.requiresFlag === "customPreview" && customPreview));
+/** Returns only the expectations enabled for this run (the custom preview and July 14 exercise sit behind flags). */
+export function activeExpectations({ customPreview = false, july14Preview = false } = {}) {
+  return EXPECTATIONS.filter(
+    (expectation) =>
+      !expectation.requiresFlag ||
+      (expectation.requiresFlag === "customPreview" && customPreview) ||
+      (expectation.requiresFlag === "july14Preview" && july14Preview),
+  );
 }
 
 /** Compares recorded step checks against the expected outcomes. */
@@ -902,6 +958,7 @@ export function buildSummary({
   playwright = null,
   timing = null,
   customPreview = false,
+  july14Preview = false,
 }) {
   const given = new Map((steps ?? []).map((step) => [Number(step.step), step]));
   const padded = STEPS.map((meta) => {
@@ -923,7 +980,7 @@ export function buildSummary({
     };
     return { ...base, checks: base.checks ?? [], refusals: base.refusals ?? [], status: stepStatus(base) };
   });
-  const expectations = compareExpectations(padded, { customPreview });
+  const expectations = compareExpectations(padded, { customPreview, july14Preview });
   const refusals = padded.flatMap((step) => (step.refusals ?? []).map((refusal) => ({ step: step.step, ...refusal })));
   const passed =
     !fatalError &&
@@ -940,6 +997,7 @@ export function buildSummary({
     playwright: playwright ?? null,
     timing: timing ? timingMarks(timing) : null,
     customPreview: Boolean(customPreview),
+    july14Preview: Boolean(july14Preview),
     outcome: passed ? "PASS" : "FAIL",
     steps: padded,
     expectations,
@@ -993,6 +1051,7 @@ export function renderSummaryMarkdown(summary) {
     lines.push(`- Link to first refusal: ${formatMilliseconds(summary.timing.linkToFirstRefusalMs)}`);
   }
   if (summary.customPreview) lines.push("- Custom correction preview: enabled");
+  if (summary.july14Preview) lines.push("- Optional July 14 preview: enabled");
   if (summary.playwright) lines.push(`- Browser library: ${summary.playwright}`);
   if (summary.fatalError) {
     lines.push("");
