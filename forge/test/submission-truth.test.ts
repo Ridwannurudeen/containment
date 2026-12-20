@@ -833,6 +833,93 @@ describe("submission-truth facts match the engine and sample", () => {
       assert.equal(/residual risk/i.test(text), false, `${name} carries no residual-risk note`);
   });
 
+  test("judge guide routes the lot, correction preview, prerequisites and challenges to source labels", () => {
+    const final = readRepo("docs/release/judge-guide-final.md");
+    const owner = readRepo("docs/release/judge-guide-final-owner-checklist.md");
+    const recording = readRepo("docs/release/recording-sequence.md");
+    const demo = readRepo("docs/release/demo-script.md");
+    const shots = readRepo("docs/release/shot-list.md");
+    const readme = readRepo("docs/release/readme-proposed-changes.md");
+    const manifest = readRepo("forge/manifest.yml");
+    const panel = readRepo("forge/ui/src/Panel.tsx");
+    const index = readRepo("forge/static/index.html");
+    const admin = readRepo("forge/static/admin.ts");
+    const amendment = readRepo("forge/ui/src/Amendment.tsx");
+    const caseImport = readRepo("forge/ui/src/CaseImport.tsx");
+    const correctionNotice = "Preview only: fictional sample data computed in memory. The correction is applied in memory only; nothing is saved, held or released in Jira.";
+    const noConsequence = "No consequence: the totals, lot counts and shipped customers needing review are unchanged.";
+    for (const label of [
+      "**Containment** panel marked **Lot**",
+      "`Lot GP-26Q4`",
+      "**Open source calibration <KEY>**",
+      "**Preview the correction**",
+      "**Open failed calibration <KEY>**",
+      "**Compare all three outcomes side by side**",
+      "**Preview 03 ↔ 20**",
+      "**Load pressure example**",
+      "**Preview case**",
+      "**Administer Jira**",
+      "isolated Jira software space",
+      "regular non-subtask work-item type with no additional required create fields",
+      "fictional sample technician",
+      "**Approve the original evidence and leave GP-26Q4 unreleased. Do not select Done yet. Return to the failed calibration and import the correction.**",
+      "Publish the workflow, then rerun **Run guided setup** to record the release status IDs and verify the held sample lot.",
+      correctionNotice,
+      noConsequence,
+      "Harbor Components (SEAL-2605-A)",
+    ]) {
+      assert.ok(final.includes(label), `judge-guide-final pins source wording: ${label}`);
+    }
+    assert.ok(owner.includes("**Preview the correction**"));
+    assert.ok(owner.includes("**Containment** panel marked **Lot**"));
+    assert.ok(recording.includes("**Open source calibration <KEY>**"));
+    assert.ok(demo.includes("**Open source calibration <KEY>**"));
+    assert.ok(shots.includes("**Open source calibration <KEY>**"));
+    assert.ok(readme.includes("**Containment** panel marked **Lot**"));
+    for (const text of [final, owner, recording, demo, shots, readme]) {
+      assert.equal(/lot's \*\*Look-back\*\*|\*\*Look-back\*\* panel source block|own Look-back|Lot \*\*Look-back\*\*/.test(text), false);
+    }
+    assert.ok(manifest.includes("key: asfound-lot-context"));
+    assert.ok(manifest.includes("label: Lot"));
+    assert.ok(manifest.includes("value: calibration"));
+    assert.ok(panel.includes("<h1>Lot {lot.lotId}</h1>"));
+    assert.ok(panel.includes("Open source calibration {entry.issueKey}"));
+    assert.ok(index.includes("Preview the correction"));
+    assert.ok(admin.includes("Open failed calibration ${state.failure.key}"));
+    assert.ok(admin.includes(correctionNotice));
+    assert.ok(amendment.includes("Compare all three outcomes side by side"));
+    assert.ok(amendment.includes("Preview 03 ↔ {suffix}"));
+    assert.ok(amendment.includes(noConsequence));
+    assert.ok(caseImport.includes("Load pressure example"));
+    assert.ok(caseImport.includes("Preview case"));
+
+    // Fix 1: manual workflow recovery, setup permissions, scroll direction, preselected sample and keyed labels.
+    for (const text of [
+      "Create a fresh blank team-managed software project first",
+      "The person running setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on GP-26Q4 for the chosen release transition.",
+      "The picker is disabled until settings exist and already shows **Mass chain v3 (recommended)**; click **Run guided setup** directly, with no separate **Save settings** step.",
+      "In **Look-back**, choose **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**.",
+      "choose **Withdraw draft <KEY>** on GP-26Q2, using the draft key from step 3",
+      "Publish the workflow, then rerun **Run guided setup** to record the release status IDs and verify the held sample lot. Then run **Self-test**.",
+    ])
+      assert.ok(final.includes(text), `judge-guide-final carries Fix 1 wording: ${text}`);
+    assert.equal((final.match(/pending live check/g) ?? []).length, 1, "judge-guide-final keeps one pending live check note");
+    assert.equal(final.includes("choose **Review containment** > **Draft notice**"), false);
+    assert.equal(final.includes("choose **Withdraw draft** on GP-26Q2"), false);
+    assert.equal(final.includes("Choose **Step change**, **Post as the app** under **Summary comment**, **Mass chain v3 (recommended)** in the **Sample** picker"), false);
+    for (const text of [
+      "After publishing all incoming validators manually on a mass-v3 site, rerun **Run guided setup** while GP-26Q4 is held and unapproved: it records the release status IDs and verifies the refusal.",
+      "For an installation that already recorded the IDs, run **Verify on held sample lot** instead. Then run **Self-test**",
+      "The person running setup also needs Browse in the selected space, access to all mapped sample items and Transition on **GP-26Q4** for the chosen release transition.",
+      "The person running **Configure** and workflow setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on **GP-26Q4** for the chosen release transition.",
+      "Click **Run sample look-back** and **Open failed calibration <KEY>**, then open **Look-back**.",
+      "Create a fresh blank team-managed software project first",
+    ])
+      assert.ok(readme.includes(text), `readme-proposed-changes carries Fix 1 wording: ${text}`);
+    assert.ok(recording.includes("click **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**"));
+    assert.ok(demo.includes("Choose **Review containment** in the Investigation toolbar (an in-panel link, `forge/ui/src/App.tsx:1284`); it scrolls to **Lots and customers**"));
+  });
+
   test("judge docs assign the recovery messages to the branches that show them", () => {
     const final = readRepo("docs/release/judge-guide-final.md");
     const owner = readRepo("docs/release/judge-guide-final-owner-checklist.md");
