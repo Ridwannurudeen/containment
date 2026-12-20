@@ -591,6 +591,8 @@ export class WorkflowSetup {
     const { targets, missing } = found;
     if (missing.length) {
       const names = new Set<string>();
+      const listed: { name: string; done: boolean }[] = [];
+      const seenNames = new Set<string>();
       const workflowStatuses = read.objects(workflow.statuses, "workflow.statuses");
       for (let index = 0; index < workflowStatuses.length; index += 1) {
         const reference = statusReference(workflowStatuses[index], `workflow.statuses[${index}]`);
@@ -601,11 +603,27 @@ export class WorkflowSetup {
           details.some(({ name }) => typeof name !== "string" || name !== (details[0].name as string))
         )
           return blocked(`${label} has incomplete status details for ${destinations}. Check its release status mappings in the Jira workflow editor (statuses.name for workflow.statuses[${index}].statusReference).`);
-        names.add(read.text(details[0].name, `statuses.name`).trim().toLowerCase());
+        const statusName = read.text(details[0].name, `statuses.name`);
+        names.add(statusName.trim().toLowerCase());
+        if (!seenNames.has(statusName)) {
+          seenNames.add(statusName);
+          listed.push({
+            name: statusName,
+            done: typeof details[0].statusCategory === "string" &&
+              details[0].statusCategory.trim().toLowerCase() === "done",
+          });
+        }
       }
       const unresolved = missing.filter((status) => !names.has(status.toLowerCase()));
-      if (unresolved.length)
-        return blocked(`${label} has no ${unresolved.length === 1 ? "status" : "statuses"} named ${unresolved.map((status) => `"${status}"`).join(", ")}. In Configure, choose release statuses that exist in this workflow. Nothing was changed.`);
+      if (unresolved.length) {
+        const ordered = [...listed.filter((entry) => entry.done), ...listed.filter((entry) => !entry.done)];
+        const shown = ordered.slice(0, 8);
+        const more = ordered.length - shown.length;
+        const statusList = shown.length
+          ? ` Statuses in this workflow (Done-category first): ${shown.map(({ name }) => `"${name}"`).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`
+          : "";
+        return blocked(`${label} has no ${unresolved.length === 1 ? "status" : "statuses"} named ${unresolved.map((status) => `"${status}"`).join(", ")}.${statusList} In Configure, choose release statuses that exist in this workflow. Nothing was changed.`);
+      }
       return blocked(`${label}: no transition reaches ${missing.map((status) => `"${status}"`).join(", ")}. Add a transition into each listed status in the Jira workflow editor.`);
     }
 
