@@ -123,7 +123,7 @@ test("the checklist puts what must happen first at the top and names who acts in
   assert.deepEqual(text(context), [
     "To do: Repair the hold for CAL-7 before approval.",
     "To do: Place a hold for CAL-5, which flags lot LOT-9 with no hold recorded.",
-    "To do: Repair the hold for CAL-4. Its approval on lot LOT-9 is for older evidence, not the current evidence.",
+    "To do: Repair the hold for CAL-4. It covers older evidence.",
     "To do: Finish the interrupted approval for CAL-6.",
     "To do: Finish the interrupted approval for CAL-3.",
     "To do: Approve the hold for CAL-2.",
@@ -185,7 +185,7 @@ test("a stale hold in a hidden-source view is reviewed rather than called repair
   assert.equal(releaseReadiness(hiddenStale).steps[1].who, "Someone who can view every source calibration for this lot.");
   assert.equal(
     text(lot([source("1", "stale")]))[0],
-    "To do: Repair the hold for CAL-1. Its approval on lot LOT-9 is for older evidence, not the current evidence.",
+    "To do: Repair the hold for CAL-1. It covers older evidence.",
   );
 });
 
@@ -330,6 +330,7 @@ class MemorySql implements SqlAdapter {
 
 interface World {
   service: LabService;
+  sql: MemorySql;
   actions: ReturnType<typeof createAgentActions>;
   containment: ContainmentService;
   items: Map<string, JiraIssue>;
@@ -348,7 +349,8 @@ async function makeWorld(
   measurements: Measurement[],
   checks: AcceptedCheck[],
 ): Promise<World> {
-  const db = new Database(new MemorySql());
+  const sql = new MemorySql();
+  const db = new Database(sql);
   for (let attempt = 0; ; attempt++) {
     try {
       await db.ensureSchema();
@@ -415,6 +417,7 @@ async function makeWorld(
   const service = new LabService(db, appJira, sample);
   return {
     service,
+    sql,
     containment: new ContainmentService(db, appJira, service),
     actions: createAgentActions({
       db: db.readOnly(),
@@ -617,7 +620,7 @@ test("release readiness agrees with validateRelease on each parity state", async
     await correctHero(world);
     await check("hero expired", world, "GP-26Q4", {
       allowed: false,
-      steps: [/^To do: Repair the hold for CAL-\S+\. Its approval on lot GP-26Q4 is for older evidence/],
+      steps: [/^To do: Repair the hold for CAL-\S+\. It covers older evidence/],
     });
   }
   await check("other cause flags without hold", await twoCauseWorld("BAL-01"), "LOT-1", {
@@ -788,9 +791,9 @@ test("the hero correction visibly turns lot GP-26Q4 from met to blocked by its s
   assert.match(content, /Blocked\./);
   assert.match(
     content,
-    /To do: Repair the hold for CAL-\S+\. Its approval on lot GP-26Q4 is for older evidence, not the current evidence\./,
+    /To do: Repair the hold for CAL-\S+\. It covers older evidence\./,
   );
-  assert.doesNotMatch(content, /Evidence requirements met/);
+  assert.doesNotMatch(content, /Evidence requirements met|Escalate to Quality/);
 });
 
 test("a lot viewer who cannot see a source calibration never sees the evidence requirements met", async () => {
@@ -812,4 +815,125 @@ test("a lot viewer who cannot see a source calibration never sees the evidence r
   const view = render(<ReleaseBlockers lot={hidden.context} />);
   assert.match(view.container.textContent!, /Not confirmed\. Some sources could not be checked/);
   assert.doesNotMatch(view.container.textContent!, /Evidence requirements met/);
+});
+
+test("a settled Done lot escalates stale evidence without changing the Jira issue or hold history", async () => {
+  const world = await heroWorld();
+  const lotId = "GP-26Q4";
+  const issueId = lotIssueIdOf(world.records, lotId);
+  const issue = world.items.get(issueId)!;
+  assert.equal(await world.containment.validateRelease(SITE, issueId, "Done"), true);
+  issue.fields.status = { name: "Done", id: "10005" };
+  const transition = { id: "1", from: "10003" };
+  assert.equal(await world.containment.queueReleaseGuard(SITE, issueId, transition), true);
+  await world.containment.revertRelease(SITE, issueId, transition, () => "/lab");
+  assert.equal(issue.fields.status.name, "Done");
+
+  const approved = await readiness(world, lotId);
+  const view = render(<ReleaseBlockers released lot={approved.context} />);
+  assert.match(view.container.textContent!, /Evidence requirements met/);
+  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality/);
+
+  await correctHero(world);
+  const before = world.sql.db.prepare("SELECT total_changes() AS count").get();
+  const after = await readiness(world, lotId);
+  view.rerender(<ReleaseBlockers released lot={after.context} />);
+  const content = view.container.textContent!;
+  assert.match(content, /Jira status Done\./);
+  assert.equal(
+    Array.from(view.getByRole("region").querySelectorAll("p")).find((p) => p.textContent?.includes("Escalate to Quality"))?.textContent,
+    "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.",
+  );
+  assert.match(content, /withdraw obsolete drafts/i);
+  assert.match(content, /Repair the hold for CAL-\S+/);
+  assert.doesNotMatch(content, /Evidence requirements met|already shipped|recalled|after release|stand between this lot/i);
+  assert.equal(view.getAllByRole("listitem").length, 1);
+  assert.deepEqual(world.sql.db.prepare("SELECT total_changes() AS count").get(), before);
+  assert.equal(issue.fields.status.name, "Done");
+
+  issue.fields.status = { name: "Held", id: "10003" };
+  await world.containment.queueReleaseGuard(SITE, issueId, transition);
+  await world.containment.revertRelease(SITE, issueId, transition, () => "/lab");
+  const held = await readiness(world, lotId);
+  assert.equal(held.context.status, "Held");
+  view.rerender(<ReleaseBlockers lot={held.context} />);
+  assert.match(view.container.textContent!, /Jira status Held/);
+  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality|moved back|reopened/i);
+});
+
+test("an incomplete Done snapshot reports unknown approval without attributing a hidden source", async () => {
+  const world = await twoCauseWorld();
+  await twoHolds(world, {}, {});
+  world.items.get("301")!.fields.status = { name: "Done" };
+  await world.writeMeasurement("LOT-1", "M-2", (row) => ({ ...row, value: 101 }));
+  const { context } = await readiness(world, "LOT-1", {
+    actor: "viewer-1",
+    async readIssue(id: string) {
+      const issue = world.items.get(id);
+      if (id === "202" || !issue) throw new EvidenceUnavailable();
+      return issue;
+    },
+  });
+  assert.equal(context.revision, undefined);
+  assert.equal(context.releaseBlocked, true);
+  const view = render(<ReleaseBlockers released lot={context} />);
+  assert.equal(view.getByRole("region").dataset.readiness, "unchecked");
+  assert.match(view.container.textContent!, /Jira status Done/);
+  assert.match(view.container.textContent!, /Not confirmed\. Ask a qualified reviewer to verify approval against the current evidence/);
+  assert.doesNotMatch(view.container.textContent!, /CAL-FAIL-2|LAB-4|Escalate to Quality|approval covers older evidence|Repair the hold/i);
+});
+
+test("Done evidence review keeps independent causes and does not invent an earlier approval for an unsigned hold", async () => {
+  const world = await twoCauseWorld();
+  await twoHolds(world, { signer: undefined }, {});
+  world.items.get("301")!.fields.status = { name: "Done" };
+  await world.writeMeasurement("LOT-1", "M-2", (row) => ({ ...row, value: 101 }));
+  const { context } = await readiness(world, "LOT-1");
+  const view = render(<ReleaseBlockers released lot={context} />);
+  assert.ok(view.container.textContent!.includes("This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold."));
+  const steps = view.getAllByRole("listitem");
+  assert.equal(steps.length, 2);
+  assert.match(steps[0].textContent!, /Repair the hold for CAL-FAIL-1/);
+  assert.doesNotMatch(steps[0].textContent!, /its approval|approve.*again/i);
+  assert.match(steps[1].textContent!, /Repair the hold for CAL-FAIL-2/);
+  assert.doesNotMatch(view.container.textContent!, /Its approval covers older evidence/);
+
+  view.rerender(<ReleaseBlockers lot={{ ...context, status: "Held" }} />);
+  const heldStep = view.getAllByRole("listitem")[0].textContent!;
+  assert.match(heldStep, /Repair the hold for CAL-FAIL-1/);
+  assert.doesNotMatch(heldStep, /its approval|approve.*again/i);
+});
+
+test("Done evidence review follows restoration, a new hold generation and renewed approval", async () => {
+  const world = await heroWorld();
+  const lotId = "GP-26Q4";
+  const issueId = lotIssueIdOf(world.records, lotId);
+  world.items.get(issueId)!.fields.status = { name: "Done" };
+  await correctHero(world);
+  const view = render(<ReleaseBlockers released lot={(await readiness(world, lotId)).context} />);
+  assert.match(view.container.textContent!, /Escalate to Quality/);
+
+  const originals = SAMPLES["mass-v3"].lab().measurements;
+  for (const id of ["GP-BAL01-03", "GP-BAL01-20"]) {
+    const original = originals.find((row) => row.id === id)!;
+    await world.writeMeasurement(original.lot, id, () => original);
+  }
+  view.rerender(<ReleaseBlockers released lot={(await readiness(world, lotId)).context} />);
+  assert.match(view.container.textContent!, /Evidence requirements met/);
+  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality/);
+
+  await correctHero(world);
+  const failure = world.records.find(({ record }) => record.data.id === SAMPLES["mass-v3"].failureId)!;
+  const replacement = holdFrom(failure.issueId!, await run(world, failure.issueId!), {
+    generation: "replacement", signer: undefined,
+  });
+  await world.setHold({ version: 1, lotId, lotIssueId: issueId, hold: replacement }, failure.issueKey!);
+  view.rerender(<ReleaseBlockers released lot={(await readiness(world, lotId)).context} />);
+  assert.match(view.container.textContent!, /Approve the hold for/);
+  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality|older evidence|Evidence requirements met/);
+
+  await world.setHold({ version: 1, lotId, lotIssueId: issueId, hold: { ...replacement, signer: "signer-2" } }, failure.issueKey!);
+  view.rerender(<ReleaseBlockers released lot={(await readiness(world, lotId)).context} />);
+  assert.match(view.container.textContent!, /Evidence requirements met/);
+  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality|older evidence/);
 });

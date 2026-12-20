@@ -9,7 +9,7 @@ import {
 import type { LookBackReport, Measurement } from "../../../shared/engine.ts";
 import { SAMPLES, THERMAL_SAMPLE_NAME } from "../../../shared/sample-lab.ts";
 import type { OnsetView } from "../../src/containment.ts";
-import type { LabRecord, OnsetCalibration } from "../../src/records.ts";
+import { isReleaseStatus, type LabRecord, type OnsetCalibration } from "../../src/records.ts";
 import type {
   CheckProposalView,
   EvidencePage,
@@ -29,7 +29,7 @@ import { canonical } from "./impact-record.ts";
 import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { needsReview, reviewChange } from "./lookback.ts";
 import { PlatformReplyError, PLATFORM_WRITE_ERROR } from "./platform-reply.ts";
-import { ReleaseBlockers } from "./ReleaseBlockers.tsx";
+import { lotApprovalUnknown, ReleaseBlockers } from "./ReleaseBlockers.tsx";
 import { theme } from "./theme.ts";
 import { Walkthrough } from "./Walkthrough.tsx";
 import { walkthroughState } from "./walkthrough-state.ts";
@@ -205,6 +205,8 @@ export function App({
   const pendingFocus = useRef(false);
   const [scrollRequest, setScrollRequest] = useState(0);
   const panel = mode === "panel" ? (data as PanelData | undefined) : undefined;
+  const lot = panel?.lotContext;
+  const releasedLot = lot ? isReleaseStatus(panel?.settings, lot.status, lot.statusId) : false;
   const sequence = requestId.current;
   const currentHistory = history?.sequence === sequence ? history : undefined;
   const historyAddedEvidence = currentHistory?.evidence?.some((entry) => {
@@ -913,11 +915,16 @@ export function App({
       }
       if (!current) return;
       if (action === "holdLot" && lot?.held)
-        setStatus({ message: "Lot held. Release needs second-person approval." });
+        setStatus({
+          message: lot.released
+            ? "Hold recorded. Jira shows a release status. A different person must approve the current evidence."
+            : "Lot held. Release needs second-person approval.",
+        });
       if (action === "signRelease" && lot?.approved)
         setStatus({
-          message:
-            "Second-person approval recorded. The lot remains held until its release transition.",
+          message: lot.released
+            ? "Second-person approval recorded for the current evidence."
+            : "Second-person approval recorded. The lot remains held until its release transition.",
         });
       if (action === "draftNotice" && lot?.noticeIssueKey)
         setStatus({
@@ -1432,10 +1439,12 @@ export function App({
         aria-busy={(busy && (mode === "panel" || Boolean(data))) || reconcilingMeasurements}
         onKeyDown={dismissDisclosure}
       >
-        {panel?.lotContext && <ReleaseBlockers lot={panel.lotContext} />}
+        {lot && <ReleaseBlockers lot={lot} released={releasedLot} />}
         {panel ? (
           <Panel
-            data={panel}
+            data={releasedLot && lot && lotApprovalUnknown(lot)
+              ? { ...panel, lotContext: { ...lot, releaseBlocked: undefined } }
+              : panel}
             busy={busy}
             investigation={
               panel.report
