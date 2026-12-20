@@ -108,12 +108,24 @@
               spellcheck="false"
               aria-describedby="approver-group-help"
             />
-            <p id="approver-group-help" class="subtle">
+            <p id="approver-group-help" class="subtle" data-hint="
               The Jira group name, not its ID. Case and surrounding spaces are
               ignored. When set, only members of
               this group can approve releases and onsets, and a misspelled name
-              refuses every approval.<span data-mass hidden> Leave blank for the one-person sample
-              walkthrough.</span> Membership is not re-checked after approval.
+              refuses every approval. Leave blank for the one-person sample
+              walkthrough. Membership is not re-checked after approval.
+              A saved onset whose approval group differs from the current setting
+              stops narrowing the suspect window. Lots are assessed against the
+              unnarrowed suspect window. Clearing the QA group also makes an
+              onset approved under a group stop narrowing the suspect window.
+              Narrowing resumes only after the onset is proposed again and a
+              different person approves it (a member of the current QA group
+              when one is set).
+            ">
+              The Jira group name, not its ID. Case and surrounding spaces are
+              ignored. When set, only members of
+              this group can approve releases and onsets, and a misspelled name
+              refuses every approval. Membership is not re-checked after approval.
               A saved onset whose approval group differs from the current setting
               stops narrowing the suspect window. Lots are assessed against the
               unnarrowed suspect window. Clearing the QA group also makes an
@@ -173,7 +185,7 @@
           <p id="setup-rail-help" class="subtle" data-mass hidden>
             Runs these steps in order with the fictional mass-v3 sample and
             stops at the first one that needs attention.
-           You can check the workflow before saving. Running guided setup checks it before making changes.</p>
+          <br> You can check the workflow before saving. Running guided setup checks it before making changes.</p>
           <ol id="setup-rail" class="steps" aria-label="Guided setup steps" data-mass hidden>
             <li>Save settings: <span class="rail-state">Not started</span></li>
             <li>
@@ -303,7 +315,16 @@
           </li>
         </ol>
         </details>
-        <p id="record-help">
+        <p data-hint="
+          To record a new failure, open Lab in the saved space, select a
+          calibration, set Result to Fail and save. You can also move its work
+          item to an existing Failed status. In Lab, open the calibration you
+          just failed using its Open button, then open its Look-back panel.
+          Use Explore onset to compare model assumptions and select a
+          measurement to inspect the arithmetic.
+          After the numbered path, you can edit a value in Lab and save to
+          update the panel; use Refresh if live updates are unavailable.
+        ">
           To record a new failure, open Lab in the saved space, select a
           calibration, set Result to Fail and save. You can also move its work
           item to an existing Failed status. In Lab, open the calibration you
@@ -333,12 +354,16 @@
       </section>
       <section id="release-gate" aria-labelledby="gate-title" hidden>
         <h2 id="gate-title">Optional release gate</h2>
-        <p>
+        <p data-hint="
           Install the second-person check on every transition to the saved
           release statuses in this space's selected workflow. Existing workflow
-          rules are preserved.<span data-mass hidden> Finish optional sample setup before using
+          rules are preserved. Finish optional sample setup before using
           Verify on held sample lot to record Jira refusal and unchanged
-          status.</span> Workflow protection remains unverified<span data-mass hidden> until that check passes</span>.
+          status. Workflow protection remains unverified until that check passes.
+        ">
+          Install the second-person check on every transition to the saved
+          release statuses in this space's selected workflow. Existing workflow
+          rules are preserved. Workflow protection remains unverified.
         </p>
         <button id="install-gate" type="button" disabled>
           Install release gate

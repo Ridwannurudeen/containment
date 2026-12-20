@@ -120,11 +120,12 @@ const previewButton = element<HTMLButtonElement>("preview-investigation-button")
 const previewCorrectionButton = element<HTMLButtonElement>("preview-correction-button");
 const previewReport = element<HTMLDivElement>("preview-report");
 const checkWorkflow = element<HTMLButtonElement>("check-workflow");
-const recordHelp = element("record-help");
-const recordHelpText = recordHelp.textContent!;
+// Keep the two original help text nodes when removing the separator.
+element("setup-rail-help").querySelector("br")!.remove();
 const massOnly = document.querySelectorAll<HTMLElement>("[data-mass]");
 const railStates = [...element("setup-rail").querySelectorAll(".rail-state")];
 let state: Bootstrap | undefined;
+let nonMassSample = false;
 let busy = false;
 let dirty = false;
 let retryAction: (() => Promise<void>) | undefined;
@@ -162,10 +163,11 @@ function controls(loading = false): void {
   const started = sampleStarted(state?.sample);
   const hide = state
     ? (started ? state.sample.id : sampleChoice.value) !== "mass-v3"
-    : loading || (prepare.hidden && (busy || sampleChoice.options.length > 0));
-  if (prepare.hidden !== hide)
-    recordHelp.textContent = hide ? recordHelpText
-      : recordHelpText.replace("You can edit", "After the numbered path, you can edit");
+    : loading || nonMassSample || (prepare.hidden && (busy || sampleChoice.options.length > 0));
+  if (prepare.hidden !== hide) {
+    for (const hint of document.querySelectorAll<HTMLElement>("[data-hint]"))
+      [hint.textContent, hint.dataset.hint] = [hint.dataset.hint!, hint.textContent!];
+  }
   for (const control of massOnly) control.hidden = hide;
   if (hide) {
     checkWorkflow.removeAttribute("aria-describedby");
@@ -499,6 +501,7 @@ function clearRail(): void {
 }
 
 async function load(preserve = false): Promise<void> {
+  const previous = state;
   clearSelfTest();
   let next: Bootstrap;
   try {
@@ -548,6 +551,7 @@ async function load(preserve = false): Promise<void> {
     }
     return load(preserve);
   }
+  nonMassSample = (next.sample.id ?? next.defaultSample) !== "mass-v3";
   element("storage-note").hidden = next.recordsMode !== "forge-storage";
   if (
     !preserve ||
@@ -588,15 +592,17 @@ async function load(preserve = false): Promise<void> {
       refusalStatuses.value = "";
     }
     optionalSettings();
+    // Settings are incomplete until their saved work-item types load.
+    state = undefined;
     await projectDetails(next.settings?.issueTypeId);
     dirty = false;
   }
   if (
-    state?.sample.generation !== next.sample.generation ||
-    state?.sample.resetOperation !== next.sample.resetOperation
+    previous?.sample.generation !== next.sample.generation ||
+    previous?.sample.resetOperation !== next.sample.resetOperation
   )
     confirmation.value = "";
-  const picked = preserve && !sampleStarted(state?.sample) && !sampleStarted(next.sample) && sampleChoice.value;
+  const picked = preserve && !sampleStarted(previous?.sample) && !sampleStarted(next.sample) && sampleChoice.value;
   state = next;
   renderConflicts(next.lotCustomerConflicts ?? []);
   sampleChoice.replaceChildren(
@@ -611,7 +617,7 @@ async function load(preserve = false): Promise<void> {
     ),
   );
   sampleChoice.value = picked || "";
-  if (!sampleChoice.value) sampleChoice.value = next.sample.id ?? next.defaultSample;
+  sampleChoice.value ||= next.sample.id ?? next.defaultSample;
   sampleState();
   controls();
   status.textContent = "";

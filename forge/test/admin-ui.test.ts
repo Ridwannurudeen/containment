@@ -368,7 +368,7 @@ test("a ready sample reveals the release gate and enables Self-test", async () =
 });
 
 test("Start here routes to the populated investigation before optional release setup", async () => {
-  const f = await fixture(false);
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false });
   const steps = [...f.document.querySelectorAll("#start-here ol.steps > li")].map(
     (step) => step.textContent!.replace(/\s+/g, " ").trim(),
   );
@@ -2139,7 +2139,7 @@ function settingsPayloads(f: Awaited<ReturnType<typeof fixture>>, payloads: unkn
 test("persists additionalReleaseStatuses, approverGroup, and refusalStatuses in saveSettings without breaking blank defaults", async () => {
   const saved: Record<string, unknown> = {};
   const payloads: unknown[] = [];
-  const f = await fixture(true, undefined, saved, undefined, (name, payload) => {
+  const f = await fixture(true, undefined, saved, { count: 0, ready: false }, (name, payload) => {
     if (name !== "saveSettings") return;
     payloads.push(structuredClone(payload));
     const { projectId: _p, issueTypeId: _i, linkTypeId: _l, settingsVersion: _v, ...rest } = payload as Record<string, unknown>;
@@ -3061,3 +3061,105 @@ test("retrying a failed bootstrap keeps mass-v3 sections hidden while saved ther
   }
   assertThermalConfigure(f);
 });
+
+
+test("Configure keeps mass controls hidden after a saved thermal bootstrap and work-item type failure", async () => {
+  let holdDetails = false;
+  let releaseDetails: (() => void) | undefined;
+  const f = await fixture(true, "types", {}, { count: 13, ready: true, id: "thermal" }, async (name) => {
+    if (name === "projectDetails" && holdDetails) {
+      await new Promise<void>((resolve) => {
+        releaseDetails = resolve;
+      });
+    }
+    if (name === "selfTest") return {
+      ok: true, value: {
+        ok: true, sampleReady: true, checks: [],
+        reference: { name: "Reference arithmetic", ok: true, message: "71 of 71 reference rows match. This build recomputed mass-v3." },
+      },
+    };
+  });
+  const button = (id: string) => f.document.getElementById(id) as HTMLButtonElement;
+  const assertHidden = () => {
+    for (const id of [
+      "preview-investigation", "preview-investigation-button", "preview-correction-button",
+      "prepare-walkthrough", "setup-rail-help", "setup-rail", "start-here-guide",
+      "verify-gate", "gate-verification-help",
+    ]) assert.ok(f.document.getElementById(id)?.closest("[hidden]"), id);
+    for (const id of ["preview-investigation-button", "preview-correction-button", "prepare-walkthrough", "verify-gate"])
+      assert.ok(button(id).matches(":disabled") || button(id).closest("[hidden]"), id);
+  };
+  assert.equal(f.document.getElementById("error")?.textContent, "types could not be read.");
+  assert.equal(f.calls.join(","), "bootstrap,projectDetails");
+  assertHidden();
+  assert.ok(f.document.querySelector("#settings-fields:disabled"));
+  assert.ok(f.document.querySelector("#save:disabled"));
+  assert.ok(f.document.querySelector("#check-workflow:disabled"));
+  for (const id of ["prepare-walkthrough", "preview-investigation-button", "preview-correction-button", "verify-gate"])
+    button(id).dispatchEvent(new f.dom.window.Event("click"));
+  f.button.click();
+  await f.settled();
+  assert.match(f.results.textContent!, /Build reference matched\./);
+  assert.doesNotMatch(f.results.textContent!, /mass-v3|71 of 71/);
+
+  const massControls = f.document.querySelectorAll("[data-mass]");
+  const records: MutationRecord[] = [];
+  const track = new f.dom.window.MutationObserver((mutations) => records.push(...mutations));
+  for (const control of massControls)
+    track.observe(control, { attributeFilter: ["hidden"], attributeOldValue: true });
+  try {
+    holdDetails = true;
+    button("retry").click();
+    await waitFor(() => assert.ok(releaseDetails), { container: f.document.body });
+    assertHidden();
+  } finally {
+    releaseDetails?.();
+    await f.settled();
+    records.push(...track.takeRecords());
+    track.disconnect();
+  }
+  assertHidden();
+  assert.ok(records.every((record) => record.oldValue !== null), "Retry must never reveal a mass control");
+  assert.deepEqual(f.calls, ["bootstrap", "projectDetails", "selfTest", "bootstrap", "projectDetails"]);
+});
+
+for (const configured of [false, true]) {
+  test(`Configure retains the base hint text nodes for ${configured ? "mass-v3" : "a fresh site"}`, async () => {
+    const f = await fixture(configured, undefined, {}, configured
+      ? { count: 18, ready: true, id: "mass-v3" }
+      : { count: 0, ready: false });
+    // Exact text nodes from 5d0fa68, including the rail help appended by admin.ts.
+    const hints = [
+    ["#approver-group-help", [`
+              The Jira group name, not its ID. Case and surrounding spaces are
+              ignored. When set, only members of
+              this group can approve releases and onsets, and a misspelled name
+              refuses every approval. Leave blank for the one-person sample
+              walkthrough. Membership is not re-checked after approval.
+              A saved onset whose approval group differs from the current setting
+              stops narrowing the suspect window. Lots are assessed against the
+              unnarrowed suspect window. Clearing the QA group also makes an
+              onset approved under a group stop narrowing the suspect window.
+              Narrowing resumes only after the onset is proposed again and a
+              different person approves it (a member of the current QA group
+              when one is set).
+            `]],
+    ["#setup-rail-help", [`
+            Runs these steps in order with the fictional mass-v3 sample and
+            stops at the first one that needs attention.
+          `, ` You can check the workflow before saving. Running guided setup checks it before making changes.`]],
+    ["#gate-title + p", [`
+          Install the second-person check on every transition to the saved
+          release statuses in this space's selected workflow. Existing workflow
+          rules are preserved. Finish optional sample setup before using
+          Verify on held sample lot to record Jira refusal and unchanged
+          status. Workflow protection remains unverified until that check passes.
+        `]],
+    ] as const;
+    for (const [selector, expected] of hints) {
+      const hint = f.document.querySelector<HTMLElement>(selector)!;
+      assert.equal(hint.hidden, false, selector);
+      assert.deepEqual([...hint.childNodes].map((node) => node.nodeValue), [...expected], selector);
+    }
+  });
+}
