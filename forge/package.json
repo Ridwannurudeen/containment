@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Forge app registering the calibration look-back remote agent connector",
+  "description": "Containment: native Forge app for calibration look-back and lot containment in Jira",
   "license": "UNLICENSED",
   "scripts": {
     "build": "tsc -p tsconfig.backend.json && tsc --noEmit && node scripts/build.mjs",
