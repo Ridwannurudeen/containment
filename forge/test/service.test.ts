@@ -7273,7 +7273,7 @@ test("a fresh solo judge reverses Customer B's notice and Q4's release decision,
   assert.equal(fake.requests.filter(({ method }) => method !== "GET").length, resetWrites);
   assert.equal((await db.listRecords(SITE)).length, 0);
   assert.equal(db.containment.size, 0);
-  assert.deepEqual([...fake.issues.keys()], [noticeIssueId]);
+  assert.deepEqual([...fake.issues.keys()], [], "Reset removes the owned withdrawn notice draft");
   assert.deepEqual(notice.fields.description, edited);
   await sampleOperation("createSample", create);
   const fresh = await fixtureHoldState(db);

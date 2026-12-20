@@ -83,6 +83,7 @@ import {
 } from "./reversal.ts";
 import {
   SETTINGS_CHANGED,
+  isReleaseStatus,
   parseRecord,
   parseMeasurement,
   parseSettings,
@@ -1005,6 +1006,10 @@ export class LabService {
           "The notebook holds records of another sample. Reset sample lab, then create it again.",
         );
       }
+      if (existing.length === 0) {
+        const earlierRefusal = await this.earlierSampleRefusal(settings);
+        if (earlierRefusal) throw new Error(earlierRefusal);
+      }
       const operationId = activeOperation ?? owner;
       if (!activeOperation)
         await this.db.setSampleChoice(site, sampleId, operationId);
@@ -1384,6 +1389,8 @@ export class LabService {
               settings.projectId,
               this.eventStore(site),
             );
+          if (next.record.kind === "lot")
+            await this.removeLotNotices(site, next.issueId, settings.projectId);
           const removed = await this.jira.removeSample(next.issueId, next.record);
           await this.db.deleteEvidence(
             site, next.issueId, removed ? undefined : settings.projectId,
@@ -1411,6 +1418,87 @@ export class LabService {
     const known = sampleIdentities();
     return outside(existing, sample).some((entry) =>
       known.has(identity(entry.record)),
+    );
+  }
+
+  /** Remove notice drafts owned by a mapped lot before Reset removes the lot item. */
+  private async removeLotNotices(site: string, lotIssueId: string, projectId: string): Promise<void> {
+    const store = this.containmentStore();
+    if (!store) return;
+    const state = await store.getContainment(site, lotIssueId);
+    if (!state) return;
+    const drafts = new Map<string, { projectId: string; label: string; property: unknown }>();
+    const add = (
+      issueId: string | undefined,
+      label: string,
+      evidence: { calibrationIssueId: string; hash: string; revision: string },
+    ) => {
+      if (!issueId || drafts.has(issueId)) return;
+      drafts.set(issueId, {
+        projectId,
+        label,
+        property: {
+          version: 1,
+          draft: true,
+          lotId: state.lotId,
+          lotIssueId: state.lotIssueId,
+          calibrationIssueId: evidence.calibrationIssueId,
+          hash: evidence.hash,
+          revision: evidence.revision,
+        },
+      });
+    };
+    if (state.notice) {
+      add(state.notice.issueId, state.notice.label, state.notice);
+      if (state.notice.supersedes)
+        add(state.notice.supersedes.issueId, state.notice.supersedes.label, state.notice.supersedes);
+    }
+    for (const withdrawal of state.withdrawals ?? [])
+      add(withdrawal.issueId, withdrawal.label, withdrawal.original);
+    for (const [issueId, expected] of drafts)
+      await this.jira.removeNotice(issueId, expected);
+  }
+
+  /**
+   * Refuse Create when the space holds sample work items that the notebook
+   * does not map and that carry state from an earlier installation.
+   */
+  private async earlierSampleRefusal(
+    settings: SiteSettings,
+  ): Promise<string | undefined> {
+    const unknown = await this.jira.findSampleItems(settings.projectId);
+    if (!unknown.length) return undefined;
+    let earlier: JiraIssue | undefined;
+    for (const issue of unknown) {
+      const stateful =
+        (await this.jira.propertyKeys(issue.id)).some((key) => key !== "asfound") ||
+        issue.fields.labels.includes(HELD_LABEL) ||
+        this.lotInReleaseStatus(issue, settings);
+      if (stateful) {
+        earlier = issue;
+        break;
+      }
+    }
+    if (!earlier) return undefined;
+    return `This space holds Containment sample work items from an earlier installation (${unknown.length}, for example ${earlier.key || earlier.id}). Delete them or choose an empty software space, then run guided setup again.`;
+  }
+
+  private lotInReleaseStatus(issue: JiraIssue, settings: SiteSettings): boolean {
+    let kind: string;
+    try {
+      kind = parseRecord(issue.properties?.asfound).kind;
+    } catch {
+      return true;
+    }
+    if (kind !== "lot") return false;
+    const status = issue.fields.status;
+    return (
+      !!status &&
+      isReleaseStatus(
+        settings,
+        typeof status.name === "string" ? status.name : "",
+        status.id,
+      )
     );
   }
 

@@ -9,7 +9,7 @@ import { JSDOM } from "jsdom";
 import { waitFor } from "@testing-library/dom";
 import { ForgeSQLAPIError } from "@forge/sql";
 import { flagged, type LookBackReport } from "../../shared/engine.ts";
-import { SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
+import { MASS_V3_JULY_ONSET, SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
 import { createAgentActions } from "../src/actions.ts";
 import {
   ContainmentService,
@@ -20,6 +20,7 @@ import {
 } from "../src/containment.ts";
 import {
   Database,
+  StoragePendingError,
   type SqlAdapter,
   type SqlMigration,
   type SqlValue,
@@ -36,6 +37,8 @@ import { SETTINGS_CHANGED } from "../src/records.ts";
 import {
   LabService,
   LEASE_WAIT_MS,
+  legacyResetGeneration,
+  SETUP_REQUIRED,
   settingsVersion,
   WRITE_LEASE_SECONDS,
 } from "../src/service.ts";
@@ -427,7 +430,19 @@ type ResolverReply = {
   value?: Record<string, unknown>;
 };
 
-function createWorld(options: WorldOptions) {
+interface ReinstallState {
+  issues: Map<string, FakeIssue>;
+  workflowInventory: { workflows?: Record<string, unknown>[]; statuses?: unknown };
+  template: Record<string, unknown>;
+  calls: RecordedCall[];
+  validatorPayloads: Record<string, unknown>[];
+  validatorRef: { current?: ReturnType<typeof createReleaseValidator> };
+  nextId: number;
+  nextCommentId: number;
+  currentActor: string;
+}
+
+function createWorld(options: WorldOptions, previous?: ReinstallState) {
   const fixture = structuredClone(
     options.fixtureData ?? loadFixture<WorkflowFixtureFile>(options.fixture),
   );
@@ -465,7 +480,8 @@ function createWorld(options: WorldOptions) {
   ];
   const allTransitions = fixtureTransitions(fixture, releaseStatuses);
   const guardedTransitions = allTransitions.filter((transition) => transition.guarded);
-  const workflowInventory = structuredClone(fixture.inventory) as {
+  const workflowInventory = (previous?.workflowInventory ??
+    structuredClone(fixture.inventory)) as {
     workflows?: Record<string, unknown>[];
     statuses?: unknown;
   };
@@ -521,17 +537,22 @@ function createWorld(options: WorldOptions) {
       ? String((projectPayload as { key: unknown }).key)
       : "OPS";
 
+  const state: ReinstallState = previous ?? {
+    issues: new Map<string, FakeIssue>(),
+    workflowInventory,
+    template,
+    calls: [],
+    validatorPayloads: [],
+    validatorRef: {},
+    nextId: 60000,
+    nextCommentId: 95000,
+    currentActor: ADMIN_ACCOUNT,
+  };
+  const { issues, calls, validatorPayloads, validatorRef } = state;
   const sql = new MemorySql();
   const storageDb = new Database(sql);
   const db = new Database(sql, undefined, { deferSchema: true });
-  const issues = new Map<string, FakeIssue>();
-  let nextId = 60000;
-  let nextCommentId = 95000;
-  let currentActor = ADMIN_ACCOUNT;
   const clock = options.clock ?? (() => NOW);
-  const calls: RecordedCall[] = [];
-  const validatorPayloads: Record<string, unknown>[] = [];
-  const validatorRef: { current?: ReturnType<typeof createReleaseValidator> } = {};
   const syntheticHold = {
     id: HOLD_TRANSITION_ID,
     name: "Held",
@@ -584,7 +605,7 @@ function createWorld(options: WorldOptions) {
 
   const makeTransport = (asApp: boolean): JiraTransport => async (path, init) => {
     const method = (init.method ?? "GET").toUpperCase();
-    const actor = asApp ? "app-asfound" : currentActor;
+    const actor = asApp ? "app-asfound" : state.currentActor;
     const body = init.body ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
     calls.push({
       asApp,
@@ -672,14 +693,26 @@ function createWorld(options: WorldOptions) {
       const list = [...issues.values()].filter(
         (issue) => !match || issue.fields.labels.includes(match[1]),
       );
+      const requestedProperties = Array.isArray(body?.properties)
+        ? (body.properties as unknown[]).filter((key): key is string => typeof key === "string")
+        : [];
       return json(200, {
-        issues: list.map((issue) => ({ id: issue.id, key: issue.key, fields: issue.fields })),
+        issues: list.map((issue) => ({
+          id: issue.id,
+          key: issue.key,
+          fields: issue.fields,
+          properties: Object.fromEntries(
+            requestedProperties
+              .map((key) => [key, issue._props.get(key)] as const)
+              .filter(([, value]) => value !== undefined),
+          ),
+        })),
         isLast: true,
       });
     }
     if (base === "/rest/api/3/issue" && method === "POST") {
       const fields = (body?.fields as Record<string, unknown>) ?? {};
-      const id = String(++nextId);
+      const id = String(++state.nextId);
       const project = fields.project as { id: string | number } | undefined;
       const issueType = fields.issuetype as { id?: string | number } | undefined;
       const issue: FakeIssue = {
@@ -795,7 +828,7 @@ function createWorld(options: WorldOptions) {
           comments: issue._comments,
         });
       if (method === "POST") {
-        const id = String(++nextCommentId);
+        const id = String(++state.nextCommentId);
         const comment = {
           id,
           author: { accountId: actor },
@@ -962,7 +995,7 @@ function createWorld(options: WorldOptions) {
     payload: unknown = {},
     actor = ADMIN_ACCOUNT,
   ): Promise<ResolverReply> => {
-    currentActor = actor;
+    state.currentActor = actor;
     return adminResolver({
       call: { functionKey: name, payload },
       context: { cloudId: SITE, accountId: actor },
@@ -974,7 +1007,7 @@ function createWorld(options: WorldOptions) {
     extension: Record<string, unknown> = { project: { id: options.projectId } },
     actor = MEMBER_ACCOUNT,
   ): Promise<ResolverReply> => {
-    currentActor = actor;
+    state.currentActor = actor;
     return labResolver(
       {
         call: { functionKey: name, payload },
@@ -984,16 +1017,53 @@ function createWorld(options: WorldOptions) {
     ) as Promise<ResolverReply>;
   };
 
+  const labPathFor = (projectKey: string) =>
+    `/jira/software/projects/${encodeURIComponent(projectKey)}/apps/${fixture.input.appId}/${fixture.input.environmentId}`;
+  const reconcileTick = async (): Promise<void> => {
+    const started = Date.now();
+    try {
+      await db.ensureSchema();
+    } catch (error: unknown) {
+      if (!(error instanceof StoragePendingError)) throw error;
+      try {
+        await storageDb.ensureSchema("core");
+      } catch (preparationError: unknown) {
+        if (preparationError instanceof StoragePendingError) return;
+        throw preparationError;
+      }
+    }
+    try {
+      await containment.reconcileReleases(SITE, labPathFor);
+    } finally {
+      await service.reconcile(SITE, started);
+    }
+    try {
+      await db.ensureSchema("cases");
+    } catch (error: unknown) {
+      if (!(error instanceof StoragePendingError)) throw error;
+      try {
+        await storageDb.ensureSchema("cases");
+      } catch (preparationError: unknown) {
+        if (preparationError instanceof StoragePendingError) return;
+        throw preparationError;
+      }
+    }
+  };
+
   return {
     options,
     fixture,
     db,
+    state,
+    reconcileTick,
     calls,
     validatorPayloads,
     guardedTransitions,
     invokeAdmin,
     invokeLab,
     actions,
+    userTransport,
+    issues,
     issueStatus: (issueId: string) => {
       const issue = issues.get(issueId);
       assert.ok(issue, `issue ${issueId} exists`);
@@ -2341,7 +2411,524 @@ async function buildClockAnswer(date: string): Promise<ClockAnswer> {
   };
 }
 
-test("judging clock keeps step 1 and the gate unchanged at both window edges", async () => {
+
+const SIGNER_ACCOUNT = "account-signer";
+const ORDINARY_DONE_TRANSITION_ID = "31";
+const COLD_GATE_REFUSAL =
+  "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
+const J569_PROPERTY_KEYS = [
+  "asfound",
+  "asfound-lookback",
+  "asfound-containment",
+  "asfound-notice",
+  "asfound-notice-withdrawal",
+  "asfound-event",
+  "asfound-event-setup",
+  "asfound-check-proposal",
+];
+const SECOND_RUN_OPTIONS: WorldOptions = {
+  fixture: "team-managed-workflow.json",
+  projectId: PROJECT_ID,
+  issueTypeId: TASK_ISSUE_TYPE_ID,
+  projectShape: "standard",
+  linkShape: "standard",
+  releaseStatus: "Done",
+  payloadShape: "string",
+};
+
+function earlierStopMessage(count: number, example = "OPS-60001"): string {
+  return `This space holds Containment sample work items from an earlier installation (${count}, for example ${example}). Delete them or choose an empty software space, then run guided setup again.`;
+}
+
+function enabledGateValidators(world: World): number {
+  const inventory = world.state.workflowInventory;
+  let count = 0;
+  for (const workflow of inventory.workflows ?? []) {
+    for (const raw of (workflow.transitions as Record<string, unknown>[] | undefined) ?? []) {
+      for (const rawValidator of (raw.validators as Record<string, unknown>[] | undefined) ?? []) {
+        const params = rawValidator.parameters as { key?: unknown; disabled?: unknown } | undefined;
+        if (
+          rawValidator.ruleKey === "forge:expression-validator" &&
+          params?.key === workflowExtension(world.fixture.input) &&
+          params.disabled === "false"
+        )
+          count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+function stripGateValidators(world: World): void {
+  const extension = workflowExtension(world.fixture.input);
+  for (const workflow of world.state.workflowInventory.workflows ?? []) {
+    for (const raw of (workflow.transitions as Record<string, unknown>[] | undefined) ?? []) {
+      const validators = raw.validators as Record<string, unknown>[] | undefined;
+      if (!Array.isArray(validators)) continue;
+      raw.validators = validators.filter((entry) => {
+        if (entry.ruleKey !== "forge:expression-validator") return true;
+        const params = entry.parameters as { key?: unknown } | undefined;
+        return params?.key !== extension;
+      });
+    }
+  }
+}
+
+function sampleIssues(world: World): FakeIssue[] {
+  return [...world.issues.values()].filter((issue) =>
+    issue.fields.labels.includes("asfound-sample-v1"),
+  );
+}
+
+function jiraWriteCalls(calls: RecordedCall[]): RecordedCall[] {
+  return calls.filter(
+    (call) =>
+      call.method !== "GET" &&
+      !(
+        call.method === "POST" &&
+        ["/rest/api/3/search/jql", "/rest/api/3/workflows", "/rest/api/3/workflows/update/validation"].includes(
+          basePath(call.path),
+        )
+      ),
+  );
+}
+
+function snapshotIssues(world: World): unknown {
+  return [...world.issues.values()]
+    .map((issue) => ({
+      id: issue.id,
+      key: issue.key,
+      status: { ...issue.fields.status },
+      labels: [...issue.fields.labels].sort(),
+      properties: Object.fromEntries(
+        [...issue._props.entries()]
+          .sort(([left], [right]) => left.localeCompare(right))
+          .map(([key, value]) => [key, JSON.parse(JSON.stringify(value)) as unknown]),
+      ),
+    }))
+    .sort((left, right) => left.key.localeCompare(right.key));
+}
+
+async function freshGuidedPage(world: World): Promise<AdminPage> {
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  return page;
+}
+
+async function heroRun(world: World): Promise<void> {
+  const records = await world.db.listRecords(SITE);
+  const failure = records.find(
+    (entry) => entry.record.kind === "calibration" && entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  );
+  const lotQ4 = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(failure?.issueId && failure.issueKey, "failure calibration is mapped");
+  assert.ok(lotQ4?.issueId, "held lot is mapped");
+  const failureIssueId = failure.issueId;
+  const lotIssueId = lotQ4.issueId;
+  const failExt = { project: { id: PROJECT_ID }, issue: { id: failureIssueId } };
+  const memberPanel = async () => {
+    const reply = await world.invokeLab("panelSnapshot", {}, failExt, MEMBER_ACCOUNT);
+    assert.equal(reply.ok, true, reply.error);
+    return reply.value as unknown as {
+      report: LookBackReport;
+      revision: string;
+      containment: { holds: Array<{ lotId: string }> };
+    };
+  };
+  let panel = await memberPanel();
+  const baseHash = panel.report.hash;
+  const baseRev = panel.revision;
+
+  const drafted = await world.invokeLab(
+    "draftNotice",
+    { lotId: "GP-26Q2", hash: baseHash, revision: baseRev },
+    failExt,
+    MEMBER_ACCOUNT,
+  );
+  assert.equal(drafted.ok, true, drafted.error);
+  const noticeId = (drafted.value as { noticeIssueId: string }).noticeIssueId;
+
+  const signed = await world.invokeLab(
+    "signRelease",
+    { lotId: FIXTURE_HOLD_LOT, hash: baseHash, revision: baseRev },
+    failExt,
+    SIGNER_ACCOUNT,
+  );
+  assert.equal(signed.ok, true, signed.error);
+
+  const snap = await world.invokeLab("labSnapshot", {}, { project: { id: PROJECT_ID } }, MEMBER_ACCOUNT);
+  assert.equal(snap.ok, true, snap.error);
+  const lab = (snap.value as { lab: { measurements: Array<Record<string, unknown> & { id: string; value: number }> } }).lab;
+  const m03 = lab.measurements.find((row) => row.id === "GP-BAL01-03");
+  const m20 = lab.measurements.find((row) => row.id === "GP-BAL01-20");
+  assert.ok(m03 && m20, "correction rows exist");
+  const saved = await world.invokeLab(
+    "saveMeasurements",
+    { revision: baseRev, rows: [{ ...m03, value: m20.value }, { ...m20, value: m03.value }] },
+    { project: { id: PROJECT_ID } },
+    MEMBER_ACCOUNT,
+  );
+  assert.equal(saved.ok, true, saved.error);
+
+  panel = await memberPanel();
+  const corrHash = panel.report.hash;
+  const corrRev = panel.revision;
+  assert.notEqual(corrHash, baseHash);
+  const refusal = await world.releasePost(lotIssueId, world.guardedTransitions[0].id);
+  assert.equal(refusal.status, 400);
+  assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+
+  const withdrawn = await world.invokeLab(
+    "withdrawNotice",
+    { lotId: "GP-26Q2", noticeIssueId: noticeId, hash: corrHash, revision: corrRev },
+    failExt,
+    MEMBER_ACCOUNT,
+  );
+  assert.equal(withdrawn.ok, true, withdrawn.error);
+
+  const repaired = await world.invokeLab(
+    "holdLot",
+    { lotId: FIXTURE_HOLD_LOT, hash: corrHash, revision: corrRev },
+    failExt,
+    MEMBER_ACCOUNT,
+  );
+  assert.equal(repaired.ok, true, repaired.error);
+  const resigned = await world.invokeLab(
+    "signRelease",
+    { lotId: FIXTURE_HOLD_LOT, hash: corrHash, revision: corrRev },
+    failExt,
+    SIGNER_ACCOUNT,
+  );
+  assert.equal(resigned.ok, true, resigned.error);
+  const released = await world.releasePost(lotIssueId, world.guardedTransitions[0].id);
+  assert.equal(released.status, 204);
+  assert.deepEqual(world.issueStatus(lotIssueId), {
+    id: world.guardedTransitions[0].to.id,
+    name: world.guardedTransitions[0].to.name,
+  });
+
+  panel = await memberPanel();
+  const candidatesReply = await world.invokeLab("onsetCandidates", {}, failExt, MEMBER_ACCOUNT);
+  assert.equal(candidatesReply.ok, true, candidatesReply.error);
+  const candidates = (candidatesReply.value as {
+    onsetCandidates: Array<{ date: string; issueKey: string; fingerprint?: string }>;
+  }).onsetCandidates;
+  const july = candidates.find(
+    (entry) => entry.date === MASS_V3_JULY_ONSET && typeof entry.fingerprint === "string",
+  );
+  assert.ok(july?.fingerprint, "14 July onset candidate");
+  const proposed = await world.invokeLab(
+    "proposeOnset",
+    { revision: panel.revision, issueKey: july.issueKey, rationale: "Audit date", fingerprint: july.fingerprint },
+    failExt,
+    MEMBER_ACCOUNT,
+  );
+  assert.equal(proposed.ok, true, proposed.error);
+  const generation = (proposed.value as { proposal: { generation: string } }).proposal.generation;
+  const approved = await world.invokeLab(
+    "approveOnset",
+    { revision: panel.revision, generation },
+    failExt,
+    SIGNER_ACCOUNT,
+  );
+  assert.equal(approved.ok, true, approved.error);
+  assert.equal((approved.value as { pending?: unknown }).pending, true);
+  const finalPanel = await memberPanel();
+  assert.deepEqual(finalPanel.report.counts, {
+    "still conforms": 54,
+    "now fails": 4,
+    indeterminate: 7,
+    "not made worse": 0,
+    "not accepted at release": 0,
+  });
+  assert.equal(finalPanel.report.results.filter(flagged).length, 11);
+  assert.deepEqual(world.issueStatus(lotIssueId), {
+    id: world.guardedTransitions[0].to.id,
+    name: world.guardedTransitions[0].to.name,
+  });
+}
+
+async function createOrdinaryItem(world: World, summary: string): Promise<{ id: string; key: string }> {
+  const response = await world.userTransport("/rest/api/3/issue", {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      fields: { project: { id: PROJECT_ID }, issuetype: { id: TASK_ISSUE_TYPE_ID }, summary },
+    }),
+  });
+  assert.equal(response.status, 201);
+  return JSON.parse(await response.text()) as { id: string; key: string };
+}
+
+async function transitionOrdinary(world: World, issueId: string, transitionId: string) {
+  const response = await world.userTransport(`/rest/api/3/issue/${issueId}/transitions`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ transition: { id: transitionId } }),
+  });
+  const text = await response.text();
+  return {
+    status: response.status,
+    body: text ? (JSON.parse(text) as { errorMessages?: string[] }) : undefined,
+    issueStatus: world.issueStatus(issueId),
+  };
+}
+
+test("second run: Reset after a full hero run clears owned items and guided setup runs again", { timeout: 120_000 }, async () => {
+  const world = createWorld({ ...SECOND_RUN_OPTIONS });
+  const page = await freshGuidedPage(world);
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  await heroRun(world);
+  assert.equal(sampleIssues(world).length, 23);
+  assert.equal(enabledGateValidators(world), 1);
+
+  const resetPanel = document.getElementById("reset-panel") as HTMLDetailsElement;
+  resetPanel.open = true;
+  const confirmation = document.getElementById("confirmation") as HTMLTextAreaElement;
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  const resetButton = document.getElementById("reset") as HTMLButtonElement;
+  assert.equal(resetButton.disabled, false, "Reset is enabled after typing RESET");
+  resetButton.click();
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  assert.equal(document.getElementById("status")!.textContent, "Sample lab reset. Settings retained.");
+  assert.equal(document.getElementById("error")!.textContent, "");
+
+  assert.deepEqual(sampleIssues(world), [], "no work item keeps the sample label after Reset");
+  const leftoverPropertyKeys: string[] = [];
+  for (const issue of world.issues.values())
+    for (const key of issue._props.keys())
+      if (J569_PROPERTY_KEYS.includes(key)) leftoverPropertyKeys.push(`${issue.key}:${key}`);
+  assert.deepEqual(leftoverPropertyKeys, [], "no app property key from jira.ts:569 remains");
+  assert.equal(enabledGateValidators(world), 1, "the workflow still has exactly one enabled validator");
+  assert.equal((await world.db.listRecords(SITE)).length, 0);
+  assert.ok(await world.db.getSettings(SITE), "Reset retains settings");
+
+  await runGuidedSetup(page);
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  assert.equal(document.getElementById("status")!.textContent, "Guided setup ready. Open the failed calibration to begin.");
+  assert.equal(document.getElementById("problem")!.hidden, true);
+  assert.match(
+    document.getElementById("gate-protection")!.textContent ?? "",
+    /^Workflow protection verified in Jira\./,
+  );
+  const records = await world.db.listRecords(SITE);
+  const failure = records.find(
+    (entry) => entry.record.kind === "calibration" && entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  );
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(failure?.issueId && failure.issueId && lot?.issueId, "the re-run maps fresh sample work items");
+  const refusal = await world.releasePost(lot.issueId, world.guardedTransitions[0].id);
+  assert.equal(refusal.status, 400);
+  assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+
+  const selfTest = document.getElementById("self-test") as HTMLButtonElement;
+  selfTest.click();
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  await waitFor(
+    () => assert.equal(document.getElementById("self-test-results")!.hidden, false),
+    { container: document.body, timeout: 15000 },
+  );
+  const results = [...document.querySelectorAll("#self-test-results > li")];
+  assert.equal(results[0].querySelector("strong")!.textContent, "Reference arithmetic: passed");
+  assert.match(results[0].querySelector("p")!.textContent ?? "", /^71 of 71 reference rows match\./);
+
+  const panelReply = await world.invokeLab(
+    "panelSnapshot",
+    {},
+    { project: { id: PROJECT_ID }, issue: { id: failure.issueId } },
+    MEMBER_ACCOUNT,
+  );
+  assert.equal(panelReply.ok, true, panelReply.error);
+  const panel = panelReply.value as unknown as PanelLike;
+  assert.deepEqual(panel.report.counts, BASELINE_COUNTS);
+  assert.equal(panel.report.results.length, BASELINE_RESULTS);
+  assert.equal(panel.report.results.filter(flagged).length, BASELINE_FLAGGED);
+  assert.equal(panel.lab.measurements.length, BASELINE_MEASUREMENTS);
+});
+
+for (const keepValidator of [true, false]) {
+  const variant = keepValidator ? "validator still installed" : "validator removed";
+
+  test(`second run: reinstall after a full hero run (${variant}) stops before any Jira write`, { timeout: 120_000 }, async () => {
+    const first = createWorld({ ...SECOND_RUN_OPTIONS });
+    const firstPage = await freshGuidedPage(first);
+    await runGuidedSetup(firstPage);
+    assert.deepEqual(railStates(firstPage.document), ["Done", "Done", "Done", "Done"]);
+    await heroRun(first);
+    const firstRecords = await first.db.listRecords(SITE);
+    const firstLot = firstRecords.find(
+      (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+    );
+    const earlierFailure = firstRecords.find(
+      (entry) => entry.record.kind === "calibration" && entry.record.data.id === SAMPLES["mass-v3"].failureId,
+    );
+    assert.ok(firstLot?.issueId && earlierFailure?.issueId, "hero run mapped the lot and failure calibration");
+    assert.deepEqual(first.issueStatus(firstLot.issueId), { id: "12", name: "Done" });
+    assert.equal(sampleIssues(first).length, 23);
+    assert.equal(enabledGateValidators(first), 1);
+
+    const second = createWorld({ ...SECOND_RUN_OPTIONS }, first.state);
+    if (!keepValidator) {
+      stripGateValidators(second);
+      assert.equal(enabledGateValidators(second), 0);
+    }
+
+    const coldItem = await createOrdinaryItem(second, "Ordinary task before storage preparation");
+    const cold = await transitionOrdinary(second, coldItem.id, ORDINARY_DONE_TRANSITION_ID);
+    if (keepValidator) {
+      assert.equal(cold.status, 400, "cold storage fails closed for an ordinary Done transition");
+      assert.deepEqual(cold.body?.errorMessages, [COLD_GATE_REFUSAL]);
+      assert.deepEqual(cold.issueStatus, { id: "11", name: "To Do" });
+    } else {
+      assert.equal(cold.status, 204);
+      assert.deepEqual(cold.issueStatus, { id: "12", name: "Done" });
+    }
+
+    let prepared: ResolverReply | undefined;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      prepared = await second.invokeAdmin("prepareStorage");
+      if (prepared.ok) break;
+    }
+    assert.equal(prepared?.ok, true, prepared?.error);
+    const preparedItem = await createOrdinaryItem(second, "Ordinary task after storage preparation");
+    const warm = await transitionOrdinary(second, preparedItem.id, ORDINARY_DONE_TRANSITION_ID);
+    assert.equal(warm.status, 204);
+    assert.deepEqual(warm.issueStatus, { id: "12", name: "Done" });
+
+    const beforeTick = second.calls.length;
+    await second.reconcileTick();
+    const tickCalls = second.calls.slice(beforeTick);
+    assert.deepEqual(jiraWriteCalls(tickCalls), [], "the reconcile tick makes zero Jira writes");
+    assert.deepEqual(tickCalls, [], "the reconcile tick makes no Jira call on the empty reinstalled storage");
+
+    const panel = await second.invokeLab(
+      "panelSnapshot",
+      {},
+      { project: { id: PROJECT_ID }, issue: { id: earlierFailure.issueId } },
+      MEMBER_ACCOUNT,
+    );
+    assert.equal(panel.ok, false);
+    assert.equal(panel.error, SETUP_REQUIRED);
+    assert.notEqual(panel.error, "The requested evidence is unavailable.");
+
+    const page = await launchAdmin(second);
+    await configureAdmin(page, {
+      projectId: PROJECT_ID,
+      issueTypeId: TASK_ISSUE_TYPE_ID,
+      linkTypeId: LINK_TYPE_ID,
+      releaseStatus: "Done",
+    });
+    const setupStart = second.calls.length;
+    await runGuidedSetup(page);
+    const setupWrites = jiraWriteCalls(second.calls.slice(setupStart));
+    assert.deepEqual(setupWrites, [], "Configure and Run guided setup make zero Jira writes before the early stop");
+    assert.deepEqual(railStates(page.document), ["Done", "Stopped", "Not started", "Not started"]);
+    const errorText = page.document.getElementById("error")!.textContent ?? "";
+    assert.equal(errorText, earlierStopMessage(23));
+    assert.notEqual(
+      errorText,
+      "The fictional lot is already in the release status. Put it back on hold before checking protection.",
+    );
+    assert.equal(errorText.includes("Duplicate sample records were found."), false);
+    assert.equal(page.document.getElementById("status")!.textContent, "");
+    assert.equal((await second.db.listRecords(SITE)).length, 0);
+    assert.equal(sampleIssues(second).length, 23);
+  });
+
+  test(`second run: reinstall after setup only (${variant}) stops before any Jira write`, { timeout: 120_000 }, async () => {
+    const first = createWorld({ ...SECOND_RUN_OPTIONS });
+    const firstPage = await freshGuidedPage(first);
+    await runGuidedSetup(firstPage);
+    assert.deepEqual(railStates(firstPage.document), ["Done", "Done", "Done", "Done"]);
+    assert.equal(sampleIssues(first).length, 22);
+    assert.equal(enabledGateValidators(first), 1);
+
+    const second = createWorld({ ...SECOND_RUN_OPTIONS }, first.state);
+    if (!keepValidator) {
+      stripGateValidators(second);
+      assert.equal(enabledGateValidators(second), 0);
+    }
+    const page = await freshGuidedPage(second);
+    const setupStart = second.calls.length;
+    await runGuidedSetup(page);
+    const setupWrites = jiraWriteCalls(second.calls.slice(setupStart));
+    assert.deepEqual(setupWrites, [], "Configure and Run guided setup make zero Jira writes before the early stop");
+    assert.deepEqual(railStates(page.document), ["Done", "Stopped", "Not started", "Not started"]);
+    const errorText = page.document.getElementById("error")!.textContent ?? "";
+    assert.equal(errorText, earlierStopMessage(22));
+    assert.notEqual(
+      errorText,
+      "The fictional lot is already in the release status. Put it back on hold before checking protection.",
+    );
+    assert.equal(errorText.includes("Duplicate sample records were found."), false);
+    assert.equal(page.document.getElementById("status")!.textContent, "");
+    assert.equal((await second.db.listRecords(SITE)).length, 0);
+    assert.equal(sampleIssues(second).length, 22);
+  });
+}
+
+test("second run: reinstall then Reset before any Create makes no Jira write to earlier items", { timeout: 120_000 }, async () => {
+  const first = createWorld({ ...SECOND_RUN_OPTIONS });
+  const firstPage = await freshGuidedPage(first);
+  await runGuidedSetup(firstPage);
+  await heroRun(first);
+  assert.equal(sampleIssues(first).length, 23);
+
+  const second = createWorld({ ...SECOND_RUN_OPTIONS }, first.state);
+  const page = await launchAdmin(second);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  const form = page.document.getElementById("settings-form") as HTMLFormElement;
+  form.dispatchEvent(new page.dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  assert.equal(page.document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  assert.equal(page.document.getElementById("status")!.textContent, "Settings saved.");
+  assert.equal((await second.db.listRecords(SITE)).length, 0);
+
+  const resetButton = page.document.getElementById("reset") as HTMLButtonElement;
+  assert.equal(resetButton.disabled, true, "Reset is disabled with no mapped sample lab");
+  const before = snapshotIssues(second);
+  const callsBefore = second.calls.length;
+  const reset = await second.invokeAdmin("resetSample", {
+    confirmation: "RESET",
+    generation: legacyResetGeneration([]),
+  });
+  assert.equal(reset.ok, false);
+  assert.equal(reset.error, "The sample lab changed. Reload and confirm Reset for the current sample lab.");
+  assert.deepEqual(jiraWriteCalls(second.calls.slice(callsBefore)), []);
+  assert.deepEqual(snapshotIssues(second), before);
+  assert.equal(sampleIssues(second).length, 23);
+
+  const setupStart = second.calls.length;
+  await runGuidedSetup(page);
+  assert.deepEqual(jiraWriteCalls(second.calls.slice(setupStart)), []);
+  assert.deepEqual(railStates(page.document), ["Done", "Stopped", "Not started", "Not started"]);
+  assert.equal(page.document.getElementById("error")!.textContent, earlierStopMessage(23));
+  assert.equal((await second.db.listRecords(SITE)).length, 0);
+  assert.equal(sampleIssues(second).length, 23);
+});
+
+test("judging clock keeps step 1 and the gate unchanged at both window edges", { timeout: 120_000 }, async () => {
   const answers: ClockAnswer[] = [];
   for (const date of CLOCK_DATES) {
     const answer = await runClockCase(date);

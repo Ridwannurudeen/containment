@@ -682,6 +682,59 @@ export class Jira {
     } as unknown as JiraIssue;
   }
 
+  /** Every work item in the space carrying the sample label, across search pages. */
+  async findSampleItems(projectId: string): Promise<JiraIssue[]> {
+    const read = jiraReader("search", "Reload the sample and retry.");
+    const issues: JiraIssue[] = [];
+    let nextPageToken: string | undefined;
+    for (;;) {
+      const result = read.object(
+        await this.json<unknown>("/rest/api/3/search/jql", "POST", {
+          jql: `project = ${Number(projectId)} AND labels = "${SAMPLE_LABEL}"`,
+          fields: ["project", "status", "labels"],
+          properties: [
+            "asfound",
+            "asfound-notice",
+            "asfound-event",
+            "asfound-event-setup",
+          ],
+          maxResults: 100,
+          ...(nextPageToken === undefined ? {} : { nextPageToken }),
+        }),
+        "search",
+      );
+      for (const [index, raw] of read.objects(result.issues, "search.issues").entries()) {
+        issues.push({
+          ...raw,
+          id: read.identifier(raw.id, `search.issues[${index}].id`),
+        } as unknown as JiraIssue);
+      }
+      if (read.optionalBoolean(result.isLast, "search.isLast") === true) break;
+      const next = result.nextPageToken;
+      if (next === undefined || next === null) break;
+      if (typeof next !== "string" || next.length === 0 || next === nextPageToken)
+        throw new Error(
+          "Jira returned an invalid sample search page. Reload the sample and retry.",
+        );
+      nextPageToken = next;
+    }
+    return issues;
+  }
+
+  /** All property keys set on a work item. */
+  async propertyKeys(issueId: string): Promise<string[]> {
+    const read = jiraReader("issue properties", "Reload the work item and retry.");
+    const result = read.object(
+      await this.json<unknown>(`/rest/api/3/issue/${segment(issueId)}/properties`),
+      "issue.properties",
+    );
+    return read
+      .objects(result.keys, "issue.properties.keys")
+      .map((entry, index) =>
+        read.text(entry.key, `issue.properties.keys[${index}].key`),
+      );
+  }
+
   private async setEventSetup(
     setup: EventSetup,
     store: EventSetupStore,
@@ -1285,6 +1338,31 @@ export class Jira {
     )
       throw new Error(
         "Reset stopped: the work item no longer identifies this sample record.",
+      );
+    await this.json(`/rest/api/3/issue/${segment(issueId)}`, "DELETE");
+    return true;
+  }
+
+  /** Delete a notice draft only when its labels and property still identify the stored draft. */
+  async removeNotice(
+    issueId: string,
+    expected: { projectId: string; label: string; property: unknown },
+  ): Promise<boolean> {
+    let issue: JiraIssue;
+    try {
+      issue = await this.issue(issueId);
+    } catch (error: unknown) {
+      if (error instanceof JiraError && error.status === 404) return false;
+      throw error;
+    }
+    if (
+      issue.fields.project?.id !== expected.projectId ||
+      !issue.fields.labels.includes(SAMPLE_LABEL) ||
+      !issue.fields.labels.includes(expected.label) ||
+      !isDeepStrictEqual(issue.properties?.["asfound-notice"], expected.property)
+    )
+      throw new Error(
+        "Reset stopped: the draft work item no longer identifies this sample notice.",
       );
     await this.json(`/rest/api/3/issue/${segment(issueId)}`, "DELETE");
     return true;

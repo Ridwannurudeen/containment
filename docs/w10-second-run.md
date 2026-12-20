@@ -27,7 +27,7 @@ So Create refuses before any Jira write when the configured space holds sample i
 
 - Check location: `LabService.createSample` in `forge/src/service.ts`, after the requested sample is resolved and before any Jira write (before the choice write, claim, create, link or event seeding). Skipped for the optional-setup path.
 - Discovery: new `Jira.findSampleItems(projectId)` in `forge/src/jira.ts` searches `/rest/api/3/search/jql` for `project = <id> AND labels = "asfound-sample-v1"`, paginating on `nextPageToken`, returning id, key, fields, properties.
-- SQL-known items are excluded: mapped `issueId`s from `asfound_records`, event issue ids from the saved event ledgers of mapped instruments, and notice issue ids from the containment state of mapped lots. Those are items this installation already owns.
+- The check runs when the notebook has no mapped records for the site (`existing.length === 0`), which is the state after a reinstall and after Reset. Every sample-labeled item returned is then unknown to SQL. A current installation's later Create calls (existing records present, event seeding retries) are not re-scanned.
 - An unknown item carries earlier-run state when any of these holds:
   1. its property key list from `/rest/api/3/issue/{id}/properties` contains any app key other than `asfound`;
   2. its labels include `asfound-held` (hold marker);
@@ -43,6 +43,7 @@ So Create refuses before any Jira write when the configured space holds sample i
 - Check location: `LabService.resetSample` in `forge/src/service.ts` while removing a mapped lot record with an issue id. It reads that lot's containment state, collects notice draft issue ids from `state.notice`, `state.notice.supersedes` and `state.withdrawals`, and calls new `Jira.removeNotice(issueId, expected)` in `forge/src/jira.ts` beside `removeSample`.
 - Ownership proof: the fetched item must carry `asfound-sample-v1`, must carry the stored draft label (`asfound-notice-<hash>`), and its `asfound-notice` property must deep-equal the stored draft property identity `{ version: 1, draft: true, lotId, lotIssueId, calibrationIssueId, hash, revision }` rebuilt from the SQL containment state. Mismatch throws `Reset stopped: the draft work item no longer identifies this sample notice.` A 404 returns false (already removed, safe on retry).
 - Reset only loops over SQL-mapped records, so on a reinstalled site with zero mappings (R4) Reset makes no Jira write to any item, owned or not. Reset does not touch the workflow, so the one enabled Containment validator remains.
+- Existing test updated for the fixed behaviour: `forge/test/service.test.ts` (`a fresh solo judge reverses Customer B's notice and Q4's release decision, then previews July and resets`) previously asserted `[...fake.issues.keys()]` was `[noticeIssueId]` after Reset, pinning the leftover draft. It now asserts `[]` with the message "Reset removes the owned withdrawn notice draft". No other assertion changed.
 
 ## Findings and decisions for the orchestrator
 
@@ -54,7 +55,7 @@ So Create refuses before any Jira write when the configured space holds sample i
 - `createWorld(options, previous?)` shares the mutable Jira fake state (issues, properties, comments, workflow inventory, call log, counters, validator ref) so a reinstall is a new SQL world over the same Jira. The `(/search/jql)` double now returns the requested `properties` on each issue, matching Jira and required for adoption. `recorded` fixtures join the existing recorded loop unchanged.
 - **R1**: full hero run through the real admin page and lab resolver, Reset sample lab through the admin page to done, assert zero sample-labeled items and zero `jira.ts:569` app property keys left, one enabled validator, then Run guided setup again and assert four steps Done, the exact `RELEASE_APPROVAL_REQUIRED` refusal, Self-test 71 of 71 and 49 / 8 / 8 with 16 needing review.
 - **R2** and **R3**, each run twice (validator still present and validator removed from the workflow inventory): the R2 pre-setup probes above, then Configure and Run guided setup, ending at the single early-stop message with zero Jira writes before it. Never the `workflow.ts` already-in-release-status message and never `Duplicate sample records were found.`
-- **R4**: reinstall, Configure saves settings, Reset sample lab before any Create through the resolver with the legacy generation the page computes for zero mappings; assert zero Jira writes (the reset is a SQL only no-op) and zero changes to earlier items; then Run guided setup reaches the same early-stop message.
+- **R4**: reinstall, Configure saves settings (zero mapped records, so the page keeps Reset disabled), then Reset sample lab before any Create through the resolver with `legacyResetGeneration([])`. The resolver refuses with `The sample lab changed. Reload and confirm Reset for the current sample lab.` before any Jira call; zero Jira writes and all 23 earlier items are byte-identical. Then Run guided setup reaches the same early-stop message with zero writes.
 - **CH-1**: `{ timeout: 120_000 }` on the judging-clock test.
 
 ## Planned mutations (each restored byte for byte with a SHA-256 check)
@@ -62,6 +63,21 @@ So Create refuses before any Jira write when the configured space holds sample i
 1. Revert the Create early-stop call (or its state test): R2 and R3 fail (rail stops at the missing-ledger message instead of the early-stop message).
 2. Make Reset skip `removeNotice`: R1's leftover check fails (OPS-60023 remains) and the re-run guided setup is refused early by Create instead of reaching four steps Done.
 3. Remove the `prepareStorage` loop from the R2 reinstall preparation: R2 fails because the prepared ordinary transition stays refused (400) and the earlier panel returns the storage-pending reply instead of the setup-required wording.
+
+## Mutation evidence
+
+Each mutated file was restored from a byte copy and its SHA-256 matched the pre-mutation hash.
+
+1. Create early-stop disabled (`existing.length < 0` in `service.ts`): R2 both variants, R3 both variants and R4 fail; R1 still passes (1 pass, 5 fail in the second-run tests). Restored `service.ts` SHA-256 `6092c2c5f9991c5e16c1271c34cb7b5f96aecd1d9b3d468bcd263ba111b662aa`.
+2. Reset notice removal skipped (`removeLotNotices` returns early in `service.ts`): R1 fails at `no work item keeps the sample label after Reset` with OPS-60023 still present (0 pass, 1 fail). Restored `service.ts` SHA-256 `6092c2c5f9991c5e16c1271c34cb7b5f96aecd1d9b3d468bcd263ba111b662aa`.
+3. `prepareStorage` call removed from the R2 reinstall preparation loop in `setup-chain.test.ts`: both R2 variants fail. With the validator installed the prepared ordinary transition returns 400 instead of 204; with the validator removed the earlier calibration panel returns `Preparing lab storage for first use: 4 of 22 steps are ready.` instead of the setup-required wording. Restored `setup-chain.test.ts` SHA-256 `be86cadd0603be689b3012c1724139183d2858d154f011e0d5991bbc1f0da6f9`.
+
+## Verification
+
+- Locked gates: forge `npm run build`, `npm run check:manifest`, `npm run check:ui-budget`, `npm test` (2091 pass, 0 fail); bench-bridge `npm test` (20 pass, 0 fail); `node scripts/check-notice.mjs` (NOTICE verified).
+- UI budget: initial gzip total 193725 bytes against a 195401 byte budget, 1676 bytes under. No UI or static change, so growth is 0 B gzip (cap 250 B).
+- Focused run: `node --test --test-force-exit --test-name-pattern="second run:" dist/forge/test/setup-chain.test.js` gives 6 tests, 6 pass.
+- Final commit details and gate log paths are in `codex-runs/w2/REPORT-second-run.md`.
 
 ## Budget and rules
 
