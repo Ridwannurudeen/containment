@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Judge rehearsal: drives the seven steps in docs/release/judge-guide.md against the owner's own
-// authorized test Jira site, in a headed Chrome window that reuses an already signed-in profile.
-// The script never types credentials. If a login page appears it waits for the owner to sign in.
+// Judge rehearsal: drives the ten quickstart steps in docs/release/judge-guide-final.md against the
+// owner's own authorized test Jira site, in a headed Chrome window that reuses an already signed-in
+// profile. The script never types credentials. If a login page appears it waits for the owner to sign in.
 //
 // Usage (PowerShell):
 //   $env:REHEARSAL_PROFILE_DIR = "C:\rehearsal-profile"
@@ -71,6 +71,7 @@ export function readConfig(env) {
     project: env.REHEARSAL_PROJECT?.trim() ?? "",
     issueType: env.REHEARSAL_ISSUE_TYPE?.trim() ?? "",
     channel: env.REHEARSAL_CHANNEL?.trim() || "chrome",
+    customPreview: ["1", "true", "yes", "on"].includes((env.REHEARSAL_CUSTOM_PREVIEW ?? "").trim().toLowerCase()),
     timeouts: {
       action: ms("REHEARSAL_ACTION_TIMEOUT_MS", 20000),
       load: ms("REHEARSAL_LOAD_TIMEOUT_MS", 45000),
@@ -92,6 +93,7 @@ const USAGE = [
   "  REHEARSAL_CONFIGURE_URL  URL of the Containment Configure page on that site.",
   "",
   "Optional: REHEARSAL_PROJECT, REHEARSAL_ISSUE_TYPE, REHEARSAL_RELEASE_STATUS, REHEARSAL_CHANNEL,",
+  "REHEARSAL_CUSTOM_PREVIEW (1 to exercise Choose two readings on a build that offers it),",
   "REHEARSAL_ACTION_TIMEOUT_MS, REHEARSAL_LOAD_TIMEOUT_MS, REHEARSAL_CONFIGURE_TIMEOUT_MS,",
   "REHEARSAL_PREPARE_TIMEOUT_MS, REHEARSAL_SELFTEST_TIMEOUT_MS, REHEARSAL_TRANSITION_TIMEOUT_MS,",
   "REHEARSAL_LOGIN_WAIT_SECONDS. The browser is always headed.",
@@ -721,9 +723,175 @@ function recordRefusal(ctx, refusal) {
 // ---------------------------------------------------------------------------
 // Steps
 
-async function step1Configure(state, ctx) {
+async function step1OpenConfigure(state, ctx) {
   const { config, log } = state;
+  state.timing.linkOpenedAt = Date.now();
   await gotoSite(state.page, config.configureUrl, config, log);
+  const admin = await openAdminFrame(state.page, config, log);
+  const heading = compact(await q(admin, selectors.admin.pageHeading).innerText().catch(() => ""));
+  const problemHidden = await admin.locator(selectors.admin.problem.css).evaluate((el) => el.hidden).catch(() => false);
+  const fieldsEnabled = await admin.locator("#settings-fields").evaluate((el) => !el.disabled).catch(() => false);
+  ctx.addCheck("configure_open", {
+    expected: "The Configure page headed Lab settings is open and ready, with no problem reported",
+    observed: { heading, problemHidden, fieldsEnabled },
+    pass: heading === "Lab settings" && problemHidden && fieldsEnabled,
+  });
+  await screenshot(state, ctx, "configure-open");
+}
+
+async function step2Preview(state, ctx) {
+  const { config, log } = state;
+  const admin = await openAdminFrame(state.page, config, log);
+
+  const investigationButton = await findInFrame(state.page, admin, selectors.preview.investigationButton, config.timeouts.action, "Preview the investigation button");
+  await clickTarget(state.page, investigationButton, config.timeouts.action, "Preview the investigation");
+  const investigation = await waitFor(
+    state.page,
+    async () => {
+      const visible = await admin.locator(selectors.preview.report.css).evaluate((el) => !el.hidden).catch(() => false);
+      if (!visible) return null;
+      const figures = compact(await q(admin, selectors.preview.figures).innerText().catch(() => ""), 400);
+      if (!figures.includes("still conforms") || !figures.includes("requiring review")) return null;
+      const notice = compact(await q(admin, selectors.preview.notice).innerText().catch(() => ""), 400);
+      const heading = compact(await q(admin, selectors.preview.heading).innerText().catch(() => ""), 120);
+      const consequenceText = compact(await q(admin, selectors.preview.consequence).innerText().catch(() => ""), 500);
+      const evidenceText = await admin.locator(selectors.preview.evidence.css).evaluate((el) => el.textContent ?? "").catch(() => "");
+      if (!heading.includes("Look-back") || !evidenceText.includes("Evidence hash")) return null;
+      return { notice, heading, figures, consequenceText, evidenceHash: lib.parseEvidenceHash(evidenceText), evidenceText };
+    },
+    60000,
+    "the in-memory Preview the investigation result",
+  );
+  const investigationCheck = lib.checkInvestigationPreview(investigation);
+  ctx.addCheck("preview_investigation", { ...investigationCheck, required: true });
+  ctx.note(`Preview the investigation: ${compact(investigation.figures, 200)}`);
+  await screenshot(state, ctx, "preview-investigation");
+
+  const correctionButton = await findInFrame(state.page, admin, selectors.preview.correctionButton, config.timeouts.action, "Preview the correction button");
+  await clickTarget(state.page, correctionButton, config.timeouts.action, "Preview the correction");
+  const correction = await waitFor(
+    state.page,
+    async () => {
+      const table = toLocator(admin, selectors.preview.correctionTable).first();
+      if ((await table.count().catch(() => 0)) === 0) return null;
+      const caption = compact(await table.locator("caption").first().innerText().catch(() => ""), 200);
+      if (!caption.includes("GP-BAL01-03") || !caption.includes("GP-BAL01-20")) return null;
+      const rows = await table.locator("tbody tr").evaluateAll((trs) =>
+        trs.map((tr) => Array.from(tr.querySelectorAll("th, td")).map((cell) => (cell.innerText || "").trim())),
+      );
+      if (rows.length < 8) return null;
+      const notice = compact(await q(admin, selectors.preview.notice).innerText().catch(() => ""), 400);
+      const summary = (await admin.locator(selectors.preview.correctionSummaryItems.css).allInnerTexts().catch(() => [])).map(compact).filter(Boolean);
+      if (summary.length === 0) return null;
+      const evidenceText = await admin.locator(selectors.preview.evidence.css).evaluate((el) => el.textContent ?? "").catch(() => "");
+      return { notice, rows, summary, evidenceText, caption };
+    },
+    60000,
+    "the in-memory Preview the correction result",
+  );
+  const correctionCheck = lib.checkCorrectionPreviewPanel(correction);
+  ctx.addCheck("preview_correction", { ...correctionCheck, required: true });
+  ctx.note(`Preview the correction: ${compact(correction.summary.join(" "), 300)}`);
+  await screenshot(state, ctx, "preview-correction");
+
+  if (config.customPreview) {
+    const custom = await exerciseCustomPreview(state, admin);
+    const customCheck = lib.checkCustomCorrectionPreview(custom);
+    ctx.addCheck("custom_correction_preview", { ...customCheck, required: true });
+    ctx.note(`Custom correction preview: ${compact(custom.control.caption, 160)}; ${compact(custom.changed.caption, 160)}; ${compact(custom.restored.feedback, 120)}`);
+    await screenshot(state, ctx, "preview-custom-correction");
+  } else {
+    ctx.note("Custom correction preview skipped: set REHEARSAL_CUSTOM_PREVIEW=1 on a build with Choose two readings to exercise it.");
+  }
+}
+
+async function exerciseCustomPreview(state, admin) {
+  const { config, log } = state;
+  let summaryButton;
+  try {
+    summaryButton = await findInFrame(state.page, admin, selectors.preview.exchangeSummary, 5000, "Choose two readings control");
+  } catch {
+    throw new Error('REHEARSAL_CUSTOM_PREVIEW is enabled but the Preview the correction result has no "Choose two readings" control. Use a build with the custom correction preview or leave the flag unset.');
+  }
+  await summaryButton.locator.click({ timeout: config.timeouts.action });
+  const first = await findInFrame(state.page, admin, selectors.preview.firstReadingSelect, 5000, "First reading selector");
+  const second = await findInFrame(state.page, admin, selectors.preview.secondReadingSelect, 5000, "Second reading selector");
+  const recalculate = await findInFrame(state.page, admin, selectors.preview.recalculateExchangeButton, 5000, "Recalculate exchange button");
+  const canonical = await findInFrame(state.page, admin, selectors.preview.useCanonicalExampleButton, 5000, "Use canonical example button");
+  await waitFor(
+    state.page,
+    async () => (await first.locator.locator('option[value="GP-BAL01-03"]').count().catch(() => 0)) > 0,
+    15000,
+    "the reading choices in Choose two readings",
+  );
+
+  const readComparison = async () => {
+    const table = toLocator(admin, selectors.preview.correctionTable).first();
+    let caption = "";
+    let rows = [];
+    if ((await table.count().catch(() => 0)) > 0) {
+      caption = compact(await table.locator("caption").first().innerText().catch(() => ""), 200);
+      rows = await table.locator("tbody tr").evaluateAll((trs) =>
+        trs.map((tr) => Array.from(tr.querySelectorAll("th, td")).map((cell) => (cell.innerText || "").trim())),
+      );
+    }
+    const summary = (await admin.locator(selectors.preview.correctionSummaryItems.css).allInnerTexts().catch(() => [])).map(compact).filter(Boolean);
+    const evidenceText = await admin.locator(selectors.preview.evidence.css).evaluate((el) => el.textContent ?? "").catch(() => "");
+    const feedback = compact(await q(admin, selectors.preview.exchangeStatus).innerText().catch(() => ""), 200);
+    const alert = compact(await q(admin, selectors.preview.exchangeAlert).innerText().catch(() => ""), 200);
+    return { caption, rows, summary, evidenceText, feedback, alert };
+  };
+
+  const runExchange = async (secondId, description) => {
+    await first.locator.selectOption("GP-BAL01-03", { timeout: config.timeouts.action });
+    await waitFor(
+      state.page,
+      async () => (await second.locator.locator(`option[value="${secondId}"]`).count().catch(() => 0)) > 0,
+      10000,
+      `the second reading ${secondId} to be offered`,
+    );
+    await second.locator.selectOption(secondId, { timeout: config.timeouts.action });
+    await clickTarget(state.page, recalculate, config.timeouts.action, "Recalculate exchange");
+    return waitFor(
+      state.page,
+      async () => {
+        const observed = await readComparison();
+        if (observed.alert) return { ...observed, error: observed.alert };
+        if (!observed.caption.includes(`GP-BAL01-03 ↔ ${secondId}`)) return null;
+        if (!observed.feedback.includes(`Exchange ready: GP-BAL01-03 ↔ ${secondId}.`)) return null;
+        return observed;
+      },
+      60000,
+      `the ${description} exchange preview`,
+    );
+  };
+
+  const control = await runExchange("GP-BAL01-18", "control GP-BAL01-03 to 18");
+  if (control.error) throw new Error(`Choose two readings control exchange failed: ${control.error}`);
+  log("Custom preview: GP-BAL01-03 and GP-BAL01-18 recalculated.");
+  const changed = await runExchange("GP-BAL01-17", "GP-BAL01-03 to 17");
+  if (changed.error) throw new Error(`Choose two readings changed exchange failed: ${changed.error}`);
+  log("Custom preview: GP-BAL01-03 and GP-BAL01-17 recalculated.");
+
+  await clickTarget(state.page, canonical, config.timeouts.action, "Use canonical example");
+  const restored = await waitFor(
+    state.page,
+    async () => {
+      const observed = await readComparison();
+      if (observed.alert) return { ...observed, error: observed.alert };
+      if (!observed.caption.includes("GP-BAL01-03 ↔ GP-BAL01-20")) return null;
+      if (!observed.feedback.includes("Canonical example restored.")) return null;
+      return observed;
+    },
+    30000,
+    "Use canonical example to restore GP-BAL01-03 to GP-BAL01-20",
+  );
+  if (restored.error) throw new Error(`Use canonical example failed: ${restored.error}`);
+  return { control, changed, restored };
+}
+
+async function step3GuidedSetup(state, ctx) {
+  const { config, log } = state;
   const admin = await openAdminFrame(state.page, config, log);
 
   const readOptions = async (id) =>
@@ -779,17 +947,17 @@ async function step1Configure(state, ctx) {
   const workflowCheck = await waitFor(
     state.page,
     async () => {
-      const problem = await admin.locator("#problem").evaluate((el) => (el.hidden ? "" : el.innerText.replace(/\s+/g, " ").trim())).catch(() => "");
+      const problem = await admin.locator(selectors.admin.problem.css).evaluate((el) => (el.hidden ? "" : el.innerText.replace(/\s+/g, " ").trim())).catch(() => "");
       if (problem) return { ok: false, message: problem };
-      const statusText = compact(await admin.locator("#status").innerText().catch(() => ""));
+      const statusText = compact(await admin.locator(selectors.admin.statusLine.css).innerText().catch(() => ""));
       if (statusText && !/^Checking the release workflow/i.test(statusText)) return { ok: true, message: statusText };
       return null;
     },
     config.timeouts.action * 3,
     "the release workflow check result",
   ).catch(async () => {
-    const problem = await admin.locator("#problem").evaluate((el) => (el.hidden ? "" : el.innerText.replace(/\s+/g, " ").trim())).catch(() => "");
-    return { ok: !problem, message: problem || compact(await admin.locator("#status").innerText().catch(() => "")) };
+    const problem = await admin.locator(selectors.admin.problem.css).evaluate((el) => (el.hidden ? "" : el.innerText.replace(/\s+/g, " ").trim())).catch(() => "");
+    return { ok: !problem, message: problem || compact(await admin.locator(selectors.admin.statusLine.css).innerText().catch(() => "")) };
   });
   ctx.note(`Check release workflow: ${workflowCheck.message}`);
 
@@ -800,8 +968,8 @@ async function step1Configure(state, ctx) {
     state.page,
     async () => {
       const states = lib.parseSetupRail(await admin.locator(selectors.admin.setupRailStates.css).allInnerTexts().catch(() => []));
-      const problem = await admin.locator("#problem").evaluate((el) => (el.hidden ? "" : el.innerText.replace(/\s+/g, " ").trim())).catch(() => "");
-      const statusText = compact(await admin.locator("#status").innerText().catch(() => ""));
+      const problem = await admin.locator(selectors.admin.problem.css).evaluate((el) => (el.hidden ? "" : el.innerText.replace(/\s+/g, " ").trim())).catch(() => "");
+      const statusText = compact(await admin.locator(selectors.admin.statusLine.css).innerText().catch(() => ""));
       if (states.length === 4 && states.every((value) => value === "Done")) return { done: true, stopped: false, states, status: statusText, problem };
       if (states.some((value) => /^Stopped/.test(value))) return { done: true, stopped: true, states, status: statusText, problem };
       if (problem && states.every((value) => value !== "Not started")) return { done: true, stopped: true, states, status: statusText, problem };
@@ -828,9 +996,9 @@ async function step1Configure(state, ctx) {
   const selfOutcome = await waitFor(
     state.page,
     async () => {
-      const resultsVisible = await admin.locator("#self-test-results").evaluate((el) => !el.hidden).catch(() => false);
-      const statusText = compact(await admin.locator("#status").innerText().catch(() => ""));
-      const problem = await admin.locator("#problem").evaluate((el) => (el.hidden ? "" : el.innerText.replace(/\s+/g, " ").trim())).catch(() => "");
+      const resultsVisible = await admin.locator(selectors.admin.selfTestResults.css).evaluate((el) => !el.hidden).catch(() => false);
+      const statusText = compact(await admin.locator(selectors.admin.statusLine.css).innerText().catch(() => ""));
+      const problem = await admin.locator(selectors.admin.problem.css).evaluate((el) => (el.hidden ? "" : el.innerText.replace(/\s+/g, " ").trim())).catch(() => "");
       if (problem) return { problem, statusText };
       if (resultsVisible && statusText && !/^Checking lab setup/i.test(statusText)) return { problem: "", statusText };
       return null;
@@ -841,7 +1009,7 @@ async function step1Configure(state, ctx) {
   );
   const coreItems = (await admin.locator(selectors.admin.selfTestItems.css).allInnerTexts().catch(() => [])).map(compact).filter(Boolean);
   const optionalItems = (await admin.locator(selectors.admin.optionalItems.css).allInnerTexts().catch(() => [])).map(compact).filter(Boolean);
-  const gateProtection = compact(await admin.locator("#gate-protection").innerText().catch(() => ""));
+  const gateProtection = compact(await admin.locator(selectors.admin.gateProtection.css).innerText().catch(() => ""));
   const reference = lib.parseReferenceRows(coreItems.join("\n"));
   const workflowLine = optionalItems.find((item) => /^Workflow protection/i.test(item)) ?? gateProtection;
   const workflowOk = /Workflow protection verified/i.test(workflowLine) || /Workflow protection:\s*ready/i.test(workflowLine);
@@ -863,7 +1031,50 @@ async function step1Configure(state, ctx) {
   ctx.note(`Failed calibration button: ${openLabel}`);
 }
 
-async function step2DraftNotice(state, ctx) {
+async function exerciseTestYourself(state, panel) {
+  const { config, log } = state;
+  try {
+    const details = panel.locator(selectors.panel.challengeDetails.css).first();
+    if ((await details.count().catch(() => 0)) === 0) return { exercised: false, reason: "Test yourself disclosure not found" };
+    const isOpen = await details.evaluate((el) => el.open).catch(() => false);
+    if (!isOpen) await details.locator("summary").first().click({ timeout: config.timeouts.action });
+    const cards = details.locator("article.challenge-card");
+    const cardCount = await cards.count();
+    const answers = [];
+    for (let index = 0; index < cardCount; index++) {
+      const card = cards.nth(index);
+      const name = (await card.getAttribute("data-challenge")) ?? `card-${index + 1}`;
+      const inputs = card.locator("input[type='checkbox'], input[type='radio']");
+      const inputCount = await inputs.count();
+      let anyChecked = false;
+      for (let input = 0; input < inputCount; input++) {
+        if (await inputs.nth(input).isChecked().catch(() => false)) anyChecked = true;
+      }
+      if (!anyChecked && inputCount > 0) await inputs.first().check({ timeout: config.timeouts.action });
+      const reveal = card.getByRole("button", { name: /^Reveal answer:/ }).first();
+      await reveal.click({ timeout: config.timeouts.action });
+      const answer = await waitFor(
+        state.page,
+        async () => {
+          const text = compact(await card.locator(".challenge-answer").first().innerText().catch(() => ""));
+          return text || null;
+        },
+        config.timeouts.action * 2,
+        `${name} engine answer`,
+      );
+      answers.push({ card: name, answer });
+    }
+    const reset = details.getByRole("button", { name: "Reset challenge", exact: true }).first();
+    await reset.click({ timeout: config.timeouts.action });
+    await waitFor(state.page, async () => (await details.locator(".challenge-answer").count().catch(() => 0)) === 0, config.timeouts.action, "Reset challenge to clear the answers");
+    return { exercised: true, answers };
+  } catch (error) {
+    log(`Test yourself optional check did not finish: ${compact(error.message)}`);
+    return { exercised: false, reason: compact(error.message) };
+  }
+}
+
+async function step4OpenLookBack(state, ctx) {
   const { config, log } = state;
   const admin = await openAdminFrame(state.page, config, log);
   const openFailure = await findInFrame(state.page, admin, selectors.admin.openFailedCalibration, config.timeouts.action, "Open failed calibration button");
@@ -874,7 +1085,7 @@ async function step2DraftNotice(state, ctx) {
     await old.close().catch(() => {});
   }
   await settleAdoptedPage(state.page, config, log);
-  let panel = await openNotebookPanel(state.page, "calibration", config, log, selectors.jira.revealCalibrationPanel);
+  const panel = await openNotebookPanel(state.page, "calibration", config, log, selectors.jira.revealCalibrationPanel);
   state.calibrationUrl = state.page.url();
   await scrollFrameIntoView(panel);
 
@@ -892,7 +1103,19 @@ async function step2DraftNotice(state, ctx) {
   for (const check of lib.checkBaselinePanel({ verdicts: counts.verdicts, consequence: counts.consequence, lots: counts.lots, evidenceHash: evidence.hash })) {
     ctx.addCheck(check.id, { ...check, required: true });
   }
+  if (state.timing.firstVerdictAt === null) {
+    state.timing.firstVerdictAt = Date.now();
+    const marks = lib.timingMarks(state.timing);
+    ctx.note(`Timing mark link to verdict: ${lib.formatMilliseconds(marks.linkToVerdictMs)}`);
+    log(`Timing mark: link to verdict ${lib.formatMilliseconds(marks.linkToVerdictMs)}.`);
+  }
   await screenshot(state, ctx, "lookback");
+}
+
+async function step5DraftNotice(state, ctx) {
+  const { config, log } = state;
+  let panel = await openNotebookPanel(state.page, "calibration", config, log, selectors.jira.revealCalibrationPanel);
+  await scrollFrameIntoView(panel);
 
   const reviewLink = await findInFrame(state.page, panel, selectors.panel.reviewContainmentLink, config.timeouts.action, "Review containment link");
   await reviewLink.locator.click({ timeout: config.timeouts.action }).catch(() => {});
@@ -943,50 +1166,7 @@ async function step2DraftNotice(state, ctx) {
   });
 }
 
-async function exerciseTestYourself(state, panel) {
-  const { config, log } = state;
-  try {
-    const details = panel.locator(selectors.panel.challengeDetails.css).first();
-    if ((await details.count().catch(() => 0)) === 0) return { exercised: false, reason: "Test yourself disclosure not found" };
-    const isOpen = await details.evaluate((el) => el.open).catch(() => false);
-    if (!isOpen) await details.locator("summary").first().click({ timeout: config.timeouts.action });
-    const cards = details.locator("article.challenge-card");
-    const cardCount = await cards.count();
-    const answers = [];
-    for (let index = 0; index < cardCount; index++) {
-      const card = cards.nth(index);
-      const name = (await card.getAttribute("data-challenge")) ?? `card-${index + 1}`;
-      const inputs = card.locator("input[type='checkbox'], input[type='radio']");
-      const inputCount = await inputs.count();
-      let anyChecked = false;
-      for (let input = 0; input < inputCount; input++) {
-        if (await inputs.nth(input).isChecked().catch(() => false)) anyChecked = true;
-      }
-      if (!anyChecked && inputCount > 0) await inputs.first().check({ timeout: config.timeouts.action });
-      const reveal = card.getByRole("button", { name: /^Reveal answer:/ }).first();
-      await reveal.click({ timeout: config.timeouts.action });
-      const answer = await waitFor(
-        state.page,
-        async () => {
-          const text = compact(await card.locator(".challenge-answer").first().innerText().catch(() => ""));
-          return text || null;
-        },
-        config.timeouts.action * 2,
-        `${name} engine answer`,
-      );
-      answers.push({ card: name, answer });
-    }
-    const reset = details.getByRole("button", { name: "Reset challenge", exact: true }).first();
-    await reset.click({ timeout: config.timeouts.action });
-    await waitFor(state.page, async () => (await details.locator(".challenge-answer").count().catch(() => 0)) === 0, config.timeouts.action, "Reset challenge to clear the answers");
-    return { exercised: true, answers };
-  } catch (error) {
-    log(`Test yourself optional check did not finish: ${compact(error.message)}`);
-    return { exercised: false, reason: compact(error.message) };
-  }
-}
-
-async function step3ApproveOriginal(state, ctx) {
+async function step6FirstRefusal(state, ctx) {
   const { config, log } = state;
   let panel = await openNotebookPanel(state.page, "calibration", config, log, selectors.jira.revealCalibrationPanel);
   const startCounts = await readLookBackPanel(panel);
@@ -1006,27 +1186,46 @@ async function step3ApproveOriginal(state, ctx) {
     await old.close().catch(() => {});
   }
   await settleAdoptedPage(state.page, config, log);
-  let lotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
+  const lotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
   state.lotUrl = state.page.url();
   await scrollFrameIntoView(lotPanel);
 
   const before = await readLotPanel(lotPanel);
   ctx.observeStatus(before.status);
+  const heldByTechnician = before.allText.includes("Held by the fictional sample technician.");
   const readingMatch = before.sourceTexts.join("\n").match(/(\d+)\s+readings? require review/i);
   if (readingMatch) ctx.counts = { ...(ctx.counts ?? {}), lotReadings: Number(readingMatch[1]) };
 
-  const refusal = await attemptReleaseTransition(state, ctx, { currentStatus: before.status, point: "initial release attempt (before approval)", shot: "refusal-initial" });
+  const refusal = await attemptReleaseTransition(state, ctx, { currentStatus: before.status, point: "first release attempt (before approval)", shot: "refusal-initial" });
   const afterStatus = refusal.statusAfter;
   ctx.observeStatus(afterStatus);
   ctx.addCheck("initial_release_refused", {
-    expected: `Validator refusal alone with Jira status unchanged (still "${before.status}", not "${config.releaseStatus}")`,
-    observed: { outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, signals: refusal.signals, statusBefore: before.status, statusAfter: afterStatus, dialogSeen: refusal.dialogSeen },
-    pass: lib.refusalCheckPasses(refusal, before.status, afterStatus, config.releaseStatus),
+    expected: `Validator refusal alone with Jira status unchanged (still "${before.status}", not "${config.releaseStatus}"); the lot panel shows the fictional technician hold`,
+    observed: { heldByTechnician, outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, signals: refusal.signals, statusBefore: before.status, statusAfter, dialogSeen: refusal.dialogSeen },
+    pass: lib.refusalCheckPasses(refusal, before.status, afterStatus, config.releaseStatus) && heldByTechnician,
+  });
+  ctx.addCheck("first_refusal_status_unchanged", {
+    expected: `Jira status still "${before.status}" (not "${config.releaseStatus}") after the first refusal`,
+    observed: { statusBefore: before.status, statusAfter, releaseStatus: config.releaseStatus },
+    pass: lib.statusUnchanged(before.status, afterStatus, config.releaseStatus),
   });
   if (refusal.message) recordRefusal(ctx, refusal);
+  if (state.timing.firstRefusalAt === null && lib.refusalCheckPasses(refusal, before.status, afterStatus, config.releaseStatus)) {
+    state.timing.firstRefusalAt = Date.now();
+    const marks = lib.timingMarks(state.timing);
+    ctx.note(`Timing mark link to first refusal: ${lib.formatMilliseconds(marks.linkToFirstRefusalMs)}`);
+    log(`Timing mark: link to first refusal ${lib.formatMilliseconds(marks.linkToFirstRefusalMs)}.`);
+  }
+  await screenshot(state, ctx, "first-refusal");
+}
 
-  lotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
+async function step7ApproveOriginal(state, ctx) {
+  const { config, log } = state;
+  const lotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
   await scrollFrameIntoView(lotPanel);
+  const before = await readLotPanel(lotPanel);
+  ctx.observeStatus(before.status);
+
   const approveTarget = await findInFrame(state.page, lotPanel, selectors.panel.sourceApproveReleaseButton, config.timeouts.action, "Approve release under the held source calibration");
   await assertEnabled(state.page, lotPanel, approveTarget, "Approve release");
   const approveAlertBefore = await readVisibleAlerts(lotPanel);
@@ -1051,16 +1250,16 @@ async function step3ApproveOriginal(state, ctx) {
   const approvalLine = approved.headerText.split(/\r?\n/).map(compact).find((line) => /approval/i.test(line)) ?? "";
   const approvalOk =
     /Second-person approval is current|Current approval covers this source/i.test(approved.allText) &&
-    lib.statusUnchanged(afterStatus, approved.status, config.releaseStatus);
+    lib.statusUnchanged(before.status, approved.status, config.releaseStatus);
   ctx.addCheck("original_approval", {
     expected: "Second-person approval recorded under the held source calibration; lot left unreleased with Jira status unchanged",
-    observed: { approvalLine, status: approved.status, fixtureHolderLine: compact(approved.headerText).slice(0, 400) },
+    observed: { approvalLine, statusBefore: before.status, status: approved.status, fixtureHolderLine: compact(approved.headerText).slice(0, 400) },
     pass: approvalOk,
   });
   await screenshot(state, ctx, "approved");
 }
 
-async function step4CorrectValues(state, ctx) {
+async function step8ImportCorrection(state, ctx) {
   const { config, log } = state;
   let lotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
   const openSource = await findInFrame(state.page, lotPanel, selectors.panel.openSourceCalibrationButton, config.timeouts.action, "Open source calibration button");
@@ -1201,7 +1400,7 @@ async function step4CorrectValues(state, ctx) {
   await screenshot(state, ctx, "corrected-lookback");
 }
 
-async function step5RefusalWithdraw(state, ctx) {
+async function step9StaleRefusalWithdraw(state, ctx) {
   const { config, log } = state;
   let panel = await openNotebookPanel(state.page, "calibration", config, log, selectors.jira.revealCalibrationPanel);
   await scrollFrameIntoView(panel);
@@ -1238,8 +1437,13 @@ async function step5RefusalWithdraw(state, ctx) {
   ctx.observeStatus(afterStatus);
   ctx.addCheck("stale_release_refused", {
     expected: `Validator refusal alone on the stale approval with Jira status unchanged (still "${before.status}", not "${config.releaseStatus}"); panel shows the stale hold`,
-    observed: { staleShown, outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, signals: refusal.signals, statusBefore: before.status, statusAfter: afterStatus, dialogSeen: refusal.dialogSeen },
+    observed: { staleShown, outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, signals: refusal.signals, statusBefore: before.status, statusAfter, dialogSeen: refusal.dialogSeen },
     pass: lib.refusalCheckPasses(refusal, before.status, afterStatus, config.releaseStatus) && staleShown,
+  });
+  ctx.addCheck("stale_refusal_status_unchanged", {
+    expected: `Jira status still "${before.status}" (not "${config.releaseStatus}") after the stale refusal`,
+    observed: { statusBefore: before.status, statusAfter, releaseStatus: config.releaseStatus },
+    pass: lib.statusUnchanged(before.status, afterStatus, config.releaseStatus),
   });
   if (refusal.message) recordRefusal(ctx, refusal);
 
@@ -1307,9 +1511,9 @@ async function step5RefusalWithdraw(state, ctx) {
 
   const keysMatch = Boolean(state.draftKey) && state.draftKey === obsoleteKey && state.draftKey === withdrawKey && state.draftKey === withdrawnKey;
   ctx.addCheck("draft_withdrawn", {
-    expected: `Customer B's draft ${state.draftKey ?? "(from step 2)"} is listed as obsolete, then withdrawn, under the same key; the work item keeps its text`,
+    expected: `Customer B's draft ${state.draftKey ?? "(from step 5)"} is listed as obsolete, then withdrawn, under the same key; the work item keeps its text`,
     observed: {
-      draftKeyStep2: state.draftKey ?? null,
+      draftKeyStep5: state.draftKey ?? null,
       obsoleteKey,
       withdrawKey,
       withdrawnKey,
@@ -1367,32 +1571,42 @@ async function step5RefusalWithdraw(state, ctx) {
     pass: impactPass,
   });
   await screenshot(state, ctx, "impact-record");
-}
 
-async function step6ReapproveRelease(state, ctx) {
-  const { config, log } = state;
-  let panel = await openNotebookPanel(state.page, "calibration", config, log, selectors.jira.revealCalibrationPanel);
-  const startCounts = await readLookBackPanel(panel);
-  ctx.evidenceHash = (await readEvidenceHash(panel)).hash;
-  ctx.counts = {
-    verdicts: startCounts.verdicts,
-    inScope: startCounts.inScope,
-    requireReview: startCounts.consequence.requireReview,
-    shippedCustomers: startCounts.consequence.shippedLetters,
-    unshipped: startCounts.consequence.unshipped,
-  };
-  const lotLink = await findInFrame(state.page, panel, selectors.panel.lotLink, config.timeouts.action, "GP-26Q4 button in the lots table");
-  const followed = await clickAndFollow(state.context, state.page, lotLink.locator);
-  if (followed.isNew) {
+  // Withdrawing the obsolete notice still leaves the release refused: try the transition again.
+  const lotAfterWithdraw = await findInFrame(state.page, panel, selectors.panel.lotLink, config.timeouts.action, "GP-26Q4 button in the lots table after withdrawal");
+  const afterWithdrawFollowed = await clickAndFollow(state.context, state.page, lotAfterWithdraw.locator);
+  if (afterWithdrawFollowed.isNew) {
     const old = state.page;
-    state.page = followed.page;
+    state.page = afterWithdrawFollowed.page;
     await old.close().catch(() => {});
   }
   await settleAdoptedPage(state.page, config, log);
-  let lotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
+  const afterWithdrawLotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
   state.lotUrl = state.page.url();
-  await scrollFrameIntoView(lotPanel);
+  await scrollFrameIntoView(afterWithdrawLotPanel);
+  const beforeAfterWithdraw = await readLotPanel(afterWithdrawLotPanel);
+  ctx.observeStatus(beforeAfterWithdraw.status);
+  const afterWithdrawRefusal = await attemptReleaseTransition(state, ctx, { currentStatus: beforeAfterWithdraw.status, point: "release attempt after draft withdrawal", shot: "refusal-after-withdrawal" });
+  const afterWithdrawStatus = afterWithdrawRefusal.statusAfter;
+  ctx.observeStatus(afterWithdrawStatus);
+  ctx.addCheck("post_withdrawal_release_refused", {
+    expected: `After the draft withdrawal the validator alone still refuses the release, with Jira status unchanged (still "${beforeAfterWithdraw.status}", not "${config.releaseStatus}")`,
+    observed: { outcome: afterWithdrawRefusal.outcome, classification: afterWithdrawRefusal.classification, message: afterWithdrawRefusal.message, signals: afterWithdrawRefusal.signals, statusBefore: beforeAfterWithdraw.status, statusAfter: afterWithdrawStatus, dialogSeen: afterWithdrawRefusal.dialogSeen },
+    pass: lib.refusalCheckPasses(afterWithdrawRefusal, beforeAfterWithdraw.status, afterWithdrawStatus, config.releaseStatus),
+  });
+  ctx.addCheck("post_withdrawal_status_unchanged", {
+    expected: `Jira status still "${beforeAfterWithdraw.status}" (not "${config.releaseStatus}") after the refusal that follows withdrawal`,
+    observed: { statusBefore: beforeAfterWithdraw.status, statusAfter: afterWithdrawStatus, releaseStatus: config.releaseStatus },
+    pass: lib.statusUnchanged(beforeAfterWithdraw.status, afterWithdrawStatus, config.releaseStatus),
+  });
+  if (afterWithdrawRefusal.message) recordRefusal(ctx, afterWithdrawRefusal);
+  await screenshot(state, ctx, "after-withdrawal-refusal");
+}
 
+async function step10ReapproveRelease(state, ctx) {
+  const { config, log } = state;
+  let lotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
+  await scrollFrameIntoView(lotPanel);
   const before = await readLotPanel(lotPanel);
   ctx.observeStatus(before.status);
 
@@ -1452,14 +1666,28 @@ async function step6ReapproveRelease(state, ctx) {
   ctx.observeStatus(afterStatus);
   if (refusal.message) recordRefusal(ctx, refusal);
   ctx.addCheck("release_succeeds", {
-    expected: `The Jira transition to "${config.releaseStatus}" succeeds and the lot status becomes "${config.releaseStatus}"`,
-    observed: { outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, signals: refusal.signals, statusBefore: renewed.status, statusAfter: afterStatus, dialogSeen: refusal.dialogSeen },
-    pass: refusal.outcome === "released",
+    expected: `The Jira transition to "${config.releaseStatus}" succeeds and the lot shows Jira status ${config.releaseStatus}`,
+    observed: { outcome: refusal.outcome, classification: refusal.classification, message: refusal.message, signals: refusal.signals, statusBefore: renewed.status, statusAfter, dialogSeen: refusal.dialogSeen },
+    pass: refusal.outcome === "released" && lib.sameStatus(afterStatus, config.releaseStatus),
   });
   await screenshot(state, ctx, "released");
+
+  // Go deeper, optional judge test 3: preview 14 July, clear it, and confirm the lot stays in the release status.
+  lotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
+  const openSource = await findInFrame(state.page, lotPanel, selectors.panel.openSourceCalibrationButton, config.timeouts.action, "Open source calibration button after release");
+  const followed = await clickAndFollow(state.context, state.page, openSource.locator);
+  if (followed.isNew) {
+    const old = state.page;
+    state.page = followed.page;
+    await old.close().catch(() => {});
+  }
+  await settleAdoptedPage(state.page, config, log);
+  await openNotebookPanel(state.page, "calibration", config, log, selectors.jira.revealCalibrationPanel);
+  state.calibrationUrl = state.page.url();
+  await previewJulyOnCalibration(state, ctx);
 }
 
-async function step7PreviewJuly(state, ctx) {
+async function previewJulyOnCalibration(state, ctx) {
   const { config, log } = state;
   let panel = await openNotebookPanel(state.page, "calibration", config, log, selectors.jira.revealCalibrationPanel);
   await scrollFrameIntoView(panel);
@@ -1728,21 +1956,25 @@ async function main() {
     draftKey: null,
     lastStatus: null,
     measurements: null,
+    timing: { linkOpenedAt: null, firstVerdictAt: null, firstRefusalAt: null },
   };
   let fatalError = null;
   let playwright = null;
   let summary = null;
   const stepFunctions = [
-    [1, step1Configure],
-    [2, step2DraftNotice],
-    [3, step3ApproveOriginal],
-    [4, step4CorrectValues],
-    [5, step5RefusalWithdraw],
-    [6, step6ReapproveRelease],
-    [7, step7PreviewJuly],
+    [1, step1OpenConfigure],
+    [2, step2Preview],
+    [3, step3GuidedSetup],
+    [4, step4OpenLookBack],
+    [5, step5DraftNotice],
+    [6, step6FirstRefusal],
+    [7, step7ApproveOriginal],
+    [8, step8ImportCorrection],
+    [9, step9StaleRefusalWithdraw],
+    [10, step10ReapproveRelease],
   ];
 
-  log(`Judge rehearsal starting. Site host (masked): ${config.site.maskedHost}. Release status: ${config.releaseStatus}. Candidate commit: ${candidateCommit ?? "unknown"}.`);
+  log(`Judge rehearsal starting. Site host (masked): ${config.site.maskedHost}. Release status: ${config.releaseStatus}. Candidate commit: ${candidateCommit ?? "unknown"}. Custom correction preview: ${config.customPreview ? "enabled" : "disabled"}.`);
   try {
     playwright = await loadPlaywright();
     log(`Browser library: ${playwright.packageName} ${playwright.version}; channel ${config.channel}; headed window using the signed-in profile.`);
@@ -1758,7 +1990,7 @@ async function main() {
     for (const [number, runStep] of stepFunctions) {
       const ctx = createStepContext(state, number);
       const stepStart = Date.now();
-      log(`Step ${number}/7 ${ctx.title}: start`);
+      log(`Step ${number}/${stepFunctions.length} ${ctx.title}: start`);
       try {
         await runStep(state, ctx);
       } catch (error) {
@@ -1776,7 +2008,7 @@ async function main() {
         ctx.elapsedMs = Date.now() - stepStart;
         const record = ctx.toJSON();
         steps.push(record);
-        log(`Step ${number}/7 ${ctx.title}: ${record.status} (${(ctx.elapsedMs / 1000).toFixed(1)} s)`);
+        log(`Step ${number}/${stepFunctions.length} ${ctx.title}: ${record.status} (${(ctx.elapsedMs / 1000).toFixed(1)} s)`);
       }
       if (ctx.error) {
         log(`Stopping after Step ${number} because it raised an error. Later steps were not run.`);
@@ -1800,13 +2032,18 @@ async function main() {
         steps,
         fatalError,
         playwright: playwright ? `${playwright.packageName} ${playwright.version}` : null,
+        timing: state.timing,
+        customPreview: config.customPreview,
       }),
       config.site.host,
     );
     await writeFile(path.join(outDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
     await writeFile(path.join(outDir, "summary.md"), lib.renderSummaryMarkdown(summary), "utf8");
     const relative = path.relative(repoRoot, outDir).replace(/\\/g, "/");
-    log(`Summary: ${summary.outcome}. Files: ${relative}/summary.json, ${relative}/summary.md, screenshots in the same folder.`);
+    const marks = summary.timing
+      ? ` Link to verdict: ${lib.formatMilliseconds(summary.timing.linkToVerdictMs)}; link to first refusal: ${lib.formatMilliseconds(summary.timing.linkToFirstRefusalMs)}.`
+      : "";
+    log(`Summary: ${summary.outcome}.${marks} Files: ${relative}/summary.json, ${relative}/summary.md, screenshots in the same folder.`);
     await writeFile(path.join(outDir, "run.log"), `${log.lines()}\n`, "utf8");
   }
   return summary.outcome === "PASS" ? 0 : 1;

@@ -5,33 +5,41 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { issuePage } from "./offline.mjs";
-import { openAdminFrame } from "./rehearse.mjs";
+import { openAdminFrame, readConfig } from "./rehearse.mjs";
 import {
   EXPECTATIONS,
   HASHES,
   STEPS,
   VALIDATOR_ERROR,
   VALIDATOR_REFUSAL,
+  activeExpectations,
   buildSummary,
   checkBaselinePanel,
   checkCorrectedPanel,
   checkCorrectionPreview,
+  checkCorrectionPreviewPanel,
+  checkCustomCorrectionPreview,
+  checkInvestigationPreview,
   classifyRefusal,
   compareExpectations,
   customerLetters,
   decideTransition,
   extractRefusalMessage,
   formatCounts,
+  formatMilliseconds,
   july14PreviewPass,
   looksLikeErrorMessage,
   maskHost,
+  normalizePreviewLabel,
   parseConsequence,
   parseEvidenceHash,
   parseImpactWithdrawals,
   parseJiraStatus,
   parseLabHeaderCounts,
   parseLotsTable,
+  parsePreviewComparison,
   parsePreviewCounts,
+  parsePreviewExchangeHashes,
   parsePreviewHash,
   parsePreviewLabel,
   parseReferenceRows,
@@ -47,6 +55,7 @@ import {
   statusUnchanged,
   stepStatus,
   sumLotMeasurements,
+  timingMarks,
 } from "./lib.mjs";
 
 const BASELINE_CONSEQUENCE =
@@ -464,6 +473,220 @@ test("checkCorrectionPreview passes the expected swap table and catches a wrong 
   assert.equal(checkCorrectionPreview(wrongLot).pass, false);
 });
 
+const INVESTIGATION_PREVIEW_FIXTURE = {
+  notice: "Preview only: fictional sample data computed in memory. It is not held in Jira and does not enforce release.",
+  heading: "Look-back: REF-100G",
+  figures: "71 measurements, 65 in scope, 16 requiring review. Step change policy (sample default): 49 still conforms, 8 now fails, 8 indeterminate.",
+  consequenceText: BASELINE_CONSEQUENCE,
+  evidenceHash: HASHES.baseline,
+};
+const CORRECTION_NOTICE =
+  "Preview only: fictional sample data computed in memory. The correction is applied in memory only; nothing is saved, held or released in Jira.";
+const CORRECTION_SUMMARY = [
+  "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review.",
+  "Fictional Customer B leaves review. Fictional Customer C stays in review.",
+  "GP-26Q2 loses a failure: now fails 1 → 0, requiring review 1 → 0.",
+  "GP-26Q4 gains a failure: now fails 2 → 3, requiring review 7 → 8.",
+];
+const PREVIEW_CORRECTION_ROWS = [
+  ["Still conforms", "49", "49"],
+  ["Now fails", "8", "8"],
+  ["Indeterminate", "8", "8"],
+  ["In scope", "65", "65"],
+  ["Requiring review", "16", "16"],
+  ["Shipped customers needing review (changed)", "Fictional Customer B, Fictional Customer C", "Fictional Customer C"],
+  ["GP-26Q2 now fails (changed)", "1", "0"],
+  ["GP-26Q2 requiring review (shipped) (changed)", "1", "0"],
+  ["GP-26Q3 now fails", "5", "5"],
+  ["GP-26Q3 requiring review (shipped)", "8", "8"],
+  ["GP-26Q4 now fails (changed)", "2", "3"],
+  ["GP-26Q4 requiring review (unshipped) (changed)", "7", "8"],
+  ["Evidence hash (changed)", HASHES.baseline, HASHES.correctedExport],
+];
+const PREVIEW_EVIDENCE = `Evidence hash before the exchange: ${HASHES.baseline}\nEvidence hash after the exchange: ${HASHES.correctedExport}`;
+
+test("checkInvestigationPreview passes the in-memory baseline preview and fails a wrong figure or hash", () => {
+  const good = checkInvestigationPreview(INVESTIGATION_PREVIEW_FIXTURE);
+  assert.equal(good.pass, true);
+  assert.equal(good.observed.counts.stillConforms, 49);
+  assert.equal(good.observed.consequence.shippedLetters.join(","), "B,C");
+  assert.equal(checkInvestigationPreview({ ...INVESTIGATION_PREVIEW_FIXTURE, notice: "Preview only" }).pass, false);
+  assert.equal(checkInvestigationPreview({ ...INVESTIGATION_PREVIEW_FIXTURE, figures: INVESTIGATION_PREVIEW_FIXTURE.figures.replace("65 in scope", "64 in scope") }).pass, false);
+  assert.equal(checkInvestigationPreview({ ...INVESTIGATION_PREVIEW_FIXTURE, figures: INVESTIGATION_PREVIEW_FIXTURE.figures.replace("8 now fails", "7 now fails") }).pass, false);
+  assert.equal(checkInvestigationPreview({ ...INVESTIGATION_PREVIEW_FIXTURE, heading: "Look-back: REF-PRT" }).pass, false);
+  assert.equal(checkInvestigationPreview({ ...INVESTIGATION_PREVIEW_FIXTURE, evidenceHash: HASHES.correctedExport }).pass, false);
+  assert.equal(checkInvestigationPreview({ ...INVESTIGATION_PREVIEW_FIXTURE, consequenceText: CORRECTED_CONSEQUENCE }).pass, false);
+});
+
+test("parsePreviewComparison strips changed and unchanged markers and reads both preview hashes", () => {
+  const table = parsePreviewComparison(PREVIEW_CORRECTION_ROWS);
+  assert.equal(normalizePreviewLabel("Shipped customers needing review (unchanged)"), "Shipped customers needing review");
+  assert.equal(normalizePreviewLabel("GP-26Q2 requiring review (shipped) (changed)"), "GP-26Q2 requiring review (shipped)");
+  assert.equal(table["GP-26Q4 now fails"].before, "2");
+  assert.equal(table["GP-26Q4 now fails"].after, "3");
+  assert.equal(table["GP-26Q4 now fails"].changed, true);
+  assert.deepEqual(parsePreviewExchangeHashes(PREVIEW_EVIDENCE), { before: HASHES.baseline, after: HASHES.correctedExport });
+  assert.deepEqual(parsePreviewExchangeHashes("no hashes"), { before: null, after: null });
+});
+
+test("checkCorrectionPreviewPanel passes the canonical 03 to 20 result and fails changed rows, summary or hashes", () => {
+  const fixture = { notice: CORRECTION_NOTICE, rows: PREVIEW_CORRECTION_ROWS, summary: CORRECTION_SUMMARY, evidenceText: PREVIEW_EVIDENCE };
+  const good = checkCorrectionPreviewPanel(fixture);
+  assert.equal(good.pass, true);
+  assert.equal(checkCorrectionPreviewPanel({ ...fixture, notice: "Preview only" }).pass, false);
+  const wrongCustomer = structuredClone(PREVIEW_CORRECTION_ROWS);
+  wrongCustomer[5][2] = "Fictional Customer B, Fictional Customer C";
+  assert.equal(checkCorrectionPreviewPanel({ ...fixture, rows: wrongCustomer }).pass, false);
+  const wrongLot = structuredClone(PREVIEW_CORRECTION_ROWS);
+  wrongLot[10][2] = "2";
+  assert.equal(checkCorrectionPreviewPanel({ ...fixture, rows: wrongLot }).pass, false);
+  assert.equal(checkCorrectionPreviewPanel({ ...fixture, rows: PREVIEW_CORRECTION_ROWS.filter((row) => !row[0].startsWith("Now fails")) }).pass, false);
+  assert.equal(checkCorrectionPreviewPanel({ ...fixture, summary: CORRECTION_SUMMARY.slice(0, 2) }).pass, false);
+  assert.equal(checkCorrectionPreviewPanel({ ...fixture, evidenceText: `Evidence hash before the exchange: ${HASHES.baseline}\nEvidence hash after the exchange: ${HASHES.baseline}` }).pass, false);
+});
+
+const CUSTOM_CONTROL_ROWS = [
+  ["Still conforms", "49", "49"],
+  ["Now fails", "8", "8"],
+  ["Indeterminate", "8", "8"],
+  ["In scope", "65", "65"],
+  ["Requiring review", "16", "16"],
+  ["Shipped customers needing review (unchanged)", "Fictional Customer B, Fictional Customer C", "Fictional Customer B, Fictional Customer C"],
+  ["GP-26Q2 now fails", "1", "1"],
+  ["GP-26Q2 requiring review (shipped)", "1", "1"],
+  ["GP-26Q4 now fails", "2", "2"],
+  ["GP-26Q4 requiring review (unshipped)", "7", "7"],
+];
+const CUSTOM_CONTROL_SUMMARY = [
+  CORRECTION_SUMMARY[0],
+  "No customer enters or leaves review. Fictional Customer B and Fictional Customer C stay in review.",
+  "Lot failure and review counts are unchanged.",
+];
+const CUSTOM_CHANGED_ROWS = [
+  ["Still conforms", "49", "49"],
+  ["Now fails", "8", "8"],
+  ["Indeterminate", "8", "8"],
+  ["In scope", "65", "65"],
+  ["Requiring review", "16", "16"],
+  ["Shipped customers needing review (changed)", "Fictional Customer B, Fictional Customer C", "Fictional Customer C"],
+  ["GP-26Q2 now fails (changed)", "1", "0"],
+  ["GP-26Q2 requiring review (shipped) (changed)", "1", "0"],
+  ["GP-26Q4 now fails (changed)", "2", "3"],
+  ["GP-26Q4 requiring review (unshipped) (changed)", "7", "8"],
+];
+const CUSTOM_CONTROL_EVIDENCE = `Evidence hash before the exchange: ${HASHES.baseline}\nEvidence hash after the exchange: ${"a".repeat(64)}`;
+const CUSTOM_CHANGED_EVIDENCE = `Evidence hash before the exchange: ${HASHES.baseline}\nEvidence hash after the exchange: ${"b".repeat(64)}`;
+
+function customPreviewFixture() {
+  return structuredClone({
+    control: {
+      caption: "Before and after the fictional exchange GP-BAL01-03 ↔ GP-BAL01-18",
+      rows: CUSTOM_CONTROL_ROWS,
+      summary: CUSTOM_CONTROL_SUMMARY,
+      evidenceText: CUSTOM_CONTROL_EVIDENCE,
+    },
+    changed: {
+      caption: "Before and after the fictional exchange GP-BAL01-03 ↔ GP-BAL01-17",
+      rows: CUSTOM_CHANGED_ROWS,
+      summary: CORRECTION_SUMMARY,
+      evidenceText: CUSTOM_CHANGED_EVIDENCE,
+    },
+    restored: {
+      caption: "Before and after the fictional exchange GP-BAL01-03 ↔ GP-BAL01-20",
+      feedback: "Canonical example restored.",
+      summary: CORRECTION_SUMMARY,
+    },
+  });
+}
+
+test("checkCustomCorrectionPreview passes the control, changed and canonical restore sequence", () => {
+  const good = checkCustomCorrectionPreview(customPreviewFixture());
+  assert.equal(good.pass, true);
+  assert.equal(good.observed.controlPass, true);
+  assert.equal(good.observed.changedPass, true);
+  assert.equal(good.observed.restoredOk, true);
+
+  const wrongControl = customPreviewFixture();
+  wrongControl.control.rows[5][2] = "Fictional Customer C";
+  assert.equal(checkCustomCorrectionPreview(wrongControl).pass, false);
+  assert.equal(checkCustomCorrectionPreview(wrongControl).observed.controlPass, false);
+
+  const constantControl = customPreviewFixture();
+  constantControl.control.summary = [CORRECTION_SUMMARY[0], "No customer enters or leaves review.", "Lot failure and review counts are unchanged."];
+  assert.equal(checkCustomCorrectionPreview(constantControl).pass, false);
+
+  const wrongChanged = customPreviewFixture();
+  wrongChanged.changed.rows[8][2] = "2";
+  assert.equal(checkCustomCorrectionPreview(wrongChanged).pass, false);
+  assert.equal(checkCustomCorrectionPreview(wrongChanged).observed.controlPass, true);
+
+  const wrongRestore = customPreviewFixture();
+  wrongRestore.restored.feedback = "";
+  assert.equal(checkCustomCorrectionPreview(wrongRestore).pass, false);
+  const wrongCaption = customPreviewFixture();
+  wrongCaption.changed.caption = "Before and after the fictional exchange GP-BAL01-03 ↔ GP-BAL01-20";
+  assert.equal(checkCustomCorrectionPreview(wrongCaption).pass, false);
+});
+
+test("timingMarks and formatMilliseconds report link to verdict and link to first refusal", () => {
+  const marks = timingMarks({ linkOpenedAt: 1000, firstVerdictAt: 13500, firstRefusalAt: 41000 });
+  assert.deepEqual(marks, {
+    linkOpenedAt: 1000,
+    firstVerdictAt: 13500,
+    firstRefusalAt: 41000,
+    linkToVerdictMs: 12500,
+    linkToFirstRefusalMs: 40000,
+  });
+  assert.equal(formatMilliseconds(12500), "12.5 s");
+  assert.equal(formatMilliseconds(0), "0.0 s");
+  assert.equal(formatMilliseconds(null), "n/a");
+  assert.equal(formatMilliseconds(undefined), "n/a");
+  const partial = timingMarks({ linkOpenedAt: 1000, firstVerdictAt: 500, firstRefusalAt: null });
+  assert.equal(partial.linkToVerdictMs, null);
+  assert.equal(partial.linkToFirstRefusalMs, null);
+  assert.equal(timingMarks(null).linkToVerdictMs, null);
+  assert.equal(timingMarks({ firstVerdictAt: 2000 }).linkToVerdictMs, null);
+});
+
+test("readConfig enables the custom correction preview only with REHEARSAL_CUSTOM_PREVIEW", () => {
+  const baseEnv = {
+    REHEARSAL_PROFILE_DIR: "C:\\rehearsal-profile",
+    REHEARSAL_SITE: "https://acme-test.example",
+    REHEARSAL_CONFIGURE_URL: "https://acme-test.example/configure",
+  };
+  const base = readConfig(baseEnv);
+  assert.equal(base.customPreview, false);
+  assert.equal(base.releaseStatus, "Done");
+  assert.equal(base.site.host, "acme-test.example");
+  for (const value of ["1", "true", "yes", "on", "TRUE"]) {
+    assert.equal(readConfig({ ...baseEnv, REHEARSAL_CUSTOM_PREVIEW: value }).customPreview, true, value);
+  }
+  for (const value of ["", "0", "false", "no", "custom"]) {
+    assert.equal(readConfig({ ...baseEnv, REHEARSAL_CUSTOM_PREVIEW: value }).customPreview, false, value);
+  }
+  assert.throws(() => readConfig({}), /REHEARSAL_PROFILE_DIR/);
+});
+
+test("preview selectors carry the exact guide and custom-preview labels", async () => {
+  const { selectors } = await import("./selectors.mjs");
+  assert.equal(selectors.preview.investigationButton.name, "Preview the investigation");
+  assert.equal(selectors.preview.correctionButton.name, "Preview the correction");
+  assert.equal(selectors.preview.exchangeSummary.text, "Choose two readings");
+  assert.equal(selectors.preview.firstReadingSelect.name, "First reading");
+  assert.equal(selectors.preview.secondReadingSelect.name, "Second reading");
+  assert.equal(selectors.preview.recalculateExchangeButton.name, "Recalculate exchange");
+  assert.equal(selectors.preview.useCanonicalExampleButton.name, "Use canonical example");
+  const html = await readFile(new URL("../../forge/static/index.html", import.meta.url), "utf8");
+  assert.ok(html.includes("Preview the investigation"));
+  assert.ok(html.includes("Preview the correction"));
+  assert.ok(html.includes('<div id="preview-report" hidden></div>'));
+  if (html.includes("preview-exchange-template")) {
+    for (const label of ["Choose two readings", "First reading", "Second reading", "Recalculate exchange", "Use canonical example"]) {
+      assert.ok(html.includes(label), `index.html is missing ${label}`);
+    }
+  }
+});
+
 test("july14PreviewPass requires the asset-tag marker, review 16 to 11 and 54 / 4 / 7", () => {
   const good = {
     isAssetTag: true,
@@ -503,12 +726,16 @@ test("checkCorrectedPanel passes the expected corrected evidence and fails stale
   assert.equal(bad.find((check) => check.id === "correction_saved_hash").pass, false);
 });
 
-function passingSteps() {
+function passingSteps(options = {}) {
+  const { customPreview = false } = options;
   const checksFor = (step) => {
-    const ids = new Set(EXPECTATIONS.filter((expectation) => expectation.step === step).flatMap((expectation) => expectation.checks));
+    const ids = new Set(
+      activeExpectations({ customPreview })
+        .filter((expectation) => expectation.step === step)
+        .flatMap((expectation) => expectation.checks),
+    );
     return [...ids].map((id) => ({ id, pass: true, required: true, expected: "expected", observed: "observed" }));
   };
-  // Steps 1, 3, 4, 5, 6 and 7 carry the expected-outcome checks. Step 2 adds its own.
   return STEPS.map((meta) => ({
     ...meta,
     elapsedMs: 1000 * meta.step,
@@ -517,13 +744,78 @@ function passingSteps() {
     evidenceHash: null,
     checks: [
       ...checksFor(meta.step),
-      ...(meta.step === 2 ? [{ id: "baseline_totals", pass: true, required: true, expected: "e", observed: "o" }] : []),
-      ...(meta.step === 2 ? [{ id: "optional_extra", pass: false, required: false, expected: "e", observed: "o" }] : []),
+      ...(meta.step === 5 ? [{ id: "test_yourself_optional", pass: false, required: false, expected: "e", observed: "o" }] : []),
+      ...(meta.step === 9 ? [{ id: "withdrawn_label", pass: false, required: false, expected: "e", observed: "o" }] : []),
     ],
     notes: [],
     refusals: [],
   }));
 }
+
+test("STEPS follows the ten quickstart steps in docs/release/judge-guide-final.md", async () => {
+  assert.deepEqual(STEPS.map((step) => step.step), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(STEPS.map((step) => step.id), [
+    "open-configure",
+    "preview",
+    "guided-setup",
+    "open-look-back",
+    "draft-notice",
+    "first-refusal",
+    "approve-original",
+    "import-correction",
+    "stale-refusal-withdraw",
+    "reapprove-release",
+  ]);
+  const guide = await readFile(new URL("../../docs/release/judge-guide-final.md", import.meta.url), "utf8");
+  const quickstart = guide.slice(guide.indexOf("## Quickstart"), guide.indexOf("## If something goes wrong"));
+  const titles = [
+    "Install and open Configure.",
+    "Preview.",
+    "Run guided setup.",
+    "Open failed calibration.",
+    "Draft the notice.",
+    "See the first refusal.",
+    "Approve the original evidence.",
+    "Import the correction.",
+    "See the stale refusal and withdraw the draft.",
+    "Re-hold, approve and release.",
+  ];
+  let cursor = 0;
+  for (const title of titles) {
+    const at = quickstart.indexOf(title, cursor);
+    assert.ok(at >= cursor, `docs/release/judge-guide-final.md Quickstart is missing "${title}" in order`);
+    cursor = at + title.length;
+  }
+});
+
+test("activeExpectations gates the custom correction preview on its flag", () => {
+  const unflagged = activeExpectations();
+  assert.equal(unflagged.length, EXPECTATIONS.length - 1);
+  assert.ok(!unflagged.some((expectation) => expectation.id === "custom_correction_preview"));
+  const flagged = activeExpectations({ customPreview: true });
+  assert.equal(flagged.length, EXPECTATIONS.length);
+  assert.ok(flagged.some((expectation) => expectation.id === "custom_correction_preview"));
+  for (const id of [
+    "configure_open",
+    "guide_previews",
+    "setup_ready",
+    "baseline_look_back",
+    "draft_notice",
+    "initial_release_refused",
+    "original_approval",
+    "two_reading_correction",
+    "stale_release_refused",
+    "draft_withdrawn",
+    "post_withdrawal_refused",
+    "renewed_approval",
+    "release_succeeds",
+    "preview_july_14",
+  ]) {
+    assert.ok(flagged.some((expectation) => expectation.id === id), `missing expectation ${id}`);
+  }
+  assert.ok(EXPECTATIONS.find((expectation) => expectation.id === "initial_release_refused").checks.includes("first_refusal_status_unchanged"));
+  assert.ok(EXPECTATIONS.find((expectation) => expectation.id === "post_withdrawal_refused").checks.includes("post_withdrawal_status_unchanged"));
+});
 
 test("stepStatus requires every required check and treats optional checks as warnings", () => {
   assert.equal(stepStatus({ checks: [{ id: "a", pass: true, required: true }] }), "PASS");
@@ -533,20 +825,28 @@ test("stepStatus requires every required check and treats optional checks as war
   assert.equal(stepStatus({ checks: [{ id: "a", pass: true }], error: "boom" }), "FAIL");
 });
 
-test("compareExpectations maps checks to the expected outcomes", () => {
+test("compareExpectations maps checks to the expected outcomes and gates the custom preview", () => {
   const steps = passingSteps();
   const expectations = compareExpectations(steps);
-  assert.equal(expectations.length, EXPECTATIONS.length);
+  assert.equal(expectations.length, EXPECTATIONS.length - 1);
   assert.ok(expectations.every((expectation) => expectation.pass));
-  steps[3].checks.find((check) => check.id === "correction_preview").pass = false;
+  assert.ok(!expectations.some((expectation) => expectation.id === "custom_correction_preview"));
+  steps[7].checks.find((check) => check.id === "correction_preview").pass = false;
   const failed = compareExpectations(steps).find((expectation) => expectation.id === "two_reading_correction");
   assert.equal(failed.pass, false);
   assert.equal(failed.parts.find((part) => part.id === "correction_preview").pass, false);
   const missing = compareExpectations([{ step: 1, checks: [] }]);
   assert.ok(missing.every((expectation) => !expectation.pass));
+  const flagged = passingSteps({ customPreview: true });
+  flagged[1].checks.find((check) => check.id === "custom_correction_preview").pass = false;
+  const withFlag = compareExpectations(flagged, { customPreview: true });
+  assert.equal(withFlag.length, EXPECTATIONS.length);
+  assert.equal(withFlag.find((expectation) => expectation.id === "custom_correction_preview").pass, false);
+  assert.equal(withFlag.find((expectation) => expectation.id === "guide_previews").pass, true);
 });
 
-test("buildSummary passes only when all seven steps and every expectation pass", () => {
+test("buildSummary passes only when all ten steps and every active expectation pass", () => {
+  const timing = { linkOpenedAt: 1000, firstVerdictAt: 13400, firstRefusalAt: 26000 };
   const summary = buildSummary({
     candidateCommit: "abc123",
     startedAt: "2026-12-19T10:00:00.000Z",
@@ -555,20 +855,33 @@ test("buildSummary passes only when all seven steps and every expectation pass",
     releaseStatus: "Done",
     steps: passingSteps(),
     playwright: "playwright-core",
+    timing,
   });
   assert.equal(summary.outcome, "PASS");
   assert.equal(summary.candidateCommit, "abc123");
   assert.equal(summary.elapsedMs, 60000);
-  assert.equal(summary.steps.length, 7);
+  assert.equal(summary.steps.length, 10);
   assert.ok(summary.steps.every((step) => step.status === "PASS"));
+  assert.equal(summary.timing.linkToVerdictMs, 12400);
+  assert.equal(summary.timing.linkToFirstRefusalMs, 25000);
+  assert.equal(summary.customPreview, false);
 
   const broken = passingSteps();
-  broken[5].checks.find((check) => check.id === "release_succeeds").pass = false;
+  broken[9].checks.find((check) => check.id === "release_succeeds").pass = false;
   const failed = buildSummary({ candidateCommit: "abc123", startedAt: null, finishedAt: null, siteMasked: "ac*******", releaseStatus: "Done", steps: broken });
   assert.equal(failed.outcome, "FAIL");
-  assert.equal(failed.steps[5].status, "FAIL");
+  assert.equal(failed.steps[9].status, "FAIL");
   assert.equal(failed.expectations.find((expectation) => expectation.id === "release_succeeds").pass, false);
   assert.equal(failed.expectations.find((expectation) => expectation.id === "renewed_approval").pass, true);
+
+  const withCustom = passingSteps({ customPreview: true });
+  withCustom[1].checks.find((check) => check.id === "custom_correction_preview").pass = false;
+  const flagged = buildSummary({ candidateCommit: "abc123", startedAt: null, finishedAt: null, siteMasked: "ac*******", releaseStatus: "Done", steps: withCustom, customPreview: true });
+  assert.equal(flagged.outcome, "FAIL");
+  assert.equal(flagged.customPreview, true);
+  assert.equal(flagged.expectations.find((expectation) => expectation.id === "custom_correction_preview").pass, false);
+  const unflagged = buildSummary({ candidateCommit: "abc123", startedAt: null, finishedAt: null, siteMasked: "ac*******", releaseStatus: "Done", steps: passingSteps({ customPreview: true }), customPreview: true });
+  assert.equal(unflagged.outcome, "PASS");
 });
 
 test("buildSummary pads missing steps and respects fatal errors", () => {
@@ -583,9 +896,10 @@ test("buildSummary pads missing steps and respects fatal errors", () => {
   });
   assert.equal(summary.outcome, "FAIL");
   assert.equal(summary.fatalError, "selector not found");
-  assert.equal(summary.steps.length, 7);
+  assert.equal(summary.steps.length, 10);
   assert.equal(summary.steps[2].status, "FAIL");
   assert.equal(summary.steps[2].error, "Step not run.");
+  assert.equal(summary.timing, null);
   const clean = buildSummary({
     candidateCommit: "abc123",
     startedAt: null,
@@ -597,7 +911,7 @@ test("buildSummary pads missing steps and respects fatal errors", () => {
   assert.equal(clean.outcome, "FAIL");
 });
 
-test("renderSummaryMarkdown shows PASS/FAIL per step and expectation, and no em or en dashes", () => {
+test("renderSummaryMarkdown shows PASS/FAIL per step, timing marks and expectations, and no em or en dashes", () => {
   const summary = buildSummary({
     candidateCommit: "deadbeef",
     startedAt: "2026-12-19T10:00:00.000Z",
@@ -605,29 +919,33 @@ test("renderSummaryMarkdown shows PASS/FAIL per step and expectation, and no em 
     siteMasked: "ac*******",
     releaseStatus: "Done",
     steps: passingSteps(),
+    timing: { linkOpenedAt: 1000, firstVerdictAt: 13400, firstRefusalAt: 26000 },
   });
-  summary.refusals.push({ step: 3, classification: "validator", message: "Release requirements are outstanding.", outcome: "refused", statusAfter: "To Do" });
+  summary.refusals.push({ step: 6, classification: "validator", message: "Release requirements are outstanding.", outcome: "refused", statusAfter: "To Do" });
   const markdown = renderSummaryMarkdown(summary);
   assert.match(markdown, /^# Containment judge rehearsal summary/);
   assert.match(markdown, /Outcome: \*\*PASS\*\*/);
   assert.match(markdown, /Candidate commit: `deadbeef`/);
-  assert.match(markdown, /\| 1 \| Configure \| \*\*PASS\*\* \|/);
-  assert.match(markdown, /\| 7 \| Preview 14 July \| \*\*PASS\*\* \|/);
-  assert.match(markdown, /\| 1 \| \*\*PASS\*\* \| setup_rail: PASS observed/);
-  assert.match(markdown, /Step 3: \*\*validator\*\* - Release requirements are outstanding\./);
+  assert.match(markdown, /Link to verdict: 12\.4 s/);
+  assert.match(markdown, /Link to first refusal: 25\.0 s/);
+  assert.match(markdown, /\| 1 \| Install and open Configure \| \*\*PASS\*\* \|/);
+  assert.match(markdown, /\| 2 \| Preview the investigation and correction \| \*\*PASS\*\* \|/);
+  assert.match(markdown, /\| 6 \| See the first refusal \| \*\*PASS\*\* \|/);
+  assert.match(markdown, /\| 10 \| Re-hold, approve and release \| \*\*PASS\*\* \|/);
+  assert.match(markdown, /\| 1 \| \*\*PASS\*\* \| configure_open: PASS observed/);
+  assert.match(markdown, /Step 6: \*\*validator\*\* - Release requirements are outstanding\./);
   assert.ok(!markdown.includes("atlassian.net"));
   assert.ok(!markdown.includes("\u2014"));
   assert.ok(!markdown.includes("\u2013"));
   const failed = structuredClone(summary);
-  failed.steps[2].status = "FAIL";
-  failed.steps[2].error = "Release was not refused";
+  failed.steps[1].status = "FAIL";
+  failed.steps[1].error = "Preview did not render";
   failed.outcome = "FAIL";
   const failedMarkdown = renderSummaryMarkdown(failed);
   assert.match(failedMarkdown, /Outcome: \*\*FAIL\*\*/);
-  assert.match(failedMarkdown, /\| 3 \| Approve the original hold \| \*\*FAIL\*\*/);
-  assert.match(failedMarkdown, /Error: Release was not refused/);
+  assert.match(failedMarkdown, /\| 2 \| Preview the investigation and correction \| \*\*FAIL\*\*/);
+  assert.match(failedMarkdown, /Error: Preview did not render/);
 });
-
 test("selectors map is well formed and carries the labels read from source", async () => {
   const { selectors, routes } = await import("./selectors.mjs");
   const valid = (matcher) =>
