@@ -183,6 +183,7 @@ export function App({
   const saving = useRef(false);
   const navigating = useRef(false);
   const pendingInvalidation = useRef(false);
+  const lotWrite = useRef<{ saving: boolean; confirm?: (next?: PanelData) => void }>();
   const requestId = useRef(0);
   const active = useRef(true);
   const saveOrigin = useRef<Element | null>(null);
@@ -493,6 +494,7 @@ export function App({
           previous?.savedRevision === next.revision ? previous : undefined,
         );
       onLoaded?.(next);
+      if (!pendingInvalidation.current) lotWrite.current?.confirm?.(next as PanelData);
       setData(next);
       setError("");
       const expectedOnset = onsetToConfirm.current;
@@ -584,6 +586,7 @@ export function App({
           if (mode === "panel") {
             clearContainment();
             setStatus(undefined);
+            if (!pendingInvalidation.current) lotWrite.current?.confirm?.();
           }
           setError(message);
         }
@@ -600,6 +603,7 @@ export function App({
     if (mode === "panel") {
       clearContainment();
       setStatus(undefined);
+      if (!pendingInvalidation.current) lotWrite.current?.confirm?.();
     }
     setError(message);
   }
@@ -733,6 +737,12 @@ export function App({
     return () => {
       active.current = false;
       requestId.current++;
+      if (lotWrite.current?.saving) {
+        saving.current = false;
+        pendingInvalidation.current = false;
+        setPendingAction("");
+      }
+      lotWrite.current = undefined;
       clearRetryTimer();
       retryAttempt.current = 0;
       if (stop) void stop().catch(unavailable);
@@ -983,6 +993,8 @@ export function App({
     const lot = panel?.lotContext;
     const source = lot?.sources.find(({ issueId }) => issueId === calibrationIssueId);
     if (!lot?.revision || !source) return;
+    const operation: NonNullable<typeof lotWrite.current> = { saving: true };
+    lotWrite.current = operation;
     saving.current = true;
     requestId.current++;
     setLoading(false);
@@ -994,19 +1006,30 @@ export function App({
           : `Clearing stale hold on ${lot.lotId}…`,
     );
     const clearing = action === "clearStaleHold";
-    const announce = (next: PanelData) => {
+    const announce = (next?: PanelData) => {
+      operation.confirm = undefined;
+      if (!next) {
+        setStatus({ message: clearing ? PLATFORM_WRITE_ERROR
+          : "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot." });
+        return;
+      }
       keepRowInView(lot.lotId, calibrationIssueId);
       const nextLot = next.lotContext;
       const after = nextLot?.sources.find(({ issueId }) => issueId === calibrationIssueId);
+      const sameLot = nextLot?.lotId === lot.lotId;
+      if (sameLot && nextLot.revision && nextLot.revision !== lot.revision) {
+        setStatus({ message: "The evidence changed. Review the refreshed lot." });
+        return;
+      }
+      const sameRevision = sameLot && nextLot.revision === lot.revision;
       if (clearing) {
-        const cleared = nextLot?.lotId === lot.lotId && nextLot.revision === lot.revision && !after?.heldSource;
+        const cleared = sameRevision && !after?.heldSource;
         setStatus({ message: !cleared ? PLATFORM_WRITE_ERROR : nextLot.held
           ? "Stale hold cleared. Another cause still holds this lot."
           : "Stale hold cleared. No hold remains on this lot." });
         return;
       }
-      if (nextLot?.lotId !== lot.lotId || nextLot.revision !== lot.revision ||
-          !nextLot.held || !after?.heldSource || after.hash !== source.hash) {
+      if (!sameRevision || !nextLot.held || !after?.heldSource || after.hash !== source.hash) {
         setStatus({ message: PLATFORM_WRITE_ERROR });
         return;
       }
@@ -1023,7 +1046,6 @@ export function App({
     };
     setError("");
     setStatus(undefined);
-    let confirmed = false;
     try {
       await client.request(action, {
         lotId: lot.lotId,
@@ -1031,37 +1053,27 @@ export function App({
         ...(action === "clearStaleHold" ? {} : { hash: source.hash }),
         revision: lot.revision,
       });
-      confirmed = true;
+      if (lotWrite.current !== operation) return;
       await publish();
+      if (lotWrite.current !== operation) return;
+      operation.confirm = announce;
       pendingInvalidation.current = false;
-      const next = (await load({
-        preserveStatus: true,
-        keepContainment: true,
-        onLoaded: (loaded) => {
-          if (!pendingInvalidation.current) announce(loaded as PanelData);
-        },
-      })) as PanelData | undefined;
-      if (next || pendingInvalidation.current) return;
-      if (retryTimer.current === undefined)
-        setStatus({
-          message: clearing
-            ? PLATFORM_WRITE_ERROR
-            : "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.",
-        });
+      await load({ keepContainment: true });
     } catch (problem: unknown) {
+      if (lotWrite.current !== operation) return;
       clearContainment();
       setError(
         `${problem instanceof Error ? problem.message : "The lot action could not be confirmed."} Refresh this lot before trying again.`,
       );
     } finally {
-      saving.current = false;
-      setPendingAction("");
-      if (pendingInvalidation.current) {
-        pendingInvalidation.current = false;
-        if (!confirmed) invalidate();
-        else void load({ preserveStatus: true, keepContainment: true }).then((next) => {
-          if (next) keepRowInView(lot.lotId, calibrationIssueId);
-        });
+      if (lotWrite.current === operation) {
+        operation.saving = false;
+        saving.current = false;
+        setPendingAction("");
+        if (pendingInvalidation.current) {
+          pendingInvalidation.current = false;
+          invalidate();
+        }
       }
     }
   }
