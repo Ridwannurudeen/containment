@@ -402,8 +402,12 @@ section.tabpanel {
 .timeline-instrument > strong {
   font-size: 13px;
 }
+.timeline {
+  max-width: 100%;
+}
 .timeline-track {
   position: relative;
+  max-width: 100%;
   border-bottom: 1px solid var(--line);
   min-height: 44px;
   margin-bottom: 4px;
@@ -546,7 +550,8 @@ tbody th {
 .interval-strip {
   display: grid;
   gap: 4px;
-  max-width: 760px;
+  max-width: min(100%, 760px);
+  min-width: 0;
   margin: 20px 0 0;
 }
 .interval-strip figcaption {
@@ -574,6 +579,7 @@ tbody th {
 .strip-track {
   position: relative;
   height: 28px;
+  max-width: 100%;
 }
 .strip-zone {
   position: absolute;
@@ -776,6 +782,8 @@ summary {
   font-weight: 400;
 }
 .control-chart {
+  max-width: 100%;
+  min-width: 0;
   margin: 24px 0 0;
 }
 .control-chart figcaption {
@@ -784,7 +792,8 @@ summary {
 .control-chart svg {
   display: block;
   width: 100%;
-  max-width: 760px;
+  max-width: min(100%, 760px);
+  height: auto;
   margin-block: 12px;
   overflow: visible;
 }
