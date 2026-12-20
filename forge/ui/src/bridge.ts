@@ -12,6 +12,7 @@ import {
   type Client,
 } from "./client.ts";
 import { attachRecord } from "./impact-record.ts";
+import { PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError } from "./platform-reply.ts";
 
 type Reply<T> =
   | { ok: true; value: T }
@@ -24,6 +25,7 @@ type Reply<T> =
 const CHANNEL = "asfound-notebook";
 const options = { contextOverrides: [Jira.Project] };
 const MEASUREMENT_REPLY_TIMEOUT_MS = 30_000;
+const READ_REQUEST = /Snapshot$|^(?:stored|whatIf|onset|preview|list|openC)/;
 
 export const client: Client = {
   async request<T>(
@@ -50,7 +52,11 @@ export const client: Client = {
         clearTimeout(timeout);
       }
     } else {
-      response = await request;
+      response = await request.catch(() => {
+        throw new PlatformReplyError(
+          READ_REQUEST.test(name) ? PLATFORM_READ_ERROR : PLATFORM_WRITE_ERROR,
+        );
+      });
     }
     const reply = "body" in response ? response.body : response;
     if (!reply.ok) {

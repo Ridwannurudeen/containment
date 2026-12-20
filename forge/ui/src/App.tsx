@@ -24,6 +24,7 @@ import {
   type Client,
 } from "./client.ts";
 import { Lab } from "./Lab.tsx";
+import { PLATFORM_READ_ERROR } from "./platform-reply.ts";
 import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { needsReview, reviewChange } from "./lookback.ts";
 import { ReleaseBlockers } from "./ReleaseBlockers.tsx";
@@ -228,6 +229,16 @@ export function App({
           : loading
             ? loadMessage
             : status?.message));
+
+  useEffect(() => {
+    if (data || !loading || autoRetrying || storageWait) return;
+    const timer = setTimeout(
+      setStorageWait,
+      8000,
+      "Still loading. The first open after install or an update can take up to 30 seconds.",
+    );
+    return () => clearTimeout(timer);
+  }, [data, loading, autoRetrying, storageWait]);
 
   useEffect(() => {
     if (busy || (status?.savedRevision === undefined && !reconcilingMeasurements))
@@ -534,7 +545,8 @@ export function App({
         }
         const message = loadFailure(problem, mode);
         const delay =
-          mode === "panel" && message === PANEL_BUSY_RETRY_MESSAGE
+          message === PLATFORM_READ_ERROR ||
+          (mode === "panel" && message === PANEL_BUSY_RETRY_MESSAGE)
             ? PANEL_RETRY_DELAYS[retryAttempt.current]
             : undefined;
         if (delay !== undefined) {

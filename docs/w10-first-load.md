@@ -42,7 +42,7 @@ A rejected `invoke` is wrapped in `PlatformReplyError` with fixed text in `forge
 - Reads: `Forge did not return a reply. This can happen on the first open after install or an update.`
 - Writes and actions: `Forge did not confirm this action. Refresh to see whether it finished before trying again.`
 
-`saveMeasurements` keeps `MeasurementSaveOutcomeUnknown` for every rejection and its 30 s timeout. A reply with `ok: false` keeps its existing text and is not wrapped. Read names in the bridge are snapshot, evidence, preview and context requests (`panelSnapshot`, `labSnapshot`, `storedEvidence`, `whatIf`, `onsetCandidates`, `previewAmendment`, `previewCase`, `previewCaseAmendment`, `listCases`, `openCase`, `openCaseReview`, `investigationContext`). Everything else uses the write sentence. Admin reads are `bootstrap`, `projectDetails`, `preflightWorkflow`, `previewInvestigation`; everything else uses the write sentence.
+`saveMeasurements` keeps `MeasurementSaveOutcomeUnknown` for every rejection and its 30 s timeout. A reply with `ok: false` keeps its existing text and is not wrapped. In the bridge, a read request is one whose name ends with `Snapshot` (`panelSnapshot`, `labSnapshot`) or begins with `stored`, `whatIf`, `onset`, `preview`, `list` or `openC` (`storedEvidence`, `whatIf`, `onsetCandidates`, `previewAmendment`, `previewCase`, `previewCaseAmendment`, `listCases`, `openCase`, `openCaseReview`); every other request uses the write sentence. In admin, reads begin with `boot`, `proj`, `preflight` or `preview` (`bootstrap`, `projectDetails`, `preflightWorkflow`, `previewInvestigation`); every other request uses the write sentence.
 
 ## Automatic retry for reads only
 
@@ -83,11 +83,28 @@ Read order is not changed.
 
 ## UI budget
 
-Cap for this lane: +450 gzip bytes. The new UI text is one read sentence, one write sentence, the slow-load line and the small retry/state logic. Final measured growth is recorded in the commit message.
+Cap for this lane: +450 gzip bytes. The new UI text is one read sentence, one write sentence, the slow-load line and the small retry/state logic. Final measured growth: 433 gzip bytes (`193,725` baseline to `194,158` on Node 24.22.3, zlib level 9). `check:ui-budget` passes 1,243 bytes under its budget.
 
 ## Judge guide strings
 
-Every string the judge guide (`docs/release/judge-guide-final.md`) quotes still exists verbatim; the grep below covers each backticked UI string in that guide after this lane's edits.
+Every string the judge guide (`docs/release/judge-guide-final.md`) quotes in its `If you see X` table still exists verbatim. Grep over `forge/src`, `forge/ui/src`, `forge/static/admin.ts`, `forge/static/index.html` and `shared` after this lane's edits:
+
+```
+OK  Preparing lab storage for first use:                                   forge/src/database.ts:473, forge/src/index.ts:620
+OK  steps are ready. Retry continues setup.                                forge/src/database.ts:473
+OK  Finishing lab storage setup. Retry continues setup.                    forge/src/database.ts:474
+OK  Retrying in                                                            forge/ui/src/App.tsx:647, forge/static/admin.ts:515
+OK  Updating evidence…                                                     forge/ui/src/App.tsx:228
+OK  This workflow is read-only.                                            forge/src/workflow.ts:526
+OK  Statuses in this workflow (Done-category first):                       forge/src/workflow.ts:636
+OK  No sample lab is set up                                                forge/ui/src/App.tsx:1267, forge/ui/src/Lab.tsx:496
+OK  A Jira admin opens Apps > Manage apps > Containment > Configure and chooses Run guided setup. To use your own records, open Import case below.  forge/ui/src/Lab.tsx:28
+OK  Rovo access is not checked here. The investigation opens in Lab with Jira access.  forge/src/setup.ts:191
+OK  Teamwork Graph returned nothing, possibly because consent is missing.  forge/ui/src/Panel.tsx:320
+OK  Containment is not set up yet. A Jira admin can finish setup in Apps > Manage apps > Containment > Configure.  forge/src/service.ts:154
+```
+
+The templated workflow fragments (`has no status named`, `has no statuses named`, `and N more`) stay in `forge/src/workflow.ts:625`, which this lane did not touch.
 
 ## Files
 
@@ -98,4 +115,5 @@ Every string the judge guide (`docs/release/judge-guide-final.md`) quotes still 
 - `forge/ui/src/App.tsx`: read retry on `PlatformReplyError` for panel and Lab; 8 s slow-load line.
 - `forge/test/error-surface.test.ts`: resolver-level fixed sentences, plain error inventory tests, offline cost pin.
 - `forge/ui/test/bridge.test.ts`: bridge wrap, read/write sentences, `MeasurementSaveOutcomeUnknown` unchanged.
+- `forge/test/admin-ui.test.ts`: rejected Configure invoke assertions now expect the fixed write and read sentences.
 - `forge/ui/test/first-load.test.tsx`: end-to-end bridge plus App UI tests for retry, write no-retry, Lab retry and the slow-load line.

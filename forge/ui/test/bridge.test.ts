@@ -131,3 +131,42 @@ test("a storage pending bridge reply keeps its cooldown for the retry loop", asy
     });
   }
 });
+
+test("a rejected invoke is wrapped as a fixed read or write reply error", async () => {
+  const host = "HOST-ONLY upstream invocation crashed at /var/task/handler.js";
+  for (const name of [
+    "panelSnapshot",
+    "labSnapshot",
+    "storedEvidence",
+    "whatIf",
+    "onsetCandidates",
+    "previewAmendment",
+  ]) {
+    const client = fixture(async () => {
+      throw new Error(host);
+    });
+    await assert.rejects(client.request(name), (error: unknown) => {
+      const reply = error as { name?: unknown; message?: unknown };
+      assert.equal(reply.name, "PlatformReplyError");
+      assert.equal(
+        reply.message,
+        "Forge did not return a reply. This can happen on the first open after install or an update.",
+      );
+      return true;
+    });
+  }
+  for (const name of ["holdLot", "signRelease", "draftNotice", "saveRecord", "prepareStorage"]) {
+    const client = fixture(async () => {
+      throw new Error(host);
+    });
+    await assert.rejects(client.request(name), (error: unknown) => {
+      const reply = error as { name?: unknown; message?: unknown };
+      assert.equal(reply.name, "PlatformReplyError");
+      assert.equal(
+        reply.message,
+        "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+      );
+      return true;
+    });
+  }
+});

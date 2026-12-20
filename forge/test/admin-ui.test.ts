@@ -1031,9 +1031,9 @@ for (const [name, id] of [
     assert.deepEqual(observed, [{ hidden: true, count: 0 }]);
     assert.equal(f.results.hidden, true);
     assert.equal(f.results.children.length, 0);
-    assert.match(
+    assert.equal(
       f.document.getElementById("error")!.textContent!,
-      /Connection interrupted/,
+      "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
     );
   });
 
@@ -1076,7 +1076,10 @@ test("a reset interrupted after deleting a batch cannot retain passed diagnostic
   assert.equal(f.results.hidden, true);
   assert.equal(f.results.children.length, 0);
   assert.equal(f.document.getElementById("problem")!.hidden, false);
-  assert.match(f.document.getElementById("error")!.textContent!, /Connection interrupted after deletion/);
+  assert.equal(
+    f.document.getElementById("error")!.textContent!,
+    "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+  );
   assert.match(f.document.getElementById("sample-state")!.textContent!, /15 sample records remain/);
   for (const id of ["create", "run", "open-failure"])
     assert.equal((f.document.getElementById(id) as HTMLButtonElement).disabled, true, id);
@@ -2848,4 +2851,23 @@ test("Try the correction works when the release workflow preflight refuses setup
     [],
   );
   assert.equal(f.calls.filter((name) => name === "previewInvestigation").length, 1);
+});
+
+test("Configure shows the fixed read sentence when its first invoke rejects", async () => {
+  const f = await fixture(
+    true,
+    undefined,
+    {},
+    { count: 16, ready: true, id: "mass-v2" },
+    async (name) => {
+      if (name === "bootstrap")
+        throw new Error("HOST-ONLY bootstrap function timed out");
+      return undefined;
+    },
+  );
+  assert.equal(
+    f.document.getElementById("error")!.textContent!,
+    "Forge did not return a reply. This can happen on the first open after install or an update.",
+  );
+  assert.doesNotMatch(f.document.body.textContent!, /HOST-ONLY|timed out/);
 });

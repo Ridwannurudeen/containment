@@ -1,4 +1,5 @@
-import type { AppContext } from "@forge/api";
+import { FetchError, HttpError, isForgePlatformError, type AppContext } from "@forge/api";
+import { ForgeSQLAPIError } from "@forge/sql";
 import type { Database } from "./database.ts";
 import { JiraError, type Jira, type JiraIssue } from "./jira.ts";
 import type { OnsetCalibration, SiteSettings } from "./records.ts";
@@ -12,10 +13,41 @@ export class EvidenceUnavailable extends Error {
   }
 }
 
+export class UnexpectedReplyError extends Error {
+  constructor(kind: string) {
+    super(
+      `Containment stopped on an unexpected reply from Jira or storage (${kind}). Retry; if it repeats, open Configure and run Self-test.`,
+    );
+    this.name = "UnexpectedReplyError";
+  }
+}
+
+function unexpectedReplyClass(error: Error): string | undefined {
+  if (error instanceof TypeError) return "TypeError";
+  if (error instanceof SyntaxError) return "SyntaxError";
+  if (error instanceof RangeError) return "RangeError";
+  if (error instanceof ReferenceError) return "ReferenceError";
+  if (error instanceof EvalError) return "EvalError";
+  if (error instanceof URIError) return "URIError";
+  if (error instanceof AggregateError) return "AggregateError";
+  if (error instanceof DOMException) return "DOMException";
+  if (error instanceof ForgeSQLAPIError) return "ForgeSQLAPIError";
+  if (error.name === "ForgeSQLError") return "ForgeSQLError";
+  if (error instanceof FetchError || error instanceof HttpError)
+    return error.constructor.name;
+  if (isForgePlatformError(error))
+    return error.constructor.name === "Error" ? error.name : error.constructor.name;
+  return undefined;
+}
+
 export function evidenceError(error: unknown): unknown {
-  return error instanceof JiraError && error.status !== 429
-    ? new EvidenceUnavailable()
-    : error;
+  if (error instanceof JiraError && error.status !== 429)
+    return new EvidenceUnavailable();
+  if (error instanceof Error) {
+    const kind = unexpectedReplyClass(error);
+    if (kind) return new UnexpectedReplyError(kind);
+  }
+  return error;
 }
 
 export async function requireEvidenceBrowse(

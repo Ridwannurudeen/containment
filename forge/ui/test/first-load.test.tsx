@@ -1,0 +1,431 @@
+import assert from "node:assert/strict";
+import { afterEach, test, type TestContext } from "node:test";
+import { JSDOM } from "jsdom";
+import { build } from "esbuild";
+import type { Measurement, Model } from "../../../shared/engine.ts";
+import { SAMPLES, type SampleId } from "../../../shared/sample-lab.ts";
+import { compareAmendment } from "../../src/amend.ts";
+import { reportForCalibration } from "../../src/core.ts";
+import type { LabRecord } from "../../src/records.ts";
+import { sampleRecords } from "../../src/service.ts";
+import { App } from "../src/App.tsx";
+import type { Client } from "../src/client.ts";
+import { MODELS, type PanelData } from "../src/Panel.tsx";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://fictional.invalid",
+});
+class TestResizeObserver implements ResizeObserver {
+  constructor(private readonly callback: ResizeObserverCallback) {}
+  observe() {
+    this.callback(
+      [{ contentRect: { width: 600 } } as ResizeObserverEntry],
+      this,
+    );
+  }
+  unobserve() {}
+  disconnect() {}
+}
+Object.defineProperties(globalThis, {
+  window: { value: dom.window, configurable: true },
+  document: { value: dom.window.document, configurable: true },
+  navigator: { value: dom.window.navigator, configurable: true },
+  HTMLElement: { value: dom.window.HTMLElement, configurable: true },
+  FormData: { value: dom.window.FormData, configurable: true },
+  ResizeObserver: { value: TestResizeObserver, configurable: true },
+});
+const { cleanup, fireEvent, render, within, act } =
+  await import("@testing-library/react");
+afterEach(cleanup);
+
+const bridgeBundle = await build({
+  entryPoints: ["ui/src/bridge.ts"],
+  bundle: true,
+  write: false,
+  format: "iife",
+  globalName: "bridge",
+  plugins: [
+    {
+      name: "local-bridge",
+      setup(plugin) {
+        plugin.onResolve({ filter: /^@forge\/bridge(?:\/realtime)?$/ }, () => ({
+          path: "bridge",
+          namespace: "fixture",
+        }));
+        plugin.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+          contents:
+            "export const invoke = (...args) => __firstLoadInvoke(...args); export const router = {}; export const view = {}; export const requestJira = () => {}; export const requestTeamworkGraph = () => {}; export const Jira = { Project: 'project' }; export const realtime = {};",
+        }));
+      },
+    },
+  ],
+});
+const bridgeCode = bridgeBundle.outputFiles[0].text;
+
+type Invoke = (
+  name: string,
+  payload?: Record<string, unknown>,
+) => Promise<unknown>;
+
+function bridged(
+  app: ReturnType<typeof fixture>,
+  invoke: Invoke,
+): Client {
+  const bridge = new Function(
+    "__firstLoadInvoke",
+    `${bridgeCode}; return bridge.client;`,
+  )(invoke) as Client;
+  return {
+    ...app.client,
+    request: <T,>(name: string, payload?: Record<string, unknown>) =>
+      bridge.request<T>(name, payload),
+  };
+}
+
+async function flush() {
+  await act(async () => {
+    for (let index = 0; index < 32; index++) await Promise.resolve();
+  });
+}
+
+async function advance(t: TestContext, ms: number) {
+  await act(async () => {
+    t.mock.timers.tick(ms);
+    for (let index = 0; index < 32; index++) await Promise.resolve();
+  });
+}
+
+function fixture(sampleId: SampleId = "mass-v2") {
+  const sample = SAMPLES[sampleId];
+  const records = sampleRecords(sample).map((record, index) => ({
+    record,
+    issueId: String(10000 + index),
+    issueKey: `LAB-${index + 1}`,
+    ready: true,
+  }));
+  const flags = {
+    failRead: false,
+    failSave: false,
+    failNotify: false,
+    failWatch: false,
+    empty: false,
+    failContainment: false,
+    secondPerson: false,
+  };
+  const calls: { name: string; payload?: Record<string, unknown> }[] = [];
+  const watchers = new Set<() => void>();
+  const evidence: PanelData["evidence"] = [];
+  let version = 1;
+  const held = new Set<string>();
+  const signed = new Set<string>();
+  const notices = new Set<string>();
+  const measurements = sample.lab().measurements;
+  const failure = records.find(({ record }) => record.data.id === sample.failureId)!;
+  function snapshot(): PanelData {
+    const lab = sample.lab();
+    lab.instruments = records.flatMap(({ record }) =>
+      record.kind === "instrument" ? [record.data] : [],
+    );
+    lab.calibrations = records.flatMap(({ record }) =>
+      record.kind === "calibration" ? [record.data] : [],
+    );
+    lab.measurements = measurements;
+    const calibration = lab.calibrations.find(
+      (row) => row.id === sample.failureId,
+    )!;
+    const reports = Object.fromEntries(
+      MODELS.map((model) => [
+        model,
+        reportForCalibration(lab, calibration, model),
+      ]),
+    ) as Record<Model, ReturnType<typeof reportForCalibration>>;
+    return structuredClone({
+      revision: version.toString(16).padStart(64, "0"),
+      settings: {
+        projectId: "10000",
+        issueTypeId: "10001",
+        linkTypeId: "10002",
+        policy: "step",
+        writeBack: "system",
+        recordsMode: "jira",
+      },
+      lab,
+      records,
+      calibrationId: sample.failureId,
+      failures: [
+        { id: sample.failureId, issueId: failure.issueId, issueKey: failure.issueKey },
+      ],
+      report: flags.empty ? null : reports.step,
+      reports: flags.empty ? null : reports,
+      lookBacks: flags.empty
+        ? []
+        : [{ failureId: sample.failureId, report: reports.step }],
+      lots: records.flatMap(({ record, issueId, issueKey }) =>
+        record.kind === "lot"
+          ? [{ id: record.data.id, issueId, issueKey }]
+          : [],
+      ),
+      containment: {
+        holds: records.flatMap(({ record }) =>
+          record.kind === "lot"
+            ? [
+                {
+                  lotId: record.data.id,
+                  held: held.has(record.data.id),
+                  approved: signed.has(record.data.id),
+                  maySign:
+                    held.has(record.data.id) &&
+                    !signed.has(record.data.id) &&
+                    flags.secondPerson,
+                  ...(notices.has(record.data.id)
+                    ? { noticeIssueId: "99901", noticeIssueKey: "LAB-99" }
+                    : {}),
+                },
+              ]
+            : [],
+        ),
+      },
+      evidence,
+    });
+  }
+  const client: Client = {
+    async request<T>(
+      name: string,
+      payload?: Record<string, unknown>,
+    ): Promise<T> {
+      calls.push({ name, payload: structuredClone(payload) });
+      if (name === "onsetCandidates")
+        return { onsetCandidates: [], checkProposals: [] } as T;
+      if (["holdLot", "signRelease", "draftNotice"].includes(name)) {
+        if (flags.failContainment)
+          throw new Error("The evidence changed. Reload before continuing.");
+        const lotId = String(payload?.lotId);
+        if (name === "holdLot") held.add(lotId);
+        if (name === "signRelease") signed.add(lotId);
+        if (name === "draftNotice") notices.add(lotId);
+      }
+      if (name === "previewAmendment")
+        return compareAmendment(snapshot(), payload!.rows, new Map()) as T;
+      if (name.endsWith("Snapshot") && flags.failRead)
+        throw new Error("Jira permission denied. Check access and retry.");
+      if (name.startsWith("save")) {
+        if (flags.failSave)
+          throw new Error(
+            "Lab save interrupted. Reload and retry saving.",
+          );
+        if (payload?.revision !== snapshot().revision)
+          throw new Error("The lab changed. Reload before saving.");
+        if (name === "saveRecord") {
+          const record = payload.record as LabRecord;
+          records.find(
+            (entry) =>
+              entry.record.kind === record.kind &&
+              entry.record.data.id === record.data.id,
+          )!.record = structuredClone(record);
+        } else {
+          for (const row of payload.rows as Measurement[]) {
+            const index = measurements.findIndex(
+              (entry) => entry.id === row.id,
+            );
+            if (index < 0) measurements.push(row);
+            else measurements[index] = row;
+          }
+        }
+        version++;
+      }
+      return snapshot() as T;
+    },
+    async watch(onChange) {
+      if (flags.failWatch) throw new Error("Realtime unavailable");
+      watchers.add(onChange);
+      return async () => {
+        watchers.delete(onChange);
+      };
+    },
+    async notify() {
+      if (flags.failNotify) throw new Error("Realtime unavailable");
+      watchers.forEach((notify) => notify());
+    },
+    async openIssue(key) {
+      calls.push({ name: "openIssue", payload: { key } });
+    },
+    async openLab() {
+      calls.push({ name: "openLab" });
+    },
+  };
+  return {
+    client,
+    calls,
+    flags,
+    evidence,
+    snapshot,
+    watchers,
+    externalChange: () => {
+      version++;
+      watchers.forEach((notify) => notify());
+    },
+  };
+}
+
+const HOST_TEXT = "HOST-ONLY upstream function crashed at /var/task/handler.js";
+const READ_SENTENCE =
+  "Forge did not return a reply. This can happen on the first open after install or an update.";
+const WRITE_SENTENCE =
+  "Forge did not confirm this action. Refresh to see whether it finished before trying again.";
+const SLOW_SENTENCE =
+  "Still loading. The first open after install or an update can take up to 30 seconds.";
+
+test("a first panel open whose invoke rejects once retries by itself and renders without an error box", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const invoked: string[] = [];
+  const client = bridged(app, async (name, payload) => {
+    invoked.push(name);
+    if (
+      name === "panelSnapshot" &&
+      invoked.filter((entry) => entry === "panelSnapshot").length === 1
+    )
+      throw new Error(HOST_TEXT);
+    return { ok: true, value: await app.client.request(name, payload) };
+  });
+  const view = render(<App mode="panel" client={client} />);
+  try {
+    await flush();
+    assert.equal(invoked.filter((entry) => entry === "panelSnapshot").length, 1);
+    assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+    assert.ok(view.queryByRole("alert") === null);
+    await advance(t, 1999);
+    assert.equal(invoked.filter((entry) => entry === "panelSnapshot").length, 1);
+    await advance(t, 1);
+    assert.equal(invoked.filter((entry) => entry === "panelSnapshot").length, 2);
+    assert.ok(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+    assert.ok(view.queryByRole("alert") === null);
+    assert.doesNotMatch(view.container.textContent!, /HOST-ONLY|handler\.js/);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("a panel first open whose invoke rejects every time shows the fixed read sentence and never the host text", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const invoked: string[] = [];
+  const client = bridged(app, async (name) => {
+    invoked.push(name);
+    if (name === "panelSnapshot") throw new Error(HOST_TEXT);
+    return { ok: true, value: await app.client.request(name) };
+  });
+  const view = render(<App mode="panel" client={client} />);
+  try {
+    await flush();
+    await advance(t, 2000);
+    await advance(t, 4000);
+    await advance(t, 8000);
+    assert.equal(invoked.filter((entry) => entry === "panelSnapshot").length, 4);
+    const alert = view.getByRole("alert");
+    assert.equal(alert.querySelector("p")?.textContent, READ_SENTENCE);
+    assert.equal(alert.querySelector("p")?.textContent?.includes("TypeError"), false);
+    assert.doesNotMatch(view.container.textContent!, /HOST-ONLY|handler\.js/);
+    await advance(t, 20000);
+    assert.equal(invoked.filter((entry) => entry === "panelSnapshot").length, 4);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("a rejected holdLot shows the fixed write sentence and invoke is called exactly once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const invoked: string[] = [];
+  const client = bridged(app, async (name, payload) => {
+    invoked.push(name);
+    if (name === "holdLot") throw new Error(HOST_TEXT);
+    return { ok: true, value: await app.client.request(name, payload) };
+  });
+  const view = render(<App mode="panel" client={client} />);
+  try {
+    await flush();
+    const row = view.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Hold lot GP-26Q4" }));
+    await flush();
+    assert.equal(invoked.filter((entry) => entry === "holdLot").length, 1);
+    const alert = within(row).getByRole("alert");
+    assert.match(alert.textContent!, new RegExp(WRITE_SENTENCE.replace(/[.]/g, "\\.")));
+    assert.doesNotMatch(view.container.textContent!, /HOST-ONLY|handler\.js/);
+    await advance(t, 20000);
+    assert.equal(
+      invoked.filter((entry) => entry === "holdLot").length,
+      1,
+      "a rejected write is never retried automatically",
+    );
+    assert.ok(view.queryByText(/Held ·/) === null);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("a Lab first open whose invoke rejects once retries by itself like the panel", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const invoked: string[] = [];
+  const client = bridged(app, async (name, payload) => {
+    invoked.push(name);
+    if (
+      name === "labSnapshot" &&
+      invoked.filter((entry) => entry === "labSnapshot").length === 1
+    )
+      throw new Error(HOST_TEXT);
+    return { ok: true, value: await app.client.request(name, payload) };
+  });
+  const view = render(<App mode="lab" client={client} />);
+  try {
+    await flush();
+    assert.equal(invoked.filter((entry) => entry === "labSnapshot").length, 1);
+    assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+    assert.ok(view.queryByRole("alert") === null);
+    await advance(t, 1999);
+    assert.equal(invoked.filter((entry) => entry === "labSnapshot").length, 1);
+    await advance(t, 1);
+    assert.equal(invoked.filter((entry) => entry === "labSnapshot").length, 2);
+    assert.ok(view.getByRole("tab", { name: "Look-back" }));
+    assert.ok(view.queryByRole("alert") === null);
+    assert.doesNotMatch(view.container.textContent!, /HOST-ONLY|handler\.js/);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("the slow-load line appears after 8 s with no data and disappears when data arrives", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  let finish: ((value: unknown) => void) | undefined;
+  const client: Client = {
+    ...app.client,
+    request: <T,>() =>
+      new Promise<T>((resolve) => {
+        finish = (value) => resolve(value as T);
+      }),
+  };
+  const view = render(<App mode="panel" client={client} />);
+  try {
+    await flush();
+    assert.equal(view.getByRole("status").textContent, "Loading Look-back…");
+    await advance(t, 7999);
+    assert.equal(view.getByRole("status").textContent, "Loading Look-back…");
+    await advance(t, 1);
+    assert.equal(view.getByRole("status").textContent, SLOW_SENTENCE);
+    assert.ok(view.queryByRole("alert") === null);
+    await act(async () => finish!(app.snapshot()));
+    await flush();
+    assert.ok(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+    assert.doesNotMatch(view.getByRole("status").textContent!, /Still loading/);
+    assert.ok(view.queryByRole("alert") === null);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});

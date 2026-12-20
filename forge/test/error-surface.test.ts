@@ -1,0 +1,762 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import type { Request } from "@forge/resolver";
+import { FetchError, ProxyRequestError } from "@forge/api";
+import { ForgeSQLAPIError } from "@forge/sql";
+import { createAgentActions } from "../src/actions.ts";
+import { createAmendmentPreview } from "../src/amend.ts";
+import {
+  ContainmentService,
+  FIXTURE_HOLD_LOT,
+} from "../src/containment.ts";
+import {
+  Database,
+  type SqlAdapter,
+  type SqlMigration,
+  type SqlValue,
+} from "../src/database.ts";
+import {
+  createAdminResolver,
+  createLabResolver,
+  createReleaseValidator,
+} from "../src/index.ts";
+import {
+  Jira,
+  type JiraIssue,
+  type JiraTransport,
+} from "../src/jira.ts";
+import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
+import { LabService } from "../src/service.ts";
+import { SetupSelfTest } from "../src/setup.ts";
+import { SAMPLES } from "../../shared/sample-lab.ts";
+
+const SITE = "site-judge-integration";
+const PROJECT_ID = "10000";
+const ISSUE_TYPE_ID = "10001";
+const LINK_TYPE_ID = "10002";
+const RELEASED_STATUS_ID = "10003";
+const MEMBER = "account-member";
+const SIGNER = "account-signer";
+const NOW = "2026-11-18T10:00:00.000Z";
+class MemorySql implements SqlAdapter {
+  readonly db = new DatabaseSync(":memory:");
+  readonly migrations = new Set<string>();
+  now = 1_800_000_000;
+  statements = 0;
+  ddl = 0;
+
+  constructor() {
+    this.db.function("UNIX_TIMESTAMP", () => this.now);
+  }
+
+  async migrate(
+    migrations: readonly SqlMigration[],
+    proceed: () => boolean,
+  ): Promise<number> {
+    for (const migration of migrations) {
+      if (this.migrations.has(migration.name)) continue;
+      if (!proceed()) break;
+      this.ddl += 1;
+      const column = /^ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+) /.exec(
+        migration.statement,
+      );
+      if (
+        !column ||
+        !this.db
+          .prepare(`PRAGMA table_info(${column[1]})`)
+          .all()
+          .some((row) => row.name === column[2])
+      ) {
+        this.db.exec(
+          migration.statement
+            .replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE (")
+            .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"),
+        );
+      }
+      this.migrations.add(migration.name);
+    }
+    return migrations.filter((m) => !this.migrations.has(m.name)).length;
+  }
+
+  async execute(
+    statement: string,
+    parameters: SqlValue[],
+  ): Promise<{ rows: unknown }> {
+    this.statements += 1;
+    if (statement === "SELECT name FROM __migrations")
+      return { rows: [...this.migrations].map((name) => ({ name })) };
+    const table = /(?:FROM|INTO) (asfound_schema|asfound_release_guards|asfound_settings)\b/.exec(
+      statement,
+    )?.[1];
+    if (
+      table &&
+      !this.db
+        .prepare("SELECT name FROM sqlite_master WHERE name = ?")
+        .get(table)
+    ) {
+      throw new ForgeSQLAPIError(
+        { status: 400, statusText: "Bad Request" },
+        {
+          code: "SQL_EXECUTION_ERROR",
+          message: "Table does not exist",
+          context: {
+            debug: { code: "ER_NO_SUCH_TABLE", errno: 1146, sqlState: "42S02" },
+          },
+        },
+      );
+    }
+    const translated = statement
+      .replace("INSERT IGNORE INTO", "INSERT OR IGNORE INTO")
+      .replace("ON DUPLICATE KEY UPDATE", "ON CONFLICT DO UPDATE SET")
+      .replace(/VALUES\((\w+)\)/g, "excluded.$1");
+    const handle = this.db.prepare(translated);
+    const rows = translated.startsWith("UPDATE asfound_imported_cases")
+      ? { affectedRows: Number(handle.run(...parameters).changes) }
+      : handle.all(...parameters);
+    return { rows };
+  }
+}
+
+type FakeIssue = JiraIssue & {
+  _comments: Array<{ id: string; author: { accountId: string }; body: unknown; created: string; updated: string }>;
+  _props: Map<string, unknown>;
+};
+
+export function createWorld() {
+  const sql = new MemorySql();
+  let jiraRequests = 0;
+  let appRequests = 0;
+  let userRequests = 0;
+  const paths: string[] = [];
+  const db = new Database(sql);
+  const issues = new Map<string, FakeIssue>();
+  let nextId = 60000;
+  let nextCommentId = 95000;
+  let currentActor = "account-admin";
+  let failCreateAfter: number | undefined;
+  let createdCount = 0;
+  let validateRelease: ReturnType<typeof createReleaseValidator>;
+
+  const json = (status: number, body: unknown) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(),
+    text: async () => (body === undefined ? "" : JSON.stringify(body)),
+  });
+
+  const makeTransport = (asApp: boolean): JiraTransport => async (path, init = { method: "GET", headers: {} }) => {
+    jiraRequests += 1;
+    if (asApp) appRequests += 1;
+    else userRequests += 1;
+    const method = (init.method ?? "GET").toUpperCase();
+    paths.push(`${asApp ? "app" : "user"} ${method} ${path}`);
+    const actor = asApp ? "app-asfound" : currentActor;
+    const body = init.body ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+
+    if (path === "/rest/api/3/myself") {
+      return json(200, {
+        accountId: actor,
+        accountType: asApp ? "app" : "atlassian",
+      });
+    }
+    if (path.startsWith("/rest/api/3/mypermissions?")) {
+      const url = new URL(`https://example.test${path}`);
+      const perms = (url.searchParams.get("permissions") ?? "").split(",").filter(Boolean);
+      const result: Record<string, { havePermission: boolean }> = {};
+      for (const p of perms) {
+        result[p] = {
+          havePermission: p === "ADMINISTER" ? actor === "account-admin" || asApp : true,
+        };
+      }
+      return json(200, { permissions: result });
+    }
+    if (path.startsWith("/rest/api/3/project/search")) {
+      return json(200, {
+        isLast: true,
+        values: [{ id: PROJECT_ID, key: "LAB", name: "Lab", projectTypeKey: "software" }],
+      });
+    }
+    if (path === `/rest/api/3/project/${PROJECT_ID}`) {
+      return json(200, {
+        id: PROJECT_ID,
+        key: "LAB",
+        name: "Lab",
+        projectTypeKey: "software",
+        issueTypes: [{ id: ISSUE_TYPE_ID, name: "Task", subtask: false }],
+      });
+    }
+    if (path.startsWith(`/rest/api/3/issue/createmeta/${PROJECT_ID}/issuetypes`)) {
+      return json(200, {
+        total: 1,
+        issueTypes: [{ id: ISSUE_TYPE_ID, name: "Task", subtask: false }],
+      });
+    }
+    if (path === "/rest/api/3/issueLinkType") {
+      return json(200, { issueLinkTypes: [{ id: LINK_TYPE_ID, name: "Relates" }] });
+    }
+    if (path === "/rest/api/3/search/jql") {
+      const jql = String(body?.jql ?? "");
+      const match = /labels = "([^"]+)"/.exec(jql);
+      const list = [...issues.values()].filter(
+        (i) => !match || i.fields.labels?.includes(match[1]),
+      );
+      return json(200, { issues: list.map((i) => ({ id: i.id, key: i.key, fields: i.fields })), isLast: true });
+    }
+    if (path === "/rest/api/3/issue" && method === "POST") {
+      createdCount++;
+      if (failCreateAfter !== undefined && createdCount > failCreateAfter) {
+        failCreateAfter = undefined;
+        return json(400, { errorMessages: ["Simulated failure during setup"] });
+      }
+      const fields = body?.fields as Record<string, unknown>;
+      const id = String(++nextId);
+      const key = `LAB-${id}`;
+      const issue: FakeIssue = {
+        id,
+        key,
+        fields: {
+          project: { id: (fields.project as { id: string }).id },
+          summary: String(fields.summary ?? ""),
+          description: fields.description as JiraIssue["fields"]["description"],
+          labels: (fields.labels as string[]) ?? [],
+          status: { name: "Open" },
+          issuelinks: [],
+          duedate: (fields.duedate as string | undefined) ?? null,
+          created: "2026-07-14T09:00:00.000Z",
+        },
+        _comments: [],
+        _props: new Map<string, unknown>(),
+      };
+      const props = (body?.properties as Array<{ key: string; value: unknown }>) ?? [];
+      for (const p of props) issue._props.set(p.key, p.value);
+      issues.set(id, issue);
+      return json(201, { id, key });
+    }
+    if (path === "/rest/api/3/issueLink" && method === "POST") {
+      const out = issues.get((body?.outwardIssue as { id: string }).id);
+      const inn = issues.get((body?.inwardIssue as { id: string }).id);
+      const type = body?.type as { id: string };
+      if (out && inn) {
+        out.fields.issuelinks = [...(out.fields.issuelinks ?? []), { type, inwardIssue: { id: inn.id } }];
+        inn.fields.issuelinks = [...(inn.fields.issuelinks ?? []), { type, outwardIssue: { id: out.id } }];
+      }
+      return json(201, {});
+    }
+
+    const issueMatch = /^\/rest\/api\/3\/issue\/(\d+)(?:\?(.*))?$/.exec(path);
+    if (issueMatch) {
+      const issue = issues.get(issueMatch[1]);
+      if (!issue) return json(404, { errorMessages: ["Not found"] });
+      if (method === "GET") {
+        const properties: Record<string, unknown> = {};
+        for (const [k, v] of issue._props) properties[k] = v;
+        return json(200, { id: issue.id, key: issue.key, fields: issue.fields, properties });
+      }
+      if (method === "PUT") {
+        const fields = (body?.fields as Record<string, unknown>) ?? {};
+        if (fields.summary !== undefined) issue.fields.summary = String(fields.summary);
+        if (fields.description !== undefined) issue.fields.description = fields.description as JiraIssue["fields"]["description"];
+        if (fields.labels !== undefined) issue.fields.labels = fields.labels as string[];
+        if (fields.duedate !== undefined) issue.fields.duedate = fields.duedate as string | null;
+        const update = (body?.update as { labels?: Array<{ add?: string; remove?: string }> }) ?? {};
+        if (update.labels) {
+          const set = new Set(issue.fields.labels ?? []);
+          for (const op of update.labels) {
+            if (op.add) set.add(op.add);
+            if (op.remove) set.delete(op.remove);
+          }
+          issue.fields.labels = [...set];
+        }
+        for (const p of (body?.properties as Array<{ key: string; value: unknown }>) ?? []) {
+          issue._props.set(p.key, p.value);
+        }
+        return json(204, undefined);
+      }
+      if (method === "DELETE") {
+        issues.delete(issueMatch[1]);
+        return json(204, undefined);
+      }
+    }
+
+    const propListMatch = /^\/rest\/api\/3\/issue\/(\d+)\/properties$/.exec(path);
+    if (propListMatch) {
+      const issue = issues.get(propListMatch[1]);
+      if (!issue) return json(404, {});
+      return json(200, { keys: [...issue._props.keys()].map((key) => ({ key })) });
+    }
+    const propMatch = /^\/rest\/api\/3\/issue\/(\d+)\/properties\/([^?]+)$/.exec(path);
+    if (propMatch) {
+      const [, id, key] = propMatch;
+      const issue = issues.get(id);
+      if (!issue) return json(404, {});
+      if (method === "GET") return issue._props.has(key) ? json(200, { key, value: issue._props.get(key) }) : json(404, {});
+      if (method === "PUT") { issue._props.set(key, body); return json(200, {}); }
+      if (method === "DELETE") { issue._props.delete(key); return json(204, undefined); }
+    }
+
+    const commentListMatch = /^\/rest\/api\/3\/issue\/(\d+)\/comment(?:\?.*)?$/.exec(path);
+    if (commentListMatch) {
+      const issue = issues.get(commentListMatch[1]);
+      if (!issue) return json(404, {});
+      if (method === "GET") return json(200, { total: issue._comments.length, startAt: 0, maxResults: 100, comments: issue._comments });
+      if (method === "POST") {
+        const id = String(++nextCommentId);
+        const comment = { id, author: { accountId: actor }, body: body?.body, created: NOW, updated: NOW };
+        issue._comments.push(comment);
+        return json(201, comment);
+      }
+    }
+
+    const transMatch = /^\/rest\/api\/3\/issue\/(\d+)\/transitions$/.exec(path);
+    if (transMatch) {
+      const issue = issues.get(transMatch[1]);
+      if (!issue) return json(404, {});
+      if (method === "GET") {
+        return json(200, {
+          transitions: [
+            { id: "21", name: "Held", to: { id: "10002", name: "Held" } },
+            { id: "31", name: "Done", to: { id: "10001", name: "Done" } },
+          ],
+        });
+      }
+      if (method === "POST") {
+        const id = (body?.transition as { id: string }).id;
+        if (id === "31") {
+          const verdict = await validateRelease({
+            issue: { id: issue.id, key: issue.key },
+            transition: { id, name: "Done", to: { id: "10001", name: "Done" } },
+            context: { cloudId: SITE },
+          });
+          if (!verdict.result) return json(400, { errorMessages: [verdict.errorMessage] });
+        }
+        issue.fields.status = { name: id === "21" ? "Held" : "Done" };
+        return json(204, undefined);
+      }
+    }
+
+    const statusMatch = /^\/rest\/api\/3\/status\/(\d+)$/.exec(path);
+    if (statusMatch) {
+      return json(200, { id: statusMatch[1], name: statusMatch[1] === RELEASED_STATUS_ID ? "Released" : "Done" });
+    }
+
+    return json(404, { errorMessages: [`Unhandled ${method} ${path}`] });
+  };
+
+  const userTransport = makeTransport(false);
+  const appJira = new Jira(makeTransport(true));
+  const userJira = new Jira(userTransport);
+  const service = new LabService(db, appJira, SAMPLES["mass-v3"]);
+  const containment = new ContainmentService(db, appJira, service);
+  const appContext = () => ({ installation: { contexts: [{ cloudId: SITE }] } }) as never;
+  const selfTest = new SetupSelfTest(db, appJira, async () => ({
+    ok: true,
+    message: "OK",
+    installed: true,
+    transitionCount: 1,
+  }));
+  validateRelease = createReleaseValidator({
+    appContext,
+    jira: appJira,
+    containment,
+  });
+
+  const admin = createAdminResolver({
+    db,
+    jira: userJira,
+    user: userJira,
+    service,
+    appContext,
+    recordsMode: "forge-storage",
+    selectable: ["mass-v3", "mass-v2"],
+    prepareStorage: async () => { await db.ensureSchema("cases"); },
+    preflightWorkflow: async () => ({ compatible: true, message: "Workflow is ready." }),
+    installGate: async () => ({ message: "Installed" }),
+    verifyGate: async (_site, access, target) => {
+      const lot = access.records.find((r) => r.record.kind === "lot" && r.record.data.id === FIXTURE_HOLD_LOT);
+      if (!lot?.issueId) return { verified: false, message: "Missing sample lot" };
+      const v = await validateRelease({
+        issue: { id: lot.issueId, key: lot.issueKey },
+        transition: { id: "31", name: "Done", to: { id: "10001", name: target.releaseStatus } },
+        context: { cloudId: SITE },
+      });
+      return { verified: !v.result, message: v.errorMessage ?? "Allowed" };
+    },
+    selfTest: (site, verify) => selfTest.run(site, verify),
+  });
+
+  const lab = createLabResolver({
+    db,
+    readDb: db.readOnly(),
+    readService: new LabService(db.readOnly(), userJira, SAMPLES["mass-v3"]),
+    user: userJira,
+    service,
+    appContext,
+    containment,
+  });
+
+  const agentJira = new Jira(readOnlyJira(userTransport));
+  const actions = createAgentActions({
+    db: db.readOnly(),
+    user: agentJira,
+    service: new LabService(db.readOnly(), agentJira, SAMPLES["mass-v3"]),
+    now: () => NOW,
+  });
+
+  const invokeAdmin = (name: string, payload: unknown = {}, actor = "account-admin") => {
+    currentActor = actor;
+    return admin({ call: { functionKey: name, payload }, context: { cloudId: SITE, accountId: actor } }) as Promise<{
+      ok: boolean;
+      error?: string;
+      value?: Record<string, unknown>;
+    }>;
+  };
+  const invokeLab = (
+    name: string,
+    payload: unknown = {},
+    extension: Record<string, unknown> = { project: { id: PROJECT_ID } },
+    actor = MEMBER,
+  ) => {
+    currentActor = actor;
+    return lab(
+      { call: { functionKey: name, payload }, context: { cloudId: SITE, accountId: actor, extension } },
+      { principal: { accountId: actor } },
+    ) as Promise<{ ok: boolean; error?: string; value?: Record<string, unknown> }>;
+  };
+
+  const resetCounts = () => {
+    sql.statements = 0;
+    sql.ddl = 0;
+    jiraRequests = 0;
+    appRequests = 0;
+    userRequests = 0;
+    paths.length = 0;
+  };
+  const calls = () => [...paths];
+  const counts = () => ({
+    sql: sql.statements,
+    ddl: sql.ddl,
+    jira: jiraRequests,
+    appJira: appRequests,
+    userJira: userRequests,
+  });
+
+
+  return {
+    sql,
+    db,
+    issues,
+    resetCounts,
+    counts,
+    calls,
+    appJira,
+    userTransport,
+    validateRelease,
+    actions,
+    invokeAdmin,
+    invokeLab,
+    setActor: (a: string) => { currentActor = a; },
+    setFailCreateAfter: (n: number) => { failCreateAfter = n; createdCount = 0; },
+  };
+}
+export async function prepareAndConfigure(w: ReturnType<typeof createWorld>) {
+  for (let i = 0; i < 5; i++) {
+    const prep = await w.invokeAdmin("prepareStorage");
+    if (prep.ok) break;
+  }
+  const bootstrap = await w.invokeAdmin("bootstrap");
+  if (!bootstrap.ok) throw new Error(bootstrap.error);
+  const saved = await w.invokeAdmin("saveSettings", {
+    settingsVersion: bootstrap.value!.settingsVersion,
+    projectId: PROJECT_ID,
+    issueTypeId: ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    policy: "step",
+    writeBack: "system",
+    releaseStatus: "Done",
+  });
+  if (!saved.ok) throw new Error(saved.error);
+}
+
+export async function createSampleFully(w: ReturnType<typeof createWorld>) {
+  let res = await w.invokeAdmin("createSample", { sample: "mass-v3", projectId: PROJECT_ID });
+  if (!res.ok) throw new Error(res.error);
+  while (res.value && !res.value.done && typeof res.value.operation === "string") {
+    res = await w.invokeAdmin("createSample", { operation: res.value.operation });
+    if (!res.ok) throw new Error(res.error);
+  }
+  if (res.value?.done !== true) throw new Error("sample not done");
+}
+export { SITE, PROJECT_ID, MEMBER, SIGNER, NOW };
+
+const FIXED_SENTENCE =
+  "Containment stopped on an unexpected reply from Jira or storage";
+
+function expectedSentence(kind: string) {
+  return `${FIXED_SENTENCE} (${kind}). Retry; if it repeats, open Configure and run Self-test.`;
+}
+
+async function coldWorld() {
+  const w = createWorld();
+  await prepareAndConfigure(w);
+  await createSampleFully(w);
+  return w;
+}
+
+function failedCalibration(
+  records: Awaited<ReturnType<ReturnType<typeof createWorld>["db"]["listRecords"]>>,
+) {
+  return records.find(
+    (entry) =>
+      entry.record.kind === "calibration" &&
+      entry.record.data.result === "fail" &&
+      entry.issueId,
+  )!;
+}
+
+function withoutStatus(issue: JiraIssue | undefined) {
+  assert.ok(issue, "the fake issue exists");
+  delete (issue.fields as Partial<JiraIssue["fields"]>).status;
+}
+
+
+async function mapPassingCalibrationWithoutStatus(
+  w: ReturnType<typeof createWorld>,
+  records: Awaited<ReturnType<ReturnType<typeof createWorld>["db"]["listRecords"]>>,
+) {
+  const passing = records.find(
+    (entry) =>
+      entry.record.kind === "calibration" &&
+      entry.record.data.result !== "fail" &&
+      !entry.issueId,
+  )!;
+  const id = "60020";
+  const key = "LAB-60020";
+  w.issues.set(id, {
+    id,
+    key,
+    fields: { project: { id: PROJECT_ID }, labels: [], issuelinks: [] },
+    _comments: [],
+    _props: new Map(),
+  } as never);
+  await w.db.putRecord(SITE, passing.record, id, key, true);
+}
+
+function adminResolver(overrides: {
+  user?: object;
+  db?: Record<string, unknown>;
+} = {}) {
+  return createAdminResolver({
+    db: {
+      ensureSchema: async () => {},
+      getSettings: async () => undefined,
+      ...overrides.db,
+    } as never,
+    jira: {
+      projects: async () => [],
+      linkTypes: async () => [],
+    } as never,
+    user: overrides.user as never,
+    service: {} as never,
+    appContext: () =>
+      ({ installation: { contexts: [{ cloudId: SITE }] } }) as never,
+    recordsMode: "jira",
+    selectable: [],
+    prepareStorage: async () => {},
+    preflightWorkflow: async () => ({ compatible: true, message: "ok" }) as never,
+    installGate: async () => ({ message: "ok" }) as never,
+    selfTest: async () =>
+      ({ ok: true, sampleReady: true, checks: [] }) as never,
+  });
+}
+
+async function invokeAdminWith(
+  resolver: ReturnType<typeof adminResolver>,
+  name: string,
+  payload: unknown = {},
+) {
+  return (await resolver({
+    call: { functionKey: name, payload },
+    context: { cloudId: SITE, accountId: "account-admin" },
+  })) as { ok: boolean; error?: string; value?: Record<string, unknown> };
+}
+
+test("panelSnapshot over a lot issue without fields.status replies with the fixed TypeError sentence", async () => {
+  const w = await coldWorld();
+  const records = await w.db.listRecords(SITE);
+  const failure = failedCalibration(records);
+  const lot = records.find(
+    (entry) =>
+      entry.record.kind === "lot" &&
+      entry.record.data.id === FIXTURE_HOLD_LOT &&
+      entry.issueId,
+  )!;
+  const state = await w.db.getContainment(SITE, lot.issueId!);
+  assert.ok(state?.hold, "the sample lot has a saved hold");
+  withoutStatus(w.issues.get(lot.issueId!));
+  const reply = await w.invokeLab(
+    "panelSnapshot",
+    {},
+    { project: { id: PROJECT_ID }, issue: { id: failure.issueId! } },
+    MEMBER,
+  );
+  assert.deepEqual(reply, { ok: false, error: expectedSentence("TypeError") });
+  assert.match(reply.error!, /TypeError/);
+  assert.doesNotMatch(reply.error!, /Cannot read properties/);
+  assert.doesNotMatch(reply.error!, /reading 'name'/);
+});
+
+test("an admin handler returns the fixed TypeError sentence for the absent-status shape", async () => {
+  const w = await coldWorld();
+  const records = await w.db.listRecords(SITE);
+  await mapPassingCalibrationWithoutStatus(w, records);
+  const reply = await w.invokeAdmin("runLookBack");
+  assert.deepEqual(reply, { ok: false, error: expectedSentence("TypeError") });
+  assert.doesNotMatch(reply.error!, /Cannot read properties/);
+});
+
+test("an agent action returns the fixed TypeError sentence for the absent-status shape", async () => {
+  const w = await coldWorld();
+  const records = await w.db.listRecords(SITE);
+  const failure = failedCalibration(records);
+  await mapPassingCalibrationWithoutStatus(w, records);
+  const handler = createAgentHandler("run_lookback", w.actions, () =>
+    ({ installation: { contexts: [{ cloudId: SITE }] } }) as never,
+  );
+  const reply = await handler(
+    { issueId: failure.issueId },
+    {
+      installContext: `ari:cloud:jira::site/${SITE}`,
+      principal: { accountId: MEMBER },
+    },
+  );
+  assert.deepEqual(reply, { ok: false, error: expectedSentence("TypeError") });
+  assert.doesNotMatch((reply as { error: string }).error, /Cannot read properties/);
+});
+
+test("previewAmendment returns the fixed TypeError sentence for the absent-status shape", async () => {
+  const w = await coldWorld();
+  const records = await w.db.listRecords(SITE);
+  await mapPassingCalibrationWithoutStatus(w, records);
+  const user = new Jira(w.userTransport);
+  const preview = createAmendmentPreview({
+    readDb: w.db.readOnly(),
+    readService: new LabService(w.db.readOnly(), user, SAMPLES["mass-v3"]),
+    user,
+    appContext: () =>
+      ({ installation: { contexts: [{ cloudId: SITE }] } }) as never,
+  });
+  const reply = (await preview({
+    payload: { revision: "a".repeat(64), rows: [{}] },
+    context: {
+      cloudId: SITE,
+      accountId: MEMBER,
+      extension: { project: { id: PROJECT_ID } },
+    },
+  } as unknown as Request<unknown>)) as { ok: boolean; error?: string };
+  assert.deepEqual(reply, { ok: false, error: expectedSentence("TypeError") });
+  assert.doesNotMatch(reply.error!, /Cannot read properties/);
+});
+
+test("built-in engine classes and JSON.parse failures each map to one fixed sentence with the class name only", async () => {
+  const failures: [string, Error][] = [
+    ["TypeError", new TypeError("secret type detail")],
+    ["RangeError", new RangeError("secret range detail")],
+    ["ReferenceError", new ReferenceError("secret reference detail")],
+    ["EvalError", new EvalError("secret eval detail")],
+    ["URIError", new URIError("secret uri detail")],
+    ["AggregateError", new AggregateError([new Error("inner secret")], "secret aggregate detail")],
+    ["DOMException", new DOMException("secret dom detail", "TimeoutError")],
+  ];
+  for (const [kind, error] of failures) {
+    const resolver = adminResolver({
+      user: { requireAdmin: async () => { throw error; } },
+    });
+    const reply = await invokeAdminWith(resolver, "bootstrap");
+    assert.deepEqual(reply, { ok: false, error: expectedSentence(kind) });
+    assert.doesNotMatch(reply.error!, /secret/);
+  }
+  const invalidJson = new Jira(async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    text: async () => "{not json",
+  }));
+  const resolver = adminResolver({ user: invalidJson });
+  const reply = await invokeAdminWith(resolver, "bootstrap");
+  assert.deepEqual(reply, { ok: false, error: expectedSentence("SyntaxError") });
+  assert.doesNotMatch(reply.error!, /Unexpected token|JSON/);
+});
+
+test("Forge SQL and Forge API error classes map to fixed sentences with the class name only", async () => {
+  const sqlResolver = adminResolver({
+    user: { requireAdmin: async () => {} },
+    db: {
+      ensureSchema: async () => {
+        throw new ForgeSQLAPIError(
+          { status: 400, statusText: "Bad Request" },
+          { code: "SQL_EXECUTION_ERROR", message: "secret SQL table detail" },
+        );
+      },
+    },
+  });
+  assert.deepEqual(await invokeAdminWith(sqlResolver, "bootstrap"), {
+    ok: false,
+    error: expectedSentence("ForgeSQLAPIError"),
+  });
+
+  for (const [kind, error] of [
+    ["FetchError", new FetchError("secret socket detail")],
+    ["ProxyRequestError", new ProxyRequestError(502, "secret gateway detail")],
+  ] as const) {
+    const resolver = adminResolver({
+      user: { requireAdmin: async () => { throw error; } },
+    });
+    const reply = await invokeAdminWith(resolver, "bootstrap");
+    assert.deepEqual(reply, { ok: false, error: expectedSentence(kind) });
+    assert.doesNotMatch(reply.error!, /secret/);
+  }
+
+  const platformNamed = new Error("secret platform detail");
+  platformNamed.name = "API_NOT_READY_ERR";
+  const namedResolver = adminResolver({
+    user: { requireAdmin: async () => { throw platformNamed; } },
+  });
+  assert.deepEqual(await invokeAdminWith(namedResolver, "bootstrap"), {
+    ok: false,
+    error: expectedSentence("API_NOT_READY_ERR"),
+  });
+});
+
+test("one cold panelSnapshot on the sample stays pinned to its Jira, SQL and read-wave costs", async () => {
+  const w = await coldWorld();
+  const records = await w.db.listRecords(SITE);
+  const failure = failedCalibration(records);
+  const mappedIds = new Set(
+    records.flatMap((entry) => (entry.issueId ? [entry.issueId] : [])),
+  );
+  assert.equal(mappedIds.size, 11);
+  w.resetCounts();
+  const reply = await w.invokeLab(
+    "panelSnapshot",
+    {},
+    { project: { id: PROJECT_ID }, issue: { id: failure.issueId! } },
+    MEMBER,
+  );
+  assert.equal(reply.ok, true, reply.error);
+  assert.deepEqual(w.counts(), {
+    sql: 54,
+    ddl: 0,
+    jira: 28,
+    appJira: 13,
+    userJira: 15,
+  });
+  const ISSUE_READ_CONCURRENCY = 6;
+  const pooledReads = mappedIds.size - 1;
+  assert.equal(pooledReads, 10);
+  assert.equal(Math.ceil(pooledReads / ISSUE_READ_CONCURRENCY), 2);
+  const issueReads = w
+    .calls()
+    .filter((line) => line.startsWith("user GET /rest/api/3/issue/"));
+  assert.equal(issueReads.length, 14);
+});
