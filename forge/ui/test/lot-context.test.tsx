@@ -409,7 +409,11 @@ test("the lot panel explains a refused approval, offers repair for older evidenc
     "You placed this hold, so a different person must approve it.",
   );
   const stale = within(view.getByRole("region", { name: "Source calibration SECOND-FAILURE" }));
-  assert.match(stale.getByText(/no longer flags the lot/).textContent!, /Clear its stale hold/);
+  assert.equal(
+    stale.getByText(/no longer flags the lot/).textContent,
+    "This source no longer flags the lot. Clear its stale hold once every other cause that still flags the lot has current approval.",
+  );
+  assert.doesNotMatch(view.container.textContent!, /every other cause has current approval/);
   assert.ok(stale.queryByRole("button", { name: /Repair hold|Approve release/ }) === null);
   fireEvent.click(stale.getByRole("button", { name: "Clear stale hold from SECOND-FAILURE on lot GP-26Q4" }));
   lot.sources[0].approval = "stale";
@@ -428,7 +432,11 @@ test("lot headers point only at actions the lot panel shows", () => {
   Object.assign(lot, { approval: "stale", holdRenewalAvailable: true });
   Object.assign(lot.sources[0], { approval: "stale", hash: undefined, clearable: true, maySign: undefined, readings: [] });
   view.rerender(<Panel data={snapshot} openIssue={() => {}} onLotAction={() => {}} />);
-  assert.match(view.container.textContent!, /The held source no longer flags this lot\. Use Clear stale hold below/);
+  assert.match(
+    view.container.textContent!,
+    /The held source no longer flags this lot\. Use Clear stale hold below once every other cause that still flags the lot has current approval\./,
+  );
+  assert.doesNotMatch(view.container.textContent!, /every other cause has current approval/);
   assert.doesNotMatch(view.container.textContent!, /use Repair hold/);
   lot.sources[0].clearable = undefined;
   lot.sources[0].hash = "c".repeat(64);

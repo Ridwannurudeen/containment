@@ -46,6 +46,9 @@ const form = element<HTMLFormElement>("settings-form");
 const fields = element<HTMLFieldSetElement>("settings-fields");
 const advancedSettings = element<HTMLDetailsElement>("advanced-settings");
 const project = element<HTMLSelectElement>("project");
+const createSpace = element<HTMLButtonElement>("create-space");
+const createSpaceStatus = element("create-space-status");
+const createSpaceAnnouncement = element("create-space-announcement");
 const issueType = element<HTMLSelectElement>("issue-type");
 const linkType = element<HTMLSelectElement>("link-type");
 const policy = element<HTMLSelectElement>("policy");
@@ -87,6 +90,7 @@ element("setup-rail-help").querySelector("br")!.remove();
 const massOnly = document.querySelectorAll<HTMLElement>("[data-mass]");
 const railStates = [...element("setup-rail").querySelectorAll(".rail-state")];
 let state: Bootstrap | undefined;
+let freshProject: Bootstrap["projects"][number] | undefined;
 let nonMassSample = false;
 let busy = false;
 let dirty = false;
@@ -124,6 +128,11 @@ function sampleStarted(sample?: Bootstrap["sample"]): boolean {
   return !!(sample?.count || sample?.ready || sample?.creating || sample?.resetting || sample?.resetRequired);
 }
 
+function showCreateSpaceStatus(message: string): void {
+  createSpaceStatus.textContent = message;
+  createSpaceAnnouncement.textContent = message;
+}
+
 function controls(loading = false): void {
   const started = sampleStarted(state?.sample);
   const hide = state
@@ -145,9 +154,15 @@ function controls(loading = false): void {
     checkWorkflow.setAttribute("aria-describedby", "setup-rail-help");
   }
   fields.disabled = busy || !state;
+  createSpace.hidden = !state || !!state.settings || started;
+  createSpace.disabled = busy || createSpace.hidden;
+  if (createSpace.hidden) showCreateSpaceStatus("");
   previewButton.disabled = busy;
   previewCorrectionButton.disabled = busy;
-  checkWorkflow.disabled = busy || !state;
+  const missingType = !!project.value && !issueType.value;
+  saveButton.disabled = missingType;
+  checkWorkflow.disabled = busy || !state || missingType;
+  prepare.disabled = missingType;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
   sampleChoice.disabled = busy || !state?.settings || started;
   create.disabled =
@@ -217,7 +232,7 @@ function options(
   );
 }
 
-async function projectDetails(selected = ""): Promise<void> {
+async function projectDetails(selected = "", failOnEmpty = true): Promise<void> {
   const sequence = ++projectRequest;
   const selectedProject = project.value;
   options(
@@ -239,8 +254,14 @@ async function projectDetails(selected = ""): Promise<void> {
       ? "Choose a work-item type"
       : "No available work-item types",
   );
-  issueType.value = selected || (preferred(result.issueTypes, "Task") ?? "");
+  issueType.value = result.issueTypes.length
+    ? selected || (preferred(result.issueTypes, "Task") ?? "")
+    : "";
   controls();
+  if (!result.issueTypes.length && failOnEmpty) {
+    const next = selected ? "check again." : "check again or select another space.";
+    throw new Error(`No work-item types are available yet. Choose Retry to ${next}`);
+  }
 }
 
 function sampleState(): void {
@@ -477,12 +498,14 @@ function clearRail(): void {
   for (const step of railStates) step.textContent = "Not started";
 }
 
-async function load(preserve = false): Promise<void> {
+async function load(preserve = false, recoverFreshSpace = false): Promise<void> {
   const previous = state;
   clearSelfTest();
   let next: Bootstrap;
   try {
-    next = await request("bootstrap");
+    next = recoverFreshSpace
+      ? await request("bootstrap", { recoverFreshSpace: true })
+      : await request("bootstrap");
   } catch (error: unknown) {
     if (preserve || !(error instanceof StoragePendingError)) throw error;
     const waitCountdown = async (seconds: number, label: string) => {
@@ -526,24 +549,27 @@ async function load(preserve = false): Promise<void> {
         if (unchanged === 3) throw pending;
       }
     }
-    return load(preserve);
+    return load(preserve, recoverFreshSpace);
   }
+  const recovered = recoverFreshSpace && !next.settings ? next.recoveredProject : undefined;
+  if (recoverFreshSpace && !next.settings) freshProject = recovered;
+  const confirmed = freshProject;
+  if (confirmed && (!next.settings || next.settings.projectId === confirmed.id) &&
+      !next.projects.some(({ id }) => id === confirmed.id))
+    next = { ...next, projects: [...next.projects, confirmed] };
   nonMassSample = (next.sample.id ?? next.defaultSample) !== "mass-v3";
   element("storage-note").hidden = next.recordsMode !== "forge-storage";
-  if (
-    !preserve ||
-    JSON.stringify(next.settings) !== JSON.stringify(state?.settings)
-  ) {
-    options(
-      project,
-      next.projects.map((entry) => ({
-        id: entry.id,
-        name: `${entry.name} (${entry.key})`,
-      })),
-      next.projects.length
-        ? "Choose a software space"
-        : "No software spaces available",
-    );
+  const resetFields = !preserve || JSON.stringify(next.settings) !== JSON.stringify(previous?.settings);
+  const previousProject = project.value;
+  options(
+    project,
+    next.projects.map(({ id, name, key }) => ({ id, name: `${name} (${key})` })),
+    next.projects.length ? "Choose a software space" : "No software spaces available",
+  );
+  project.value = (resetFields ? next.settings?.projectId : previousProject) || recovered?.id || "";
+  if (project.selectedIndex < 0) project.selectedIndex = 0;
+  const selectedRecovery = recovered && project.value === recovered.id ? recovered : undefined;
+  if (resetFields) {
     options(
       linkType,
       next.linkTypes,
@@ -552,7 +578,6 @@ async function load(preserve = false): Promise<void> {
         : "No work-item link types available",
     );
     if (next.settings) {
-      project.value = next.settings.projectId;
       linkType.value = next.settings.linkTypeId;
       policy.value = next.settings.policy;
       writeBack.value = next.settings.writeBack;
@@ -565,7 +590,6 @@ async function load(preserve = false): Promise<void> {
           additionalStatuses.value || approverGroup.value || refusalStatuses.value)
         advancedSettings.open = true;
     } else {
-      project.value = "";
       linkType.value = preferred(next.linkTypes, "Relates") ?? "";
       additionalStatuses.value = "";
       approverGroup.value = "";
@@ -574,8 +598,16 @@ async function load(preserve = false): Promise<void> {
     optionalSettings();
     // Settings are incomplete until their saved work-item types load.
     state = undefined;
-    await projectDetails(next.settings?.issueTypeId);
+    await projectDetails(next.settings?.issueTypeId, false);
     dirty = false;
+  } else if (project.value !== previousProject || (recoverFreshSpace && project.value && !issueType.value)) {
+    await projectDetails("", false);
+  }
+  if (selectedRecovery) {
+    dirty = true;
+    showCreateSpaceStatus(issueType.value
+      ? `${selectedRecovery.name} (${selectedRecovery.key}) selected.`
+      : `${selectedRecovery.name} (${selectedRecovery.key}) selected. Work-item types unavailable.`);
   }
   if (
     previous?.sample.generation !== next.sample.generation ||
@@ -600,7 +632,9 @@ async function load(preserve = false): Promise<void> {
   sampleChoice.value ||= next.sample.id ?? next.defaultSample;
   sampleState();
   controls();
-  status.textContent = "";
+  status.textContent = project.value && !issueType.value
+    ? "No work-item types are available to you in the saved space. Retry or choose another space."
+    : "";
   if (
     !preserve &&
     next.sample.operation &&
@@ -616,7 +650,8 @@ async function load(preserve = false): Promise<void> {
 async function action(
   work: () => Promise<void>,
   pending: string,
-  focus?: () => HTMLButtonElement,
+  focus?: () => HTMLElement,
+  recoverFreshSpace = false,
   validate?: () => boolean,
 ): Promise<void> {
   if (busy || (validate && !validate())) return;
@@ -642,8 +677,8 @@ async function action(
       (error instanceof PlatformReplyError && error.message === PLATFORM_WRITE_ERROR));
     retry.textContent = reloadOnly ? "Reload" : "Retry";
     retryAction = reloadOnly
-      ? () => action(() => load(true), "Reloading lab settings…", () => saveButton)
-      : () => action(work, pending, focus, validate);
+      ? () => action(() => load(true, recoverFreshSpace), "Reloading lab settings…", () => recoverFreshSpace ? project : saveButton)
+      : () => action(work, pending, focus, recoverFreshSpace, validate);
     errorText.setAttribute("tabindex", "-1");
     errorText.focus();
   } finally {
@@ -670,7 +705,37 @@ form.addEventListener("input", () => {
   clearSelfTest();
   controls();
 });
+createSpace.addEventListener("click", () => {
+  if (createSpace.disabled) return;
+  void action(async () => {
+    if (createSpace.hidden) return;
+    showCreateSpaceStatus(freshProject
+      ? "Loading work-item types…"
+      : "Creating the Jira software space…");
+    try {
+      freshProject ??= (await request("createProject")).project;
+      const { id, key, name } = freshProject;
+      const label = `${name} (${key})`;
+      if (![...project.options].some((option) => option.value === id))
+        project.add(new Option(label, id));
+      project.options[0].text = "Choose a software space";
+      project.value = id;
+      dirty = true;
+      clearSelfTest();
+      showCreateSpaceStatus("Loading work-item types…");
+      await projectDetails();
+      showCreateSpaceStatus(`${label} selected.`);
+    } catch (error: unknown) {
+      showCreateSpaceStatus(freshProject
+        ? `${freshProject.name} (${freshProject.key}) selected. Work-item types unavailable.`
+        : "");
+      if (freshProject) options(issueType, [], "Work-item types unavailable");
+      throw error;
+    }
+  }, "", () => project, true);
+});
 project.addEventListener("change", () => {
+  showCreateSpaceStatus("");
   dirty = true;
   clearSelfTest();
   void action(async () => {
@@ -678,10 +743,18 @@ project.addEventListener("change", () => {
     status.textContent = "";
   }, "Loading work-item types…");
 });
+function validSettingsDraft(): boolean {
+  return form.reportValidity() && !!project.value && !!issueType.value;
+}
+function validWorkflowDraft(): boolean {
+  return form.reportValidity() && !!project.value;
+}
 function settingsDraft() {
+  const issueTypeId = issueType.value;
+  if (!issueTypeId) throw new Error("Choose a work-item type before continuing.");
   return {
     projectId: project.value,
-    issueTypeId: issueType.value,
+    issueTypeId,
     linkTypeId: linkType.value,
     policy: policy.value,
     writeBack: writeBack.value,
@@ -695,13 +768,11 @@ async function preflightWorkflow(): Promise<string> {
   if (result.compatible !== true) throw new Error(result.message);
   return result.message;
 }
-function validWorkflowDraft(): boolean {
-  return form.reportValidity() && !!project.value;
-}
 checkWorkflow.addEventListener("click", () => {
+  if (!validSettingsDraft()) return;
   void action(async () => {
     status.textContent = await preflightWorkflow();
-  }, "Checking the release workflow…", () => checkWorkflow, validWorkflowDraft);
+  }, "Checking the release workflow…", () => checkWorkflow, false, () => validWorkflowDraft() || !issueType.value);
 });
 async function save(): Promise<string> {
   clearSelfTest();
@@ -715,10 +786,11 @@ async function save(): Promise<string> {
 }
 form.addEventListener("submit", (event) => {
   event.preventDefault();
+  if (!validSettingsDraft()) return;
   void action(async () => {
     status.textContent = await save();
   }, "Saving settings…", () => openInvestigation.hidden ? create : openInvestigation,
-  () => form.reportValidity());
+  false, () => form.reportValidity() || !issueType.value);
 });
 
 function progress(
@@ -904,7 +976,7 @@ verifyGate.addEventListener("click", () => {
   }, "Checking the held sample lot's release transition…");
 });
 prepare.addEventListener("click", () => {
-  if (prepare.hidden) return;
+  if (prepare.hidden || !validSettingsDraft()) return;
   let step = 0;
   let verifyAttempted = false;
   const begin = (index: number) => {
@@ -982,7 +1054,7 @@ prepare.addEventListener("click", () => {
       railRunning = false;
     }
   }, "Running guided setup…", () => (setupVerified && !openFailure.hidden ? openFailure : prepare),
-  () => verifyAttempted || (!prepare.hidden && validWorkflowDraft()));
+  false, () => verifyAttempted || (!prepare.hidden && (validWorkflowDraft() || !issueType.value)));
 });
 selfTest.addEventListener("click", () => {
   void action(async () => {

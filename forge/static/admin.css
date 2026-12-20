@@ -256,7 +256,18 @@ section {
   color: var(--ds-text-danger, var(--danger));
   margin-bottom: 8px;
 }
-#status:empty {
+#create-space-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+#create-space {
+  justify-self: start;
+}
+#status:empty,
+#create-space-status:empty {
   display: none;
 }
 details {
