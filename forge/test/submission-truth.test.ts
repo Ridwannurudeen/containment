@@ -892,6 +892,32 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(amendment.includes(noConsequence));
     assert.ok(caseImport.includes("Load pressure example"));
     assert.ok(caseImport.includes("Preview case"));
+
+    // Fix 1: manual workflow recovery, setup permissions, scroll direction, preselected sample and keyed labels.
+    for (const text of [
+      "Create a fresh blank team-managed software project first",
+      "The person running setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on GP-26Q4 for the chosen release transition.",
+      "The picker is disabled until settings exist and already shows **Mass chain v3 (recommended)**; click **Run guided setup** directly, with no separate **Save settings** step.",
+      "In **Look-back**, choose **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**.",
+      "choose **Withdraw draft <KEY>** on GP-26Q2, using the draft key from step 3",
+      "Publish the workflow, then rerun **Run guided setup** to record the release status IDs and verify the held sample lot. Then run **Self-test**.",
+    ])
+      assert.ok(final.includes(text), `judge-guide-final carries Fix 1 wording: ${text}`);
+    assert.equal((final.match(/pending live check/g) ?? []).length, 1, "judge-guide-final keeps one pending live check note");
+    assert.equal(final.includes("choose **Review containment** > **Draft notice**"), false);
+    assert.equal(final.includes("choose **Withdraw draft** on GP-26Q2"), false);
+    assert.equal(final.includes("Choose **Step change**, **Post as the app** under **Summary comment**, **Mass chain v3 (recommended)** in the **Sample** picker"), false);
+    for (const text of [
+      "After publishing all incoming validators manually on a mass-v3 site, rerun **Run guided setup** while GP-26Q4 is held and unapproved: it records the release status IDs and verifies the refusal.",
+      "For an installation that already recorded the IDs, run **Verify on held sample lot** instead. Then run **Self-test**",
+      "The person running setup also needs Browse in the selected space, access to all mapped sample items and Transition on **GP-26Q4** for the chosen release transition.",
+      "The person running **Configure** and workflow setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on **GP-26Q4** for the chosen release transition.",
+      "Click **Run sample look-back** and **Open failed calibration <KEY>**, then open **Look-back**.",
+      "Create a fresh blank team-managed software project first",
+    ])
+      assert.ok(readme.includes(text), `readme-proposed-changes carries Fix 1 wording: ${text}`);
+    assert.ok(recording.includes("click **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**"));
+    assert.ok(demo.includes("Choose **Review containment** in the Investigation toolbar (an in-panel link, `forge/ui/src/App.tsx:1284`); it scrolls to **Lots and customers**"));
   });
 
   test("judge docs assign the recovery messages to the branches that show them", () => {

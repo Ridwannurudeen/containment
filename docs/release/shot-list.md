@@ -56,7 +56,7 @@ The sample is one-way from R4 onward: Draft notice (R4), approval (R6), import (
 | R1 | Balance | B2 | Physical props | Weight on pan, display settles on 100.080 g. Three takes. |
 | R2 | Look-back baseline | B3, B4 | Baseline | Failed calibration, **Look-back** panel, counts, Traceability chain, Lots and customers. |
 | R3 | Test yourself | O4, F3 | Baseline | Under **Test yourself**, click **Show the challenge**. For O4, in **2. Swap two readings** choose **No, the totals stay the same**, then **Reveal answer**. For F3, on each of the three cards choose a prediction before **Reveal answer**. Then click **Reset challenge**. |
-| R4 | Draft notice | B4 | Baseline | **Review containment**, **Draft notice** on GP-26Q2, **Open draft <KEY>**. One-shot. |
+| R4 | Draft notice | B4 | Baseline | **Review containment** in the Investigation toolbar, then **Draft notice** on GP-26Q2, **Open draft <KEY>**. One-shot. |
 | R5 | Pre-approval refusal | O2 only | GP-26Q4 held, not approved | Release transition in Jira, refusal. Slate this take "BEFORE APPROVAL". Never used in B1 or B8. |
 | R6 | Approval | B5 | GP-26Q4 held | Lot **Containment** panel marked **Lot**, **Approve release**. One-shot. |
 | R7 | Rovo state 1 | B11 | Approved, original evidence | New Rovo conversation with **Containment look-back**; ask the prompt. Keep this conversation open. |
@@ -104,7 +104,7 @@ Times are edit times on the 30 fps timeline. Frame numbers are global and inclus
 |---|---|---:|---|---|---|---|---|
 | S09 | 0:36 (f1080) | 10.0 | R2 | Punch-in 1.33x on "Saved policy, Step change:" and the counts; cut to Traceability chain, REF-100G node | Hold, then one scroll | "49 still conforms", "8 now fails", "8 indeterminate"; "65 measurements" | Soft tick f+1 when the chain node lands |
 | S10 | 0:46 (f1380) | 8.0 | R2 | **Lots and customers** table, 1.2x | Hold; consequence sentence above if in frame | Fictional Customer B, Fictional Customer C | Bed |
-| S11 | 0:54 (f1620) | 6.0 | R4 | Lots and customers, GP-26Q2 row | **Review containment**, then **Draft notice** on GP-26Q2 | App text | Click f+1 on each press |
+| S11 | 0:54 (f1620) | 6.0 | R4 | Look-back toolbar, then Lots and customers, GP-26Q2 row | **Review containment** in the Investigation toolbar, which scrolls to **Lots and customers**; then **Draft notice** on GP-26Q2 | App text | Click f+1 on each press |
 | S12 | 1:00 (f1800) | 6.0 | R4 | Jira work item `Draft customer notice: GP-26Q2`, title and status area only | Hold; do not show the customer line as a caption | Lower third: "Draft, unsent" | Bed |
 
 ### B5. The approval (1:06 to 1:24)
