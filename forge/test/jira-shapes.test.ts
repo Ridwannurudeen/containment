@@ -8,7 +8,7 @@ import { ContainmentService } from "../src/containment.ts";
 import { createReleaseValidator } from "../src/index.ts";
 import { Jira, JiraError, SAMPLE_LABEL, type JiraResponse, type JiraTransport } from "../src/jira.ts";
 import { parseSettings, type LabRecord, type SiteSettings } from "../src/records.ts";
-import { LabService, sampleRecords } from "../src/service.ts";
+import { LabService, sampleRecords, settingsVersion } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 import { WorkflowSetup, type WorkflowSetupInput } from "../src/workflow.ts";
 
@@ -678,14 +678,16 @@ interface ConfigurePayloads {
   project: unknown;
   issueTypePages: Record<string, unknown>;
   linkTypes: unknown;
+  projects?: Record<string, unknown>;
 }
 
 function jiraPayloadTransport(payloads: ConfigurePayloads): JiraTransport {
   return async (path, options) => {
     const base = path.split("?")[0];
-    if (options.method === "GET" && base === "/rest/api/3/project/10000")
-      return response(200, payloads.project);
-    if (options.method === "GET" && base === "/rest/api/3/issue/createmeta/10000/issuetypes") {
+    const project = /^\/rest\/api\/3\/project\/(\d+)$/.exec(base);
+    if (options.method === "GET" && project)
+      return response(200, payloads.projects?.[project[1]] ?? payloads.project);
+    if (options.method === "GET" && /^\/rest\/api\/3\/issue\/createmeta\/\d+\/issuetypes$/.test(base)) {
       const startAt =
         new URL(path, "https://fictional.invalid").searchParams.get("startAt") ?? "0";
       return response(200, payloads.issueTypePages[startAt] ?? { total: 0, issueTypes: [] });
@@ -715,6 +717,9 @@ function configureHarness(payloads: ConfigurePayloads) {
   return {
     service: new LabService(db as never, new Jira(jiraPayloadTransport(payloads))),
     saved: () => saved,
+    seed(value: SiteSettings) {
+      saved = value;
+    },
   };
 }
 
@@ -755,6 +760,75 @@ test("Configure accepts numeric Jira ids, a renamed link type and a non-Task wor
     recordsMode: "jira",
     releaseStatus: "Done",
   });
+});
+
+test("Configure ignores client release status ids and keeps stored ids only for unchanged space, work type and release statuses", async () => {
+  const app = configureHarness({
+    ...scenarioPayloads(),
+    projects: {
+      "20000": {
+        id: "20000",
+        key: "OPS",
+        name: "Operations",
+        projectTypeKey: "software",
+      },
+    },
+  });
+  const draft = {
+    projectId: "10000",
+    issueTypeId: "102",
+    linkTypeId: "10001",
+    policy: "step",
+    writeBack: "system",
+    recordsMode: "jira",
+    releaseStatus: "Done",
+  };
+  await app.service.configure("site-a", { ...draft, releaseStatusIds: ["forged"] }, "jira", null);
+  assert.equal(app.saved()?.releaseStatusIds, undefined);
+  const previous = { ...app.saved()!, releaseStatusIds: ["42"] };
+  app.seed(previous);
+  await app.service.configure(
+    "site-a",
+    { ...draft, approverGroup: "qa-approvers", releaseStatusIds: ["forged"] },
+    "jira",
+    settingsVersion(previous),
+  );
+  assert.deepEqual(app.saved()?.releaseStatusIds, ["42"]);
+  assert.equal(app.saved()?.approverGroup, "qa-approvers");
+  const kept = app.saved()!;
+  await app.service.configure(
+    "site-a",
+    { ...draft, releaseStatus: "Released", releaseStatusIds: ["forged"] },
+    "jira",
+    settingsVersion(kept),
+  );
+  assert.equal(app.saved()?.releaseStatusIds, undefined);
+  app.seed({ ...app.saved()!, releaseStatusIds: ["42"] });
+  await app.service.configure(
+    "site-a",
+    { ...draft, issueTypeId: "101", releaseStatus: "Released", releaseStatusIds: ["forged"] },
+    "jira",
+    settingsVersion(app.saved()!),
+  );
+  assert.equal(app.saved()?.releaseStatusIds, undefined);
+  app.seed({
+    projectId: "10000",
+    issueTypeId: "102",
+    linkTypeId: "10001",
+    policy: "step",
+    writeBack: "system",
+    recordsMode: "jira",
+    releaseStatus: "Done",
+    releaseStatusIds: ["42"],
+  });
+  await app.service.configure(
+    "site-a",
+    { ...draft, projectId: "20000" },
+    "jira",
+    settingsVersion(app.saved()!),
+  );
+  assert.equal(app.saved()?.projectId, "20000");
+  assert.equal(app.saved()?.releaseStatusIds, undefined, "a changed space clears stored ids");
 });
 
 test("Configure refuses a subtask work type", async () => {
@@ -1017,6 +1091,20 @@ test("observeReleaseRefusal reports a lot already in the release status", async 
   const app = refusalHarness({ issue });
   const result = await app.setup.observeReleaseRefusal(
     refusalInput, "50001", refusalCoverage, async () => "never",
+  );
+  assert.match(String(result), /already in the release status/);
+  assert.equal(app.calls.length, 1);
+});
+
+test("observeReleaseRefusal reports a lot already in a stored release status id", async () => {
+  const issue = structuredClone(payloadFixture("payload-issue-numeric.json")) as {
+    fields: { status: { id: number; name: string } };
+  };
+  issue.fields.status = { id: 12, name: "Fertig" };
+  const app = refusalHarness({ issue });
+  const result = await app.setup.observeReleaseRefusal(
+    { ...refusalInput, releaseStatus: "Erledigt", releaseStatusIds: ["12"] },
+    "50001", refusalCoverage, async () => "never",
   );
   assert.match(String(result), /already in the release status/);
   assert.equal(app.calls.length, 1);

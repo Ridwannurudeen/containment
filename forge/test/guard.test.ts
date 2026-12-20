@@ -319,3 +319,21 @@ test("an event without a valid work item does nothing", async () => {
   await f.run({ ...statusEvent("Done"), issue: { id: "../1" } });
   assert.deepEqual(f.calls, []);
 });
+
+test("a status change into a stored release status id runs the guard even when the name differs", async () => {
+  const f = fixture({ ...SETTINGS, releaseStatusIds: ["10002"] });
+  await f.run(statusEvent("Fertig"));
+  assert.deepEqual(guards(f.calls).map((call) => call[3]), [{ id: "777", from: "10001" }]);
+  const legacy = fixture(SETTINGS);
+  await legacy.run(statusEvent("Fertig"));
+  assert.equal(guards(legacy.calls).length, 0, "a missing id list falls back to the name match");
+});
+
+test("a numeric changelog status id runs the guard when the name differs", async () => {
+  const f = fixture({ ...SETTINGS, releaseStatus: "Erledigt", releaseStatusIds: ["10002"] });
+  const event = statusEvent("Fertig");
+  const item = event.changelog.items[0] as unknown as { to?: unknown };
+  item.to = 10002;
+  await f.run(event);
+  assert.deepEqual(guards(f.calls).map((call) => call[3]), [{ id: "777", from: "10001" }]);
+});

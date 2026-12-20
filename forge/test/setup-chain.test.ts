@@ -376,6 +376,12 @@ interface WorldOptions {
   payloadShape: "numeric" | "string";
   twoContext?: boolean;
   clock?: () => string;
+  fixtureData?: WorkflowFixtureFile;
+  afterInstallGate?: (
+    db: Database,
+    site: string,
+    result: { message: string; releaseStatusIds?: string[] },
+  ) => Promise<void> | void;
 }
 
 interface FakeIssue {
@@ -421,7 +427,9 @@ type ResolverReply = {
 };
 
 function createWorld(options: WorldOptions) {
-  const fixture = structuredClone(loadFixture<WorkflowFixtureFile>(options.fixture));
+  const fixture = structuredClone(
+    options.fixtureData ?? loadFixture<WorkflowFixtureFile>(options.fixture),
+  );
   const appStatusNames = new Map<string, string>();
   if (options.twoContext) {
     const inventory = fixture.inventory as {
@@ -850,19 +858,25 @@ function createWorld(options: WorldOptions) {
     prepareStorage: () => storageDb.ensureSchema(),
     preflightWorkflow: (settings) =>
       workflows.preflight(workflowInput(settings, runtime as never)),
-    installGate: (site, settings) =>
-      workflows.install(workflowInput(settings, runtime as never), async (update) => {
-        const owner = randomUUID();
-        if (!(await db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
-          throw new Error("Another lab operation is running. Retry shortly.");
-        try {
-          if (settingsVersion(settings) !== settingsVersion(await db.getSettings(site)))
-            throw new Error(SETTINGS_CHANGED);
-          return await update();
-        } finally {
-          await db.releaseLease(site, "sample", owner);
-        }
-      }),
+    installGate: async (site, settings) => {
+      const result = await workflows.install(
+        workflowInput(settings, runtime as never),
+        async (update) => {
+          const owner = randomUUID();
+          if (!(await db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
+            throw new Error("Another lab operation is running. Retry shortly.");
+          try {
+            if (settingsVersion(settings) !== settingsVersion(await db.getSettings(site)))
+              throw new Error(SETTINGS_CHANGED);
+            return await update();
+          } finally {
+            await db.releaseLease(site, "sample", owner);
+          }
+        },
+      );
+      await options.afterInstallGate?.(db, site, result);
+      return result;
+    },
     verifyGate: (site, access, target) =>
       containment.verifyWorkflowProtection(
         site,
@@ -1079,6 +1093,57 @@ async function runGuidedSetup(page: AdminPage): Promise<void> {
   prepare.click();
   assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
   await page.settled();
+}
+
+function fiftyOneReleaseStatusesFixture(): WorkflowFixtureFile {
+  const base = loadFixture<WorkflowFixtureFile>("team-managed-workflow.json");
+  const inventory = base.inventory as {
+    workflows: Record<string, unknown>[];
+    statuses: Record<string, unknown>[];
+  };
+  const workflow = inventory.workflows[0];
+  const template = (workflow.transitions as Record<string, unknown>[])[0];
+  const statuses = [...inventory.statuses];
+  const workflowStatuses = [...(workflow.statuses as Record<string, unknown>[])];
+  const transitions = [...(workflow.transitions as Record<string, unknown>[])];
+  for (let index = 1; index <= 51; index += 1) {
+    const reference = String(100 + index);
+    const name = `Release ${index}`;
+    statuses.push({
+      id: reference,
+      name,
+      statusCategory: "DONE",
+      statusReference: reference,
+      scope: { type: "PROJECT" },
+      description: null,
+    });
+    workflowStatuses.push({
+      statusReference: reference,
+      properties: {},
+      layout: { x: index, y: 0 },
+      deprecated: false,
+    });
+    transitions.push({
+      ...template,
+      id: String(200 + index),
+      name,
+      toStatusReference: reference,
+    });
+  }
+  inventory.statuses = statuses;
+  workflow.statuses = workflowStatuses;
+  workflow.transitions = transitions;
+  return {
+    ...base,
+    input: {
+      ...base.input,
+      releaseStatus: "Release 1",
+      additionalReleaseStatuses: Array.from(
+        { length: 50 },
+        (_, index) => `Release ${index + 2}`,
+      ),
+    },
+  };
 }
 
 function assertStoragePreparation(page: AdminPage): void {
@@ -1406,6 +1471,12 @@ async function runStandardChain(chain: StandardChain): Promise<void> {
   assert.ok(panel.protection, "the panel carries the recorded workflow protection receipt");
   assert.equal(panel.protection.transitionId, attempt.id);
   assert.equal(panel.protection.releaseStatus, chain.world.releaseStatus);
+  const savedSettings = await world.db.getSettings(SITE);
+  assert.deepEqual(
+    savedSettings?.releaseStatusIds,
+    [...new Set(world.guardedTransitions.map(({ to }) => to.id))],
+    "install persisted the resolved release status ids",
+  );
 }
 
 for (const chain of STANDARD_CHAINS)
@@ -1460,7 +1531,7 @@ test("setup chain: read-only system workflow stops at Save settings with copy gu
   assert.equal(settings, undefined);
 });
 
-test("setup chain: two read contexts (user read Fertig, app read Done) records a fail-open release", async () => {
+test("setup chain: two read contexts (user read Fertig, app read Done) are refused fail-closed", async () => {
   const world = createWorld({
     fixture: "localized-done-workflow.json",
     projectId: PROJECT_ID,
@@ -1498,14 +1569,320 @@ test("setup chain: two read contexts (user read Fertig, app read Done) records a
     issueKey: lot.issueKey,
   });
   assert.equal(world.issueStatus(lot.issueId).name, "Held");
-  const released = await world.releasePost(lot.issueId, attempt.id);
-  assert.equal(released.status, 204);
-  assert.deepEqual(world.issueStatus(lot.issueId), { id: "2", name: "Fertig" });
+  const savedSettings = await world.db.getSettings(SITE);
+  assert.deepEqual(savedSettings?.releaseStatusIds, [attempt.to.id]);
+  const refused = await world.releasePost(lot.issueId, attempt.id);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
   assert.equal(world.validatorPayloads.length, 2);
   assertValidatorAttempt(world.validatorPayloads[1], world, attempt, {
     issueId: lot.issueId,
     issueKey: lot.issueKey,
   });
+});
+
+test("two read contexts keep stored release status ids through a plain Configure Save", async () => {
+  const world = createWorld({
+    fixture: "localized-done-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Fertig",
+    payloadShape: "string",
+    twoContext: true,
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Fertig",
+  });
+  await runGuidedSetup(page);
+  const attempt = world.guardedTransitions[0];
+  assert.deepEqual((await world.db.getSettings(SITE))?.releaseStatusIds, [attempt.to.id]);
+  const document = page.document;
+  const group = document.getElementById("approver-group") as HTMLInputElement;
+  group.value = "qa-approvers";
+  group.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  const form = document.getElementById("settings-form") as HTMLFormElement;
+  form.dispatchEvent(new page.dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  assert.equal(document.getElementById("problem")!.hidden, true);
+  assert.equal(document.getElementById("status")!.textContent, "Settings saved.");
+  const saved = await world.db.getSettings(SITE);
+  assert.equal(saved?.approverGroup, "qa-approvers");
+  assert.deepEqual(saved?.releaseStatusIds, [attempt.to.id]);
+  const records = await world.db.listRecords(SITE);
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
+  const refused = await world.releasePost(lot.issueId, attempt.id);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
+});
+
+test("setup chain: removing stored release status ids flags protection unverified until guided setup restores them", async () => {
+  const world = createWorld({
+    fixture: "localized-done-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Fertig",
+    payloadShape: "string",
+    twoContext: true,
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Fertig",
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  const attempt = world.guardedTransitions[0];
+  const verified = await world.db.getSettings(SITE);
+  assert.ok(verified, "settings exist after guided setup");
+  assert.deepEqual(verified.releaseStatusIds, [attempt.to.id]);
+  const withoutIds = { ...verified };
+  delete withoutIds.releaseStatusIds;
+  await world.db.saveSettings(SITE, withoutIds);
+  assert.equal((await world.db.getSettings(SITE))?.releaseStatusIds, undefined);
+
+  const selfTest = document.getElementById("self-test") as HTMLButtonElement;
+  selfTest.click();
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  await waitFor(
+    () => assert.equal(document.getElementById("self-test-results")!.hidden, false),
+    { container: document.body, timeout: 15000 },
+  );
+  const optional = [...document.querySelectorAll("#optional-results > li")];
+  const protectionRow = optional.find((item) =>
+    (item.querySelector("strong")!.textContent ?? "").startsWith("Workflow protection:"),
+  );
+  assert.ok(protectionRow, "self-test renders the Workflow protection row");
+  assert.equal(protectionRow.querySelector("strong")!.textContent, "Workflow protection: needs attention");
+  assert.match(
+    protectionRow.querySelector("p")!.textContent ?? "",
+    /^Workflow protection is unverified\. /,
+  );
+
+  const bootstrapped = await world.invokeAdmin("bootstrap");
+  assert.equal(bootstrapped.ok, true, bootstrapped.error);
+  const generation = (bootstrapped.value!.sample as { generation?: unknown }).generation;
+  assert.equal(typeof generation, "string");
+  const stepFour = await world.invokeAdmin("verifyReleaseGate", {
+    generation,
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    releaseStatus: "Fertig",
+  });
+  assert.equal(stepFour.ok, true, stepFour.error);
+  assert.equal((stepFour.value as { verified?: unknown }).verified, false);
+  assert.match(
+    (stepFour.value as { message?: unknown }).message as string,
+    /Run guided setup \(install\) again to record the release status ids\.$/,
+  );
+
+  await runGuidedSetup(page);
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  const restored = await world.db.getSettings(SITE);
+  assert.deepEqual(restored?.releaseStatusIds, [attempt.to.id]);
+  const records = await world.db.listRecords(SITE);
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
+  const refused = await world.releasePost(lot.issueId, attempt.id);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
+});
+
+test("setup chain: a Save straight after guided setup succeeds without a stale settings version", async () => {
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  const form = document.getElementById("settings-form") as HTMLFormElement;
+  form.dispatchEvent(new page.dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  assert.equal(document.getElementById("problem")!.hidden, true);
+  assert.equal(document.getElementById("status")!.textContent, "Settings saved.");
+  assert.notEqual(document.getElementById("error")!.textContent, SETTINGS_CHANGED);
+});
+
+test("setup chain: a guided setup re-run after an edited form passes step 1 and keeps stored ids", async () => {
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  await runGuidedSetup(page);
+  const attempt = world.guardedTransitions[0];
+  const document = page.document;
+  const group = document.getElementById("approver-group") as HTMLInputElement;
+  group.value = "qa-approvers";
+  group.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  const prepare = document.getElementById("prepare-walkthrough") as HTMLButtonElement;
+  assert.equal(prepare.disabled, false);
+  prepare.click();
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  assert.equal(railStates(document)[0], "Done", "the edited form save passes the first guided setup step");
+  assert.notEqual(document.getElementById("error")!.textContent, SETTINGS_CHANGED);
+  const saved = await world.db.getSettings(SITE);
+  assert.equal(saved?.approverGroup, "qa-approvers");
+  assert.deepEqual(saved?.releaseStatusIds, [attempt.to.id]);
+});
+
+test("setup chain: installReleaseGate skips storing ids when the release statuses changed during install", async () => {
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+    async afterInstallGate(db, site, result) {
+      const current = await db.getSettings(site);
+      assert.ok(current, "settings exist during install");
+      assert.ok(result.releaseStatusIds?.length, "install resolved release status ids");
+      await db.saveSettings(site, { ...current, releaseStatus: "Released" });
+    },
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  await runGuidedSetup(page);
+  const saved = await world.db.getSettings(SITE);
+  assert.equal(saved?.releaseStatus, "Released");
+  assert.equal(saved?.releaseStatusIds, undefined, "changed release statuses skip the id write");
+  assert.equal(railStates(page.document)[3], "Stopped");
+});
+
+test("setup chain: a version mismatch at install with only an approver change stores the ids", async () => {
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+    async afterInstallGate(db, site, result) {
+      const current = await db.getSettings(site);
+      assert.ok(current, "settings exist during install");
+      assert.ok(result.releaseStatusIds?.length, "install resolved release status ids");
+      await db.saveSettings(site, { ...current, approverGroup: "qa-approvers" });
+    },
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.deepEqual(railStates(document).slice(0, 3), ["Done", "Done", "Done"]);
+  const attempt = world.guardedTransitions[0];
+  const saved = await world.db.getSettings(SITE);
+  assert.equal(saved?.approverGroup, "qa-approvers");
+  assert.deepEqual(saved?.releaseStatusIds, [attempt.to.id]);
+});
+
+test("setup chain: 51 release statuses store 50 ids and the overflow stays protected by name", async () => {
+  const fixture = fiftyOneReleaseStatusesFixture();
+  const additional = fixture.input.additionalReleaseStatuses!;
+  assert.equal(additional.length, 50);
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    fixtureData: fixture,
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Release 1",
+    additionalReleaseStatuses: additional,
+    payloadShape: "string",
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Release 1",
+    additional,
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.equal(document.getElementById("problem")!.hidden, true);
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  const saved = await world.db.getSettings(SITE);
+  assert.equal(saved?.releaseStatusIds?.length, 50);
+  const overflow = world.guardedTransitions.find((entry) => entry.to.name === "Release 51");
+  assert.ok(overflow, "the fixture has the overflow release transition");
+  assert.equal(saved?.releaseStatusIds?.includes(overflow.to.id), false);
+  assert.ok(saved?.additionalReleaseStatuses?.includes("Release 51"));
+  const records = await world.db.listRecords(SITE);
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
+  const refused = await world.releasePost(lot.issueId, overflow.id);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
 });
 
 test("missing release status lists at most eight workflow status names, Done-category first, without ids", async () => {

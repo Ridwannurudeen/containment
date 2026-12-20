@@ -267,6 +267,7 @@ test("parseSettings and releaseStatusesOf support additionalReleaseStatuses, app
   assert.equal(legacy.additionalReleaseStatuses, undefined);
   assert.equal(legacy.approverGroup, undefined);
   assert.equal(legacy.refusalStatuses, undefined);
+  assert.equal(legacy.releaseStatusIds, undefined);
 
   const extended = parseSettings({
     projectId: "10000",
@@ -277,6 +278,7 @@ test("parseSettings and releaseStatusesOf support additionalReleaseStatuses, app
     recordsMode: "jira",
     releaseStatus: "Released",
     additionalReleaseStatuses: [" Shipped ", "released", "QA Sign-Off"],
+    releaseStatusIds: [" 10001 ", "2", "10001"],
     approverGroup: " qa-approvers ",
     refusalStatuses: [" Quarantined ", "Under Investigation"],
   });
@@ -285,6 +287,7 @@ test("parseSettings and releaseStatusesOf support additionalReleaseStatuses, app
     "Shipped",
     "QA Sign-Off",
   ]);
+  assert.deepEqual(extended.releaseStatusIds, ["10001", "2"]);
   assert.equal(extended.approverGroup, "qa-approvers");
   assert.deepEqual(extended.refusalStatuses, [
     "Quarantined",

@@ -393,6 +393,7 @@ function massV3() {
   const sample = SAMPLES["mass-v3"];
   const f = fixture(sample);
   f.panel.settings.releaseStatus = "Done";
+  f.panel.settings.releaseStatusIds = ["42"];
   f.panel.settings.recordsMode = "forge-storage";
   const measurements = new Map(
     f.panel.lab.measurements.map((row) => [row.id, row]),
@@ -3102,6 +3103,7 @@ const JUDGE = "fictional-solo-judge";
 function v3Fixture() {
   const f = fixture(SAMPLES["mass-v3"]);
   f.panel.settings.releaseStatus = "Done";
+  f.panel.settings.releaseStatusIds = ["42"];
   const lot = f.panel.lots.find(({ id }) => id === "GP-26Q4")!;
   const place = () =>
     placeFixtureHold(
@@ -5352,4 +5354,134 @@ test("setting or changing the QA approver group invalidates outstanding approval
   assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
   delete f.panel.settings.approverGroup;
   assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+});
+
+test("release gate uses a stored release status id when the status name does not match", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  f.panel.settings.releaseStatus = "Erledigt";
+  f.panel.settings.releaseStatusIds = ["42"];
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done", undefined, "42"),
+    false,
+    "the stored status id alone marks the target as a release",
+  );
+});
+
+test("release gate still refuses when only the release status name matches", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  f.panel.settings.releaseStatus = "Done";
+  f.panel.settings.releaseStatusIds = ["other-status-id"];
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done", undefined, "99"),
+    false,
+  );
+});
+
+test("release gate allows a transition when neither the stored id nor the name matches", async () => {
+  const f = v3Fixture();
+  f.panel.settings.releaseStatus = "Done";
+  f.panel.settings.releaseStatusIds = ["42"];
+  const leases = f.leaseRequests;
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "In Progress", undefined, "99"),
+    true,
+  );
+  assert.equal(f.leaseRequests, leases, "an unguarded transition takes no lease");
+});
+
+test("a missing stored release status id list falls back to the name match only", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  f.panel.settings.releaseStatus = "Done";
+  delete f.panel.settings.releaseStatusIds;
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done", undefined, "42"),
+    false,
+    "the name match still refuses without a stored id list",
+  );
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Erledigt", undefined, "42"),
+    true,
+    "a missing id list never treats an id alone as a release",
+  );
+});
+
+test("the revert guard and the lot snapshot use the stored release status id rule", async () => {
+  const guard = fixture();
+  const issue = await releasedUnapproved(guard);
+  guard.panel.settings.releaseStatus = "Erledigt";
+  guard.panel.settings.releaseStatusIds = ["41"];
+  issue.fields.status = { id: "41", name: "Done" };
+  guard.back.push({ id: "51", name: "Reopen", to: { id: "40", name: "Held" } });
+  await guard.service.revertRelease(SITE, issue.id, { id: "9030", from: "40" }, labPath);
+  assert.equal(issue.fields.status.name, "Held");
+
+  const snapshot = massV3();
+  snapshot.panel.settings.releaseStatus = "Erledigt";
+  const start = await snapshot.panelNow();
+  await snapshot.containment.hold(SITE, snapshot.failure.issueId, snapshot.lot.id, start.report!.hash, HOLDER);
+  await snapshot.containment.sign(SITE, snapshot.failure.issueId, snapshot.lot.id, start.report!.hash, SIGNER);
+  snapshot.panel.settings.releaseStatusIds = ["done-42"];
+  const lotIssue = snapshot.issues.get(snapshot.lot.issueId!)!;
+  lotIssue.fields.status = { id: "done-42", name: "Fertig" };
+  const lotHold = async () =>
+    (await snapshot.containment.snapshot(SITE, snapshot.failure.issueId, HOLDER)).holds.find(
+      ({ lotId }) => lotId === snapshot.lot.id,
+    )!;
+  const released = await lotHold();
+  assert.equal(released.gate, "approved");
+  assert.equal(released.released, true);
+  delete snapshot.panel.settings.releaseStatusIds;
+  const fallback = await lotHold();
+  assert.equal(fallback.gate, "approved");
+  assert.equal(fallback.released, undefined, "a missing id list falls back to the name match");
+  lotIssue.fields.status = { name: "Erledigt" };
+  assert.equal((await lotHold()).released, true, "the name match still reports release");
+});
+
+test("revert guard leaves the lot in place when its previous status is a release status id only", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  f.panel.settings.releaseStatus = "Erledigt";
+  f.panel.settings.releaseStatusIds = ["42", "41"];
+  issue.fields.status = { id: "42", name: "Fertig" };
+  const before = f.calls.length;
+  await f.service.revertRelease(SITE, issue.id, { id: "9031", from: "41" }, labPath);
+  assert.deepEqual(issue.fields.status, { id: "42", name: "Fertig" });
+  assert.equal(
+    f.calls.slice(before).filter(
+      (call) => call.method === "POST" && call.path.endsWith("/transitions"),
+    ).length,
+    0,
+    "a previous status that is a release status by id is not moved back to",
+  );
+  assert(issue.fields.labels.includes(UNAPPROVED_LABEL));
+  const posted = guardComments(f, issue.id);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /left in place: its previous status is also a release status/);
+});
+
+test("revert guard reads a numeric Jira status id as a string against stored release status ids", async () => {
+  const f = fixture();
+  const issue = await releasedUnapproved(f);
+  f.panel.settings.releaseStatus = "Erledigt";
+  f.panel.settings.releaseStatusIds = ["42"];
+  issue.fields.status = { id: 42 as unknown as string, name: "Done" };
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  const read = await f.jira.issue(issue.id);
+  assert.deepEqual(read.fields.status, { id: "42", name: "Done" });
+  const before = f.calls.length;
+  await f.service.revertRelease(SITE, issue.id, { id: "9032", from: "41" }, labPath);
+  assert.equal(issue.fields.status.name, "Held");
+  assert.equal(
+    f.calls.slice(before).filter(
+      (call) => call.method === "POST" && call.path.endsWith("/transitions"),
+    ).length,
+    1,
+  );
+  const posted = guardComments(f, issue.id);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /moved back to Held/);
 });

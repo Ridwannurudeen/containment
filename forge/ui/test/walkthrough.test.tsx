@@ -437,6 +437,32 @@ test("full-access lot uses the matching source hash and current approval, even w
   assert.equal(states(view.getByRole("region", { name: "Hero walkthrough" }))[6], "next");
 });
 
+test("a released lot is recognised by its stored release status id when the name differs", async () => {
+  const stored = snapshot("approved", true);
+  stored.report = null;
+  delete stored.calibrationId;
+  delete stored.containment;
+  stored.settings.releaseStatus = "Erledigt";
+  stored.settings.releaseStatusIds = ["done-42"];
+  stored.lotContext = {
+    lotId: "GP-26Q4", status: "Fertig", statusId: "done-42", held: true, approval: "current",
+    holdRenewalAvailable: true, fictionalHolder: true, changes: [], releaseBlocked: false,
+    sources: [{
+      issueId: "10000", issueKey: "LAB-1", calibrationId: SAMPLES["mass-v3"].failureId,
+      hash: "c".repeat(64), readings: [], heldSource: true, approvedSource: true,
+      approval: "current",
+    }],
+  };
+  const app = harness(stored);
+  const view = render(<App mode="panel" client={app.client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  const headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.match(headline, /^Step 7 of 7: Preview 14 July\. Next action: /);
+  assert.doesNotMatch(headline, /Complete the actual Jira release transition/);
+  assert.deepEqual(states(rail), ["done", "elsewhere", "earlier", "done", "check", "elsewhere", "done", "current"]);
+  view.unmount();
+});
+
 test("a released lot moves the walkthrough header to step 7 and never asks for the release again", async () => {
   const stored = snapshot("approved", true);
   stored.report = null;

@@ -125,6 +125,11 @@ function fixture(selectable: readonly SampleId[] = SELECTABLE_SAMPLES) {
         if (storageSteps > 0)
           throw new StoragePendingError("Preparing storage.");
       },
+      async saveSettings() {},
+      async acquireLease() {
+        return true;
+      },
+      async releaseLease() {},
       async getSampleChoice() {
         return sampleChoice;
       },
