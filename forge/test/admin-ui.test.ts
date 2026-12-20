@@ -868,7 +868,7 @@ test("reopened Setup points an administrator to the saved refusal after sample a
   (f.document.getElementById("run") as HTMLButtonElement).click();
   await f.settled();
   assert.match(f.status.textContent!, /Sample look-back saved/);
-  assert.match(protection.textContent!, /Run Self-test.*recorded Jira refusal/i);
+  assert.equal(protection.textContent, receipt);
   assert.deepEqual(primaryActions(f), ["open-failure"]);
   f.button.click();
   await f.settled();
@@ -876,6 +876,144 @@ test("reopened Setup points an administrator to the saved refusal after sample a
   assert.deepEqual(primaryActions(f), ["open-failure"]);
   assert.equal(f.calls.filter((name) => name === "selfTest").length, 2);
   assert.equal(f.calls.includes("verifyReleaseGate"), false);
+});
+
+type ProbeSample = {
+  count: number;
+  ready: boolean;
+  optionalSetup?: boolean;
+  id?: string;
+  generation?: string;
+};
+
+const LOOK_BACK_REPLY = {
+  ok: true,
+  value: {
+    counts: previewValue.report.counts,
+    policy: "step",
+    hash: previewValue.report.hash,
+  },
+};
+
+async function verifiedGuidedSetup(
+  respond: (name: string, payload?: unknown) => unknown | Promise<unknown>,
+  sample: ProbeSample = { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION },
+  bootstrapExtra: Record<string, unknown> = {},
+) {
+  const f = await fixture(true, undefined, {}, sample, (name, payload) =>
+    name === "installReleaseGate"
+      ? { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } }
+      : name === "verifyReleaseGate"
+        ? verifiedReply
+        : respond(name, payload),
+  undefined, bootstrapExtra);
+  const r = rail(f);
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+  return { f, r };
+}
+
+test("sample look-back after guided setup keeps the Jira receipt, Done rail and open-failure primary", async () => {
+  const { f, r } = await verifiedGuidedSetup((name) =>
+    name === "runLookBack" ? LOOK_BACK_REPLY : undefined,
+  );
+  const receipt = r.protection();
+  assert.match(receipt, /^Workflow protection verified\. Recorded Jira refusal/);
+  assert.equal(r.openFailure.textContent, "Open failed calibration DEMO-4");
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.equal(r.protection(), receipt);
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+  assert.equal((f.document.getElementById("look-back") as HTMLElement).hidden, false);
+});
+
+test("sample look-back after another tab removes the sample falls back to guided setup", async () => {
+  const sample: ProbeSample = { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION };
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    Object.assign(sample, { count: 0, ready: false, generation: undefined });
+    return { ok: false, error: "Create the sample lab before running its look-back." };
+  }, sample);
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(r.error(), "Create the sample lab before running its look-back.");
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  assert.equal(r.openFailure.hidden, true);
+  assert.match(r.protection(), /Run Self-test to check workflow protection/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
+
+test("sample look-back reporting success after another tab replaces the sample drops the deleted key", async () => {
+  const sample: ProbeSample = { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION };
+  const extra: Record<string, unknown> = {
+    settingsVersion: "a".repeat(64),
+    failure: { id: "4", key: "DEMO-4" },
+  };
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    sample.generation = REPLACEMENT_GENERATION;
+    extra.failure = { id: "9", key: "DEMO-9" };
+    return LOOK_BACK_REPLY;
+  }, sample, extra);
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  assert.equal(r.openFailure.textContent, "Open failed calibration DEMO-9");
+  assert.match(r.protection(), /Run Self-test to check workflow protection/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
+
+test("sample look-back after another tab changes settings demotes the verified setup", async () => {
+  const extra: Record<string, unknown> = { settingsVersion: "a".repeat(64) };
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    extra.settingsVersion = "b".repeat(64);
+    return LOOK_BACK_REPLY;
+  }, undefined, extra);
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  assert.match(r.protection(), /Run Self-test to check workflow protection/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
+
+test("sample look-back after another tab changes the failed calibration key falls back to guided setup", async () => {
+  const extra: Record<string, unknown> = {
+    settingsVersion: "a".repeat(64),
+    failure: { id: "4", key: "DEMO-4" },
+  };
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    extra.failure = null;
+    return LOOK_BACK_REPLY;
+  }, undefined, extra);
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  assert.equal(r.openFailure.hidden, true);
+  assert.match(r.protection(), /Run Self-test to check workflow protection/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
+
+test("sample look-back whose settings reload fails does not promote the cached failed calibration", async () => {
+  const { f, r } = await verifiedGuidedSetup((name) =>
+    name === "runLookBack" ? LOOK_BACK_REPLY : undefined,
+  );
+  f.flags.loadError = "SQL";
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(r.error(), "SQL could not be read.");
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  assert.equal(r.openFailure.disabled, true);
+  assert.match(r.protection(), /Run Self-test to check workflow protection/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
 });
 
 test("Self-test cannot promote a saved refusal after settings change during its refresh", async () => {

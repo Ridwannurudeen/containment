@@ -807,8 +807,42 @@ reset.addEventListener("click", () => {
 });
 run.addEventListener("click", () => {
   void action(async () => {
+    const verified = setupVerified;
+    const rail = railStates.map((step) => step.textContent);
+    const receipt = gateProtection.textContent;
+    const settingsVersion = state?.settingsVersion;
+    const generation = state?.sample.generation;
+    const failureKey = state?.failure?.key;
     clearSelfTestResults();
-    const result = await request("runLookBack");
+    let result: { counts: Record<string, number>; policy: string; hash: string } | undefined;
+    let failure: unknown;
+    try {
+      result = await request("runLookBack");
+    } catch (error: unknown) {
+      failure = error;
+    }
+    try {
+      await load(true);
+    } catch (error: unknown) {
+      state = undefined;
+      element("sample-state").textContent =
+        "Sample progress could not be read. Choose Retry to reload setup.";
+      throw error;
+    }
+    if (!result) throw failure;
+    if (
+      state &&
+      state.settingsVersion === settingsVersion &&
+      state.sample.generation === generation &&
+      state.failure?.key === failureKey
+    ) {
+      setupVerified = verified;
+      railStates.forEach((step, index) => {
+        step.textContent = rail[index];
+      });
+      gateProtection.textContent = receipt;
+      controls();
+    }
     const output = element("look-back");
     output.textContent = `${result.counts["still conforms"]} still conform; ${result.counts["now fails"]} now fail; ${result.counts.indeterminate} indeterminate. Policy: ${result.policy}. Evidence hash: ${result.hash}.`;
     output.hidden = false;
