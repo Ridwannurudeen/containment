@@ -190,7 +190,7 @@ type Context = "calibration" | "lot" | "lot-only" | "lab";
 const IMPORT = "Use Edit lab, CSV import, Load corrected export, Preview import, then Import 2 measurements.";
 const LAB_IMPORT = "Open CSV import, Load corrected export, Preview import, then Import 2 measurements.";
 const REFUSAL = "Try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put.";
-const LAB_REFUSAL = "Return to the failed calibration, then try the release transition on GP-26Q4 in Jira: it should be refused and the lot's status stays put.";
+const CHECK_JIRA = "Return to the failed calibration to check GP-26Q4's Jira status and review Customer B's notice.";
 const REVIEW_DRAFT = "Review B's draft and any withdrawal in the failed Calibration's Look-back. Then, under its source calibration, choose Repair hold, then Approve release.";
 const WITHDRAW = "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft.";
 const RELEASE = "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates.";
@@ -293,7 +293,7 @@ test("every normal step keeps its scripted action and adds no recovery in calibr
       action: "Use Open failed calibration and open its Look-back panel. Review the computed Look-back." },
     { context: "lab", name: "step 4", active: "corrected", build: () => labOnly(snapshot()), action: LAB_IMPORT },
     { context: "lab", name: "step 4 after import", active: "refused", build: () => labOnly(snapshot("no-hold", true)),
-      action: `${LAB_REFUSAL} ${REVIEW_DRAFT}` },
+      action: CHECK_JIRA },
   ];
   for (const row of rows) {
     const label = `${row.context} ${row.name}`;
@@ -469,7 +469,7 @@ test("each deviation names what is still possible, the next action and what cann
       action: "This view cannot see the readings. Open the failed calibration to check whether the two values are corrected before importing anything." },
     { context: "lab", deviation: "reopened-corrected", name: "Lab resumes from evidence",
       build: () => labOnly(snapshot("approved", true)), expected: [],
-      action: `${LAB_REFUSAL} ${REVIEW_DRAFT}` },
+      action: CHECK_JIRA },
   ];
   const covered = new Set(rows.map(({ context, deviation }) => `${deviation}:${context === "lot-only" ? "lot" : context}`));
   for (const deviation of ["corrected-before-approval", "skipped-notice", "different-onset", "newer-correction", "reopened-corrected"])
@@ -558,6 +558,20 @@ function harness(stored: Frame | LabView) {
   };
   return { client, requests };
 }
+
+test("the initial early release points to the current step without saved-onset guidance", async () => {
+  const frame = snapshot("approved");
+  frame.containment!.holds[1].released = true;
+  const { client } = harness(frame);
+  const view = render(<App mode="panel" client={client} />);
+  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  assert.match(rail.textContent!, /GP-26Q4 already reached its Jira release status/);
+  assert.ok(rail.querySelector('[data-deviation="different-onset"]') === null);
+  assert.equal(
+    view.container.querySelector("header.journey > p")!.textContent,
+    "Holds, notices and approvals are in Lots and customers below. Follow the current step above.",
+  );
+});
 
 test("the panel header follows the rail and points to a saved correction", async () => {
   const before = harness(snapshot("awaiting-approval"));

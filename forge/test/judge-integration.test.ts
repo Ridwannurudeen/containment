@@ -862,12 +862,12 @@ function customers(report: LookBackReport): string[] {
   return report.customers.map(({ customer }) => customer);
 }
 
-function railState(panel: JourneyPanel) {
+function railState(data: JourneyPanel | LabView, mode: "panel" | "lab" = "panel") {
   const markup = renderToStaticMarkup(createElement(Walkthrough, {
-    data: panel,
+    data,
     available: true,
     busy: false,
-    mode: "panel",
+    mode,
   }));
   const dom = new JSDOM(markup);
   const document = dom.window.document;
@@ -979,7 +979,7 @@ async function importCorrectedExport(w: World) {
   );
   const saved = await w.invokeLab("saveMeasurements", { revision: snap.revision, rows });
   assert.equal(saved.ok, true, saved.error);
-  return { rows, revision: snap.revision };
+  return { rows, revision: snap.revision, lab: saved.value as unknown as LabView };
 }
 
 async function runLookBack(w: World) {
@@ -1637,7 +1637,7 @@ describe("seven-step judge journey integration", () => {
     assert.deepEqual(await releaseValidation(w, lot.issueId), { result: true });
     await completeTransition(w, lot.issueId);
 
-    await importCorrectedExport(w);
+    const { lab } = await importCorrectedExport(w);
     const panel = await panelSnapshot(w, ext);
     assert.equal(w.issues.get(lot.issueId)!.fields.status.name, "Done");
     const q4 = panel.containment.holds.find(({ lotId }) => lotId === FIXTURE_HOLD_LOT);
@@ -1654,6 +1654,12 @@ describe("seven-step judge journey integration", () => {
     assert.equal(rail.states[5], "current");
     assert.notEqual(rail.current, "preview");
     assert.match(rail.action!, /Approval is stale on the current evidence.*Withdraw draft/);
+
+    const editLab = railState(lab, "lab");
+    assert.equal(editLab.states[3], "done");
+    assert.match(editLab.action!, /Return to the failed calibration to check GP-26Q4's Jira status and review Customer B's notice/);
+    assert.doesNotMatch(editLab.action!, /Try the release transition|it should be refused/i);
+    assert.equal(editLab.states[6], "unknown");
   });
 
   test("interrupted setup resumes and a correction imported before approval still needs a renewed hold and approval", async () => {
