@@ -1063,20 +1063,29 @@ describe("release regression suite", () => {
 const GATE_VERIFICATION_FAILURE =
   "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
 
-function coldGateWorld(issues: Array<{ id: string; labels: string[] }> = []) {
+function coldGateWorld(
+  issues: Array<{
+    id: string;
+    labels: string[];
+    properties?: Record<string, unknown>;
+    issueReadStatus?: number;
+  }> = [],
+) {
   const sql = new MemorySql();
   const storage = new Database(sql);
   const db = new Database(sql, undefined, { deferSchema: true });
   const releaseIntake = db.releaseGuardIntake();
   const jiraCalls: string[] = [];
+  const jiraWrites: string[] = [];
   const statusNames: Record<string, string> = {
     "31": "Done",
     "44": "Quality released",
     "10003": "Released",
   };
   const issueById = new Map(issues.map((issue) => [issue.id, issue]));
-  const jira = new Jira(async (path) => {
+  const jira = new Jira(async (path, options) => {
     jiraCalls.push(path);
+    if (options.method !== "GET") jiraWrites.push(`${options.method} ${path}`);
     const status = /^\/rest\/api\/3\/status\/(\d+)$/.exec(path);
     if (status) {
       const name = statusNames[status[1]];
@@ -1091,6 +1100,8 @@ function coldGateWorld(issues: Array<{ id: string; labels: string[] }> = []) {
     if (issueMatch) {
       const issue = issueById.get(issueMatch[1]);
       if (!issue) return { status: 404, ok: false, text: async () => "" };
+      if (issue.issueReadStatus !== undefined)
+        return { status: issue.issueReadStatus, ok: false, text: async () => "" };
       return {
         status: 200,
         ok: true,
@@ -1104,7 +1115,7 @@ function coldGateWorld(issues: Array<{ id: string; labels: string[] }> = []) {
               labels: issue.labels,
               issuelinks: [],
             },
-            properties: {},
+            properties: issue.properties ?? {},
           }),
       };
     }
@@ -1123,7 +1134,7 @@ function coldGateWorld(issues: Array<{ id: string; labels: string[] }> = []) {
       issue: { id: issueId },
       transition: { to: { id: statusId } },
     });
-  return { sql, storage, db, releaseIntake, jira, jiraCalls, containment, transition };
+  return { sql, storage, db, releaseIntake, jira, jiraCalls, jiraWrites, containment, transition };
 }
 
 async function captureGate<T>(
@@ -1170,12 +1181,17 @@ describe("release gate on a cold reinstall", () => {
 
   test("kept validator allows an ordinary Done before and after storage preparation", async () => {
     const g = coldGateWorld([{ id: ORDINARY_LOT, labels: [SAMPLE_LABEL] }]);
+    const reads = [
+      "/rest/api/3/status/31",
+      `/rest/api/3/issue/${ORDINARY_LOT}`,
+    ];
     assert.deepEqual(await g.transition(ORDINARY_LOT, "31"), { result: true });
     assert.deepEqual(
-      g.jiraCalls,
-      ["/rest/api/3/status/31"],
-      "the allowed ordinary transition reads no Jira issue",
+      g.jiraCalls.map((path) => path.split("?")[0]),
+      reads,
+      "the allowed ordinary transition reads the target status and the item only",
     );
+    assert.deepEqual(g.jiraWrites, [], "the allowed ordinary transition writes nothing to Jira");
     assert.equal(g.sql.migrations.size, 0, "the gate does not start schema migrations");
     assert.deepEqual(
       g.sql.db
@@ -1187,10 +1203,8 @@ describe("release gate on a cold reinstall", () => {
 
     await prepareColdStorage(g.storage);
     assert.deepEqual(await g.transition(ORDINARY_LOT, "31"), { result: true });
-    assert.deepEqual(g.jiraCalls, [
-      "/rest/api/3/status/31",
-      "/rest/api/3/status/31",
-    ]);
+    assert.deepEqual(g.jiraCalls.map((path) => path.split("?")[0]), [...reads, ...reads]);
+    assert.deepEqual(g.jiraWrites, []);
   });
 
   test("partial schema with only an empty settings table still allows an ordinary Done", async () => {
@@ -1200,7 +1214,60 @@ describe("release gate on a cold reinstall", () => {
     );
     assert.deepEqual(await g.transition(ORDINARY_LOT, "31"), { result: true });
     assert.equal(g.sql.migrations.size, 0);
-    assert.deepEqual(g.jiraCalls, ["/rest/api/3/status/31"]);
+    assert.deepEqual(g.jiraCalls.map((path) => path.split("?")[0]), [
+      "/rest/api/3/status/31",
+      `/rest/api/3/issue/${ORDINARY_LOT}`,
+    ]);
+    assert.deepEqual(g.jiraWrites, []);
+  });
+
+  test("cold reinstall refuses a retained hold property on Done and allows the unheld twin", async () => {
+    const retainedHold = {
+      version: 1,
+      held: true,
+      lotId: "GP-26Q4",
+      calibrationIssueId: "400",
+      hash: "a".repeat(64),
+      revision: "b".repeat(64),
+      generation: "generation-1",
+      evidenceLink: "/browse/LAB-400",
+    };
+    const g = coldGateWorld([
+      { id: ORDINARY_LOT, labels: [SAMPLE_LABEL] },
+      { id: HELD_LOT, labels: [SAMPLE_LABEL], properties: { "asfound-containment": retainedHold } },
+    ]);
+    assert.deepEqual(await g.transition(HELD_LOT, "31"), {
+      result: false,
+      errorMessage: RELEASE_APPROVAL_REQUIRED,
+    });
+    assert.deepEqual(await g.transition(ORDINARY_LOT, "31"), { result: true });
+    assert.deepEqual(g.jiraCalls.map((path) => path.split("?")[0]), [
+      "/rest/api/3/status/31",
+      `/rest/api/3/issue/${HELD_LOT}`,
+      "/rest/api/3/status/31",
+      `/rest/api/3/issue/${ORDINARY_LOT}`,
+    ]);
+    assert.deepEqual(g.jiraWrites, [], "judging Done writes nothing to Jira");
+    assert.equal(g.sql.migrations.size, 0, "the gate does not start schema migrations");
+    assert.deepEqual(
+      g.sql.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'asfound_%'")
+        .all(),
+      [],
+      "cold storage is untouched by either Done decision",
+    );
+  });
+
+  test("cold reinstall refuses Done when the item's retained properties cannot be read", async () => {
+    const g = coldGateWorld([
+      { id: ORDINARY_LOT, labels: [SAMPLE_LABEL], issueReadStatus: 500 },
+    ]);
+    const { result, logs } = await captureGate(() => g.transition(ORDINARY_LOT, "31"));
+    assert.deepEqual(result, { result: false, errorMessage: GATE_VERIFICATION_FAILURE });
+    assert.equal(logs.length, 1);
+    assert.match(String(logs[0][0]), /release validator failed at validate:/);
+    assert.equal(g.sql.migrations.size, 0);
+    assert.deepEqual(g.jiraWrites, []);
   });
 
   test("cold storage with saved settings still fails closed for an ordinary Done", async () => {

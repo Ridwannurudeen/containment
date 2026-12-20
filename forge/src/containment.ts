@@ -2448,8 +2448,14 @@ export class ContainmentService {
       if (
         intakeSettings === undefined &&
         !isReleaseStatus(undefined, targetStatus, targetStatusId)
-      )
-        return true;
+      ) {
+        // The item's retained Jira hold marker is the only gate evidence on a
+        // cold reinstall. Refuse a held item and any item whose marker read
+        // cannot be verified.
+        const issue = await this.jira.issue(lotIssueId);
+        if (issue.id !== lotIssueId || !issue.properties) return false;
+        return !hasLotHoldMarker(issue);
+      }
       const state = await this.db.getContainment(site, lotIssueId);
       const check = state?.releaseCheck;
       if (check?.statusId === targetStatusId) {
