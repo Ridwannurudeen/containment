@@ -39,6 +39,53 @@ const reading = (value: number) =>
     ? String(value)
     : value.toLocaleString("en-GB", { maximumSignificantDigits: 21 });
 
+const VERDICT_ROWS = [
+  "still conforms",
+  "now fails",
+  "indeterminate",
+  "not made worse",
+  "not accepted at release",
+] as const;
+
+/** The unchanged-totals sentence, matching the Lab status and Configure preview, or undefined when totals moved. */
+function unchangedTotals(
+  rows: ComparisonRow[],
+  customers: { saved: readonly string[]; proposed: readonly string[] },
+) {
+  const verdicts = VERDICT_ROWS.map(
+    (verdict) =>
+      [
+        verdict,
+        rows.find(
+          (row) =>
+            row.kind === "outcome" &&
+            row.label === `${verdict[0].toUpperCase()}${verdict.slice(1)}`,
+        ),
+      ] as const,
+  );
+  if (verdicts.slice(0, 3).some(([, row]) => !row)) return undefined;
+  if (verdicts.some(([, row]) => row && row.saved !== row.proposed))
+    return undefined;
+  const review = rows.find((row) => row.label === "Measurements needing review");
+  if (!review) return undefined;
+  const counts = verdicts
+    .flatMap(([verdict, row]) =>
+      row && Number(row.proposed) > 0 ? [`${row.proposed} ${verdict}`] : [],
+    )
+    .join(", ");
+  const totals =
+    review.saved === review.proposed
+      ? `Verdict totals are unchanged: ${counts}; ${review.proposed} ${review.proposed === "1" ? "result needs" : "results need"} review.`
+      : `Verdict totals are unchanged: ${counts}; results needing review ${review.saved} → ${review.proposed}.`;
+  const rises = rows.flatMap((row) => {
+    const match = /^(.+) flagged \((?:shipped|unshipped)\)$/.exec(row.label);
+    return match && row.changed && Number(row.proposed) > Number(row.saved)
+      ? [`${match[1]} rises from ${row.saved} to ${row.proposed}.`]
+      : [];
+  });
+  return [totals, reviewChange(customers).line, ...rises].join(" ");
+}
+
 function Arithmetic({
   saved,
   proposed,
@@ -404,7 +451,8 @@ export function Amendment({
                     ? failure.rows.some(
                         (row) => row.kind === "outcome" && row.changed,
                       )
-                      ? "This correction changes the consequences marked above."
+                      ? (unchangedTotals(failure.rows, failure.customers) ??
+                        "This correction changes the consequences marked above.")
                       : "Individual measurement outcomes or review flags change."
                     : "No consequence: the totals, lot counts and shipped customers needing review are unchanged."}
               </p>

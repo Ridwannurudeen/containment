@@ -6,6 +6,8 @@ import { SAMPLES } from "../../../shared/sample-lab.ts";
 import {
   compareAmendment,
   MATERIALITY as GATE_MATERIALITY,
+  type AmendmentComparison,
+  type ComparisonRow,
 } from "../../src/amend.ts";
 import type { ContainmentRecord } from "../../src/containment.ts";
 import type { MappedRecord } from "../../src/database.ts";
@@ -56,6 +58,75 @@ const COMPARISON_WAIT = { timeout: 15_000 };
 
 const V3 = SAMPLES["mass-v3"];
 const HEADER = "id,instrumentId,at,value,lot";
+const HERO_PREVIEW_SENTENCE =
+  "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8.";
+const FIGURE_PREVIEW_SENTENCE =
+  "Verdict totals are unchanged: 50 still conforms, 7 now fails, 8 indeterminate; 15 results need review. No customer enters or leaves review. Fictional Customer A stays in review. GP-26Q1 rises from 2 to 3.";
+
+/** A comparison with its own figures, to prove the sentence reads the rows. */
+function syntheticComparison(
+  edit: (rows: ComparisonRow[]) => ComparisonRow[] = (rows) => rows,
+): AmendmentComparison {
+  const row = (label: string, saved: string, proposed: string): ComparisonRow => ({
+    kind: "outcome",
+    label,
+    saved,
+    proposed,
+    changed: saved !== proposed,
+  });
+  return {
+    revision: "a".repeat(64),
+    policy: "step",
+    changed: [
+      {
+        id: "GP-SYN-01",
+        instrumentId: "REF-100G",
+        lot: "GP-26Q1",
+        recorded: {
+          unit: "mg",
+          lower: 99900,
+          upper: 100100,
+          U: 13,
+          k: 2,
+          decisionRule: { kind: "guarded", guardBand: 0.2 },
+        },
+        original: { value: 100034, at: "2026-07-14T09:00:00.000Z" },
+        corrected: { value: 100035, at: "2026-07-14T09:00:00.000Z" },
+        results: [],
+      },
+    ],
+    identical: 0,
+    failures: [
+      {
+        failureId: "CAL-SYN",
+        rows: edit([
+          row("Still conforms", "50", "50"),
+          row("Now fails", "7", "7"),
+          row("Indeterminate", "8", "8"),
+          row("Measurements needing review", "15", "15"),
+          row(
+            "Shipped customers needing review",
+            "Fictional Customer A",
+            "Fictional Customer A",
+          ),
+          row("GP-26Q1 flagged (unshipped)", "2", "3"),
+          row("GP-26Q3 flagged (shipped)", "4", "3"),
+        ]),
+        consequence: true,
+        renewal: false,
+        unchanged: 1,
+        alsoChanged: [],
+        savedHash: "a".repeat(64),
+        proposedHash: "b".repeat(64),
+        customers: {
+          saved: ["Fictional Customer A"],
+          proposed: ["Fictional Customer A"],
+        },
+      },
+    ],
+    unmatchedApprovals: [],
+  };
+}
 
 /** The mass-v3 notebook, selected explicitly, with a current second-person approval on Q4. */
 function fixture(comparisonReady = Promise.resolve()) {
@@ -218,7 +289,11 @@ test("the mass-v3 corrected export shows saved against proposed evidence before 
       .getByRole("row", { name: /^Still conforms/ })
       .classList.contains("amend-changed"),
   );
-  assert(view.getByText(/This correction changes the consequences/));
+  assert(view.getByText(HERO_PREVIEW_SENTENCE));
+  assert.ok(
+    view.queryByText("This correction changes the consequences marked above.") ===
+      null,
+  );
   assert(view.getByText(new RegExp(`${MATERIALITY}\\.`)));
 
   for (const id of ["GP-BAL01-03", "GP-BAL01-20"])
@@ -252,6 +327,75 @@ test("the mass-v3 corrected export shows saved against proposed evidence before 
     ["previewAmendment"],
   );
 });
+
+test("the corrected export preview pins the unchanged-totals sentence above the consequence table", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  await preview(view, swapCsv(app.snapshot, "GP-BAL01-03", "GP-BAL01-20"));
+  const summary = view.getByText(HERO_PREVIEW_SENTENCE);
+  assert.equal(summary.className, "amend-verdict");
+  assert.ok(
+    view
+      .getByRole("table", { name: /Consequences for/ })
+      .compareDocumentPosition(summary) & 4,
+  );
+});
+
+test("the one-click exchange preview pins the same unchanged-totals sentence", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
+  const challenge = within(
+    view.getByRole("region", { name: "Preview a reading exchange" }),
+  );
+  fireEvent.click(challenge.getByRole("button", { name: "Preview 03 ↔ 20" }));
+  await challenge.findByRole(
+    "heading",
+    { name: "Saved evidence vs Proposed evidence" },
+    COMPARISON_WAIT,
+  );
+  assert(challenge.getByText(HERO_PREVIEW_SENTENCE));
+});
+
+test("a correction that moves the verdict totals keeps the old consequence sentence", async () => {
+  const app = fixture();
+  const view = render(<Lab {...app.props()} />);
+  const corrected = reading(app.snapshot, "GP-BAL01-03");
+  await preview(
+    view,
+    `${HEADER}\n${corrected.id},${corrected.instrumentId},${corrected.at},100015,${corrected.lot}`,
+  );
+  assert.deepEqual(cells(view, "Still conforms"), ["49", "50"]);
+  assert.deepEqual(cells(view, "Now fails"), ["8", "7"]);
+  assert(
+    view.getByText("This correction changes the consequences marked above."),
+  );
+  assert.ok(view.queryByText(/Verdict totals are unchanged/) === null);
+});
+
+test("the unchanged-totals sentence reads every figure from the comparison rows", () => {
+  const view = render(<Amendment comparison={syntheticComparison()} />);
+  const summary = view.getByText(FIGURE_PREVIEW_SENTENCE);
+  assert.equal(summary.className, "amend-verdict");
+  assert.ok(
+    view.queryByText(
+      "This correction changes the consequences marked above.",
+    ) === null,
+  );
+});
+
+for (const missing of ["Still conforms", "Now fails", "Indeterminate"]) {
+  test(`a comparison missing its ${missing} row shows no unchanged-totals sentence`, () => {
+    const comparison = syntheticComparison((rows) =>
+      rows.filter((row) => row.label !== missing),
+    );
+    const view = render(<Amendment comparison={comparison} />);
+    assert(
+      view.getByText("This correction changes the consequences marked above."),
+    );
+    assert.ok(view.queryByText(/Verdict totals are unchanged/) === null);
+  });
+}
 
 test("the three one-click exchanges reveal both verdicts and consequences only after preview", async () => {
   const app = fixture();
