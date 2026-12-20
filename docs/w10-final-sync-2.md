@@ -339,3 +339,62 @@ Look-back | forge/static/index.html:259
 - `Open failed calibration` is hidden until a failure key exists at `forge/static/admin.ts:299-301`; a fresh installation has `failure: null` at `forge/src/index.ts:207-223`.
 - Reinstall classification and messages: `forge/src/service.ts:1087-1090,1504-1538,1540-1660`. Covered by `forge/test/setup-chain.test.ts:3131-3357` (retained completed setups), `:3635-3661` (containment property and held marker refused), `:3662-3675` (verified lot in a release status refused), `:3676-3700` (plain record and unrelated third-party property allowed), `:3701-3733` (inspection-only for label-only, label-only with third-party property, and malformed record), `:3734-3757` (count and mixed note), `:3758-3771` (standalone withdrawn notice exempt), `:3823-3900` (lone held label, invalid event time and conflicting event identity give inspection or mixed cases), and `:3931-4081` (verified, swapped, duplicated, isolated and recovered events).
 - `forge/test/admin-ui.test.ts:1934` asserts `Run guided setup`, not `Create sample lab`; the literal `Create sample lab` in that file is at `:375`.
+
+## Phase B3
+
+Source pin: `22b7c92`, the `codex/m2-m3` head. `app/.git/MERGE_HEAD` was absent; `git merge codex/m2-m3` fast-forwarded `w3-final-sync-2` from `fd8de4c` to `22b7c92`. The merged code includes `w3-first-load` (`8045e84`, with the `62abf74` provenance follow-up). Documentation only; no code, manifest, `README.md` or `scripts/verify-site.md` edit.
+
+### What the first-load lane proves, and where it is stated
+
+- Slow first open: `forge/ui/src/App.tsx:236-241` sets one 8 s mount timer. After 8 s with no data the status paragraph reads `Still loading. The first open after install or an update can take up to 30 seconds.` Backoff and automatic retries do not reset it; `Loading Look-back…`, `Loading lab…` and `Updating evidence…` are the earlier status strings (`:216,219,230`). It clears on data, terminal failure or unmount. Tests: `forge/ui/test/first-load.test.tsx:421-447` (appears at 8 s and clears on data), `:535-571` (appears during platform backoff for panel and Lab), `:635-719` (mixed lease and platform retry sequence, and terminal failure).
+- Automatic read retry only: `forge/ui/src/App.tsx:549-583` retries a `PlatformReplyError` for `panelSnapshot` and `labSnapshot` at most three attempts in total (2 s then 4 s). Writes never take that path. Responses with `ok: false` keep their refusal text and stop immediately. Tests: `forge/ui/test/first-load.test.tsx:294-324` (one rejection recovers through `Updating evidence…` with no alert), `:326-352` (three attempts then the fixed read sentence), `:354-384` (rejected `holdLot` shows the fixed write sentence and never retries), `:386-416` (Lab first open), `:576-601` (resolved refusal stops immediately).
+- Fixed sentences: read and write client sentences at `forge/ui/src/platform-reply.ts:1-4`; server sentence at `forge/src/reply-sanitizer.ts:65-78`, with only a fixed class label from `diagnosticLabel` (`:36-63`). Tests: `forge/test/error-surface.test.ts:708-736` (built-in engine classes), `:738-775` (Forge SQL and API classes), `:1356-1393` (listed deliberate messages unchanged), `:1681-1744` (source-enumerated deliberate engine and setup messages unchanged).
+- Cold-load cost: pinned at `forge/test/error-surface.test.ts:778-800` for one cold production-configured `panelSnapshot`: 56 SQL statements, 0 DDL, 28 Jira requests (13 as the app, 15 as the user). The read-wave test `:807-854` records 11 mapped reads, the panel issue first and then waves of 6 and 4.
+- Judge-facing docs state only these offline facts and mark the live first open as pending. Residual risks remain only in `docs/w10-first-load.md`.
+
+### Documents synced
+
+- `docs/release/judge-guide-final.md`: new "The first open" section; the `Updating evidence…` row now covers both the three-attempt read retry and the four-attempt lease retry; four new "If you see X" rows for the slow-load line, read sentence, write sentence and fixed unexpected-reply sentence. No bracket markers.
+- `docs/release/judge-guide.md`: the same section and rows with VERIFY LIVE markers mapped to checklist row 10; the staging evidence paragraph notes the pending first-open check on candidate 11. Five new marker lines.
+- `docs/release/judge-guide-final-owner-checklist.md`: five matching dropped-marker rows (17 VERIFY LIVE rows against 17 marker lines in the working copy head); Install Test 2 row for the first open after the candidate 11 deploy (timed Look-back, heading, counts, comparison against 56 SQL and 28 Jira requests, 13 app and 15 user), row for the slow-load line if the first open exceeds 8 s, and row for no raw error text anywhere during the walkthrough.
+- `docs/release/devpost-draft.md`: "First open and error wording" paragraph; testing-instruction note; pending live first-open check and offline-only first-load bullet; source 46 and citations re-pinned to `22b7c92`; citations to the guide, `Impact.tsx`, `containment.ts`, `service.ts`, `admin-ui.test.ts` and `setup-chain.test.ts` re-mapped to `22b7c92` lines.
+- `docs/release/readme-proposed-changes.md`: target candidate `22b7c92`; README and site-guide blocks gain the first-open behavior, fixed sentences and cold-load pin; release maintainer checks gain the candidate 11 first-open, slow-load and raw-error check.
+- `docs/release/demo-script.md`, `docs/release/shot-list.md`, `docs/release/bonus-writeups.md`: pins moved to `22b7c92`; citations to changed files and to the edited judge guide and proposed replacements re-mapped.
+- `docs/release/checklist.md` was not edited. Its 1441-pass entries are dated offline receipts at their artifact commits, not current counts. Measured in this phase: Forge 2224 passed, bench-bridge 20 passed, judge rehearsal 35 passed.
+
+### Phase B3 label grep log
+
+The query was `git grep -n -F -e <label> 22b7c92 -- forge/ui/src forge/ui/test forge/src forge/test forge/static shared` for each line below. Output is reduced to source definitions and representative test pins.
+
+```text
+Still loading. The first open after install or an update can take up to 30 seconds. | forge/ui/src/App.tsx:239; forge/ui/test/first-load.test.tsx:292
+Forge did not return a reply. This can happen on the first open after install or an update. | forge/ui/src/platform-reply.ts:2; forge/ui/test/first-load.test.tsx:288; forge/ui/test/bridge.test.ts:57
+Forge did not confirm this action. Refresh to see whether it finished before trying again. | forge/ui/src/platform-reply.ts:4; forge/ui/test/first-load.test.tsx:290; forge/ui/test/bridge.test.ts:59
+Containment stopped on an unexpected reply from Jira or storage. Retry; if it repeats, open Configure and run Self-test. | forge/src/reply-sanitizer.ts:66; forge/test/containment.test.ts:4
+Containment stopped on an unexpected reply from Jira or storage ( | forge/src/reply-sanitizer.ts:73
+Release requirements are outstanding. | forge/src/containment.ts:75
+Loading Look-back… | forge/ui/src/App.tsx:216
+Loading lab… | forge/ui/src/App.tsx:219
+Updating evidence… | forge/ui/src/App.tsx:230
+Retry | forge/ui/src/App.tsx:1304
+```
+
+- The fixed sentence with a label is composed at `forge/src/reply-sanitizer.ts:73` from `diagnosticLabel` cases such as `TypeError` at `:37` and `ForgeSQLAPIError` at `:45`; `forge/test/error-surface.test.ts:540-542` builds the expected labelled sentence and `:708-775` asserts the engine and SQL/API classes.
+- `Release requirements are outstanding.` is the first sentence of `RELEASE_APPROVAL_REQUIRED` at `forge/src/containment.ts:75`.
+- `Look-back: REF-100G` is composed at `forge/ui/src/Panel.tsx:1115` from the fixture instrument id; rendered assertions include `forge/ui/test/components.test.tsx:236`.
+- `Open failed calibration <KEY>` remains composed at `forge/static/admin.ts:301` as logged in Phase B2.
+
+### Locked gates
+
+One run under this lane's own `gate.lock`, created with `mkdir` at 2026-12-20T08:48:54+01:00 with owner `lane=final-sync-2-b3 pid=497653 time=2026-12-20T08:48:54+01:00`; the owner file and lock directory were removed after the checks.
+
+| Check | Result |
+| --- | --- |
+| NOTICE | Pass. 143 Forge and 9 bench-bridge runtime entries plus 3 browser helper packages; 84 retained texts. |
+| Submission check in the checkout | Expected exit 1. 34 files, 64 errors: README.md 43 and scripts/verify-site.md 21; 131 warnings, 13 quoted findings suppressed. No other file has an error. |
+| Submission check with readme-proposed-changes applied in a private scratch copy | Exit 0. 34 files, 0 errors, 150 warnings, 13 quoted findings suppressed. Scratch removed. |
+| Judge rehearsal | Pass. 35 passed, 0 failed, 0 cancelled, 0 skipped. |
+| Forge tests (`cd forge && npm test`) | Pass. 2224 passed, 0 failed, 0 cancelled, 0 skipped. |
+| Bench-bridge tests | Pass. 20 passed, 0 failed. |
+
+Raw gate logs are in `codex-runs/w2/final-sync-2-b3-*.log`. No push, deploy, submission or live check was performed.
