@@ -189,6 +189,7 @@ modules:
       resolver:
         function: lab-resolver
       useAsConfig: true
+      useAsGetStarted: true
   function:
     - key: lab-agent-fit
       handler: generated/forge/src/index.agentCheckFitForUse
