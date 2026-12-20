@@ -46,6 +46,7 @@ import {
   orderForCalculation,
   sampleOf,
   sampleRecords,
+  sameReleaseScope,
   SETUP_REQUIRED,
   settingsVersion,
   WRITE_LEASE_SECONDS,
@@ -464,7 +465,11 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         throw new Error("Another lab operation is running. Retry shortly.");
       try {
         const current = await dependencies.db.getSettings(site);
-        if (current && settingsVersion(current) === settingsVersion(settings))
+        if (
+          current &&
+          (settingsVersion(current) === settingsVersion(settings) ||
+            sameReleaseScope(current, settings))
+        )
           await dependencies.db.saveSettings(site, {
             ...current,
             // At most 50 ids are stored; overflow release statuses fall back to their names.

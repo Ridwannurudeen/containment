@@ -55,9 +55,18 @@ stale and would make the next Configure Save fail as stale.
 Configure ignores any client-supplied `releaseStatusIds`. It carries the
 previously stored ids forward only when the space, work type and lowercased
 release status names are unchanged; any change clears them until the next
-install resolves them again. Sites installed before this change have no stored
-ids and keep today's name-only behaviour until an install resolves and stores
-them.
+install resolves them again. The same test, `sameReleaseScope` in
+`forge/src/service.ts`, lets the install persist store the freshly resolved ids
+on a settings version mismatch caused by an unrelated save (for example an
+approver group change) while still skipping the write when the space, work
+type or release status names changed.
+
+Sites installed before this change have no stored ids and keep today's
+name-only behaviour in the validator until an install resolves and stores
+them. Self-test and guided setup step 4 do not count such a site as verified:
+`workflowProtection` returns a receipt only when ids are stored, and
+`verifyWorkflowProtection` returns unverified with guidance to run guided setup
+(install) again.
 
 ## Deployment rule (GBI-3)
 

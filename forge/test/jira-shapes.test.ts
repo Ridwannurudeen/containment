@@ -678,14 +678,16 @@ interface ConfigurePayloads {
   project: unknown;
   issueTypePages: Record<string, unknown>;
   linkTypes: unknown;
+  projects?: Record<string, unknown>;
 }
 
 function jiraPayloadTransport(payloads: ConfigurePayloads): JiraTransport {
   return async (path, options) => {
     const base = path.split("?")[0];
-    if (options.method === "GET" && base === "/rest/api/3/project/10000")
-      return response(200, payloads.project);
-    if (options.method === "GET" && base === "/rest/api/3/issue/createmeta/10000/issuetypes") {
+    const project = /^\/rest\/api\/3\/project\/(\d+)$/.exec(base);
+    if (options.method === "GET" && project)
+      return response(200, payloads.projects?.[project[1]] ?? payloads.project);
+    if (options.method === "GET" && /^\/rest\/api\/3\/issue\/createmeta\/\d+\/issuetypes$/.test(base)) {
       const startAt =
         new URL(path, "https://fictional.invalid").searchParams.get("startAt") ?? "0";
       return response(200, payloads.issueTypePages[startAt] ?? { total: 0, issueTypes: [] });
@@ -761,7 +763,17 @@ test("Configure accepts numeric Jira ids, a renamed link type and a non-Task wor
 });
 
 test("Configure ignores client release status ids and keeps stored ids only for unchanged space, work type and release statuses", async () => {
-  const app = configureHarness(scenarioPayloads());
+  const app = configureHarness({
+    ...scenarioPayloads(),
+    projects: {
+      "20000": {
+        id: "20000",
+        key: "OPS",
+        name: "Operations",
+        projectTypeKey: "software",
+      },
+    },
+  });
   const draft = {
     projectId: "10000",
     issueTypeId: "102",
@@ -799,6 +811,24 @@ test("Configure ignores client release status ids and keeps stored ids only for 
     settingsVersion(app.saved()!),
   );
   assert.equal(app.saved()?.releaseStatusIds, undefined);
+  app.seed({
+    projectId: "10000",
+    issueTypeId: "102",
+    linkTypeId: "10001",
+    policy: "step",
+    writeBack: "system",
+    recordsMode: "jira",
+    releaseStatus: "Done",
+    releaseStatusIds: ["42"],
+  });
+  await app.service.configure(
+    "site-a",
+    { ...draft, projectId: "20000" },
+    "jira",
+    settingsVersion(app.saved()!),
+  );
+  assert.equal(app.saved()?.projectId, "20000");
+  assert.equal(app.saved()?.releaseStatusIds, undefined, "a changed space clears stored ids");
 });
 
 test("Configure refuses a subtask work type", async () => {

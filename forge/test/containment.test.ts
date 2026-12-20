@@ -393,6 +393,7 @@ function massV3() {
   const sample = SAMPLES["mass-v3"];
   const f = fixture(sample);
   f.panel.settings.releaseStatus = "Done";
+  f.panel.settings.releaseStatusIds = ["42"];
   f.panel.settings.recordsMode = "forge-storage";
   const measurements = new Map(
     f.panel.lab.measurements.map((row) => [row.id, row]),
@@ -3102,6 +3103,7 @@ const JUDGE = "fictional-solo-judge";
 function v3Fixture() {
   const f = fixture(SAMPLES["mass-v3"]);
   f.panel.settings.releaseStatus = "Done";
+  f.panel.settings.releaseStatusIds = ["42"];
   const lot = f.panel.lots.find(({ id }) => id === "GP-26Q4")!;
   const place = () =>
     placeFixtureHold(

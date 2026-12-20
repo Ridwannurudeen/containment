@@ -1628,6 +1628,88 @@ test("two read contexts keep stored release status ids through a plain Configure
   assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
 });
 
+test("setup chain: removing stored release status ids flags protection unverified until guided setup restores them", async () => {
+  const world = createWorld({
+    fixture: "localized-done-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Fertig",
+    payloadShape: "string",
+    twoContext: true,
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Fertig",
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  const attempt = world.guardedTransitions[0];
+  const verified = await world.db.getSettings(SITE);
+  assert.ok(verified, "settings exist after guided setup");
+  assert.deepEqual(verified.releaseStatusIds, [attempt.to.id]);
+  const withoutIds = { ...verified };
+  delete withoutIds.releaseStatusIds;
+  await world.db.saveSettings(SITE, withoutIds);
+  assert.equal((await world.db.getSettings(SITE))?.releaseStatusIds, undefined);
+
+  const selfTest = document.getElementById("self-test") as HTMLButtonElement;
+  selfTest.click();
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  await waitFor(
+    () => assert.equal(document.getElementById("self-test-results")!.hidden, false),
+    { container: document.body, timeout: 15000 },
+  );
+  const optional = [...document.querySelectorAll("#optional-results > li")];
+  const protectionRow = optional.find((item) =>
+    (item.querySelector("strong")!.textContent ?? "").startsWith("Workflow protection:"),
+  );
+  assert.ok(protectionRow, "self-test renders the Workflow protection row");
+  assert.equal(protectionRow.querySelector("strong")!.textContent, "Workflow protection: needs attention");
+  assert.match(
+    protectionRow.querySelector("p")!.textContent ?? "",
+    /^Workflow protection is unverified\. /,
+  );
+
+  const bootstrapped = await world.invokeAdmin("bootstrap");
+  assert.equal(bootstrapped.ok, true, bootstrapped.error);
+  const generation = (bootstrapped.value!.sample as { generation?: unknown }).generation;
+  assert.equal(typeof generation, "string");
+  const stepFour = await world.invokeAdmin("verifyReleaseGate", {
+    generation,
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    releaseStatus: "Fertig",
+  });
+  assert.equal(stepFour.ok, true, stepFour.error);
+  assert.equal((stepFour.value as { verified?: unknown }).verified, false);
+  assert.match(
+    (stepFour.value as { message?: unknown }).message as string,
+    /Run guided setup \(install\) again to record the release status ids\.$/,
+  );
+
+  await runGuidedSetup(page);
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  const restored = await world.db.getSettings(SITE);
+  assert.deepEqual(restored?.releaseStatusIds, [attempt.to.id]);
+  const records = await world.db.listRecords(SITE);
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
+  const refused = await world.releasePost(lot.issueId, attempt.id);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
+});
+
 test("setup chain: a Save straight after guided setup succeeds without a stale settings version", async () => {
   const world = createWorld({
     fixture: "team-managed-workflow.json",
@@ -1694,7 +1776,7 @@ test("setup chain: a guided setup re-run after an edited form passes step 1 and 
   assert.deepEqual(saved?.releaseStatusIds, [attempt.to.id]);
 });
 
-test("setup chain: installReleaseGate skips storing ids when settings changed during install", async () => {
+test("setup chain: installReleaseGate skips storing ids when the release statuses changed during install", async () => {
   const world = createWorld({
     fixture: "team-managed-workflow.json",
     projectId: PROJECT_ID,
@@ -1707,7 +1789,7 @@ test("setup chain: installReleaseGate skips storing ids when settings changed du
       const current = await db.getSettings(site);
       assert.ok(current, "settings exist during install");
       assert.ok(result.releaseStatusIds?.length, "install resolved release status ids");
-      await db.saveSettings(site, { ...current, policy: "linear" });
+      await db.saveSettings(site, { ...current, releaseStatus: "Released" });
     },
   });
   const page = await launchAdmin(world);
@@ -1720,8 +1802,42 @@ test("setup chain: installReleaseGate skips storing ids when settings changed du
   });
   await runGuidedSetup(page);
   const saved = await world.db.getSettings(SITE);
-  assert.equal(saved?.policy, "linear");
-  assert.equal(saved?.releaseStatusIds, undefined, "a changed settings version skips the id write");
+  assert.equal(saved?.releaseStatus, "Released");
+  assert.equal(saved?.releaseStatusIds, undefined, "changed release statuses skip the id write");
+  assert.equal(railStates(page.document)[3], "Stopped");
+});
+
+test("setup chain: a version mismatch at install with only an approver change stores the ids", async () => {
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+    async afterInstallGate(db, site, result) {
+      const current = await db.getSettings(site);
+      assert.ok(current, "settings exist during install");
+      assert.ok(result.releaseStatusIds?.length, "install resolved release status ids");
+      await db.saveSettings(site, { ...current, approverGroup: "qa-approvers" });
+    },
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.deepEqual(railStates(document).slice(0, 3), ["Done", "Done", "Done"]);
+  const attempt = world.guardedTransitions[0];
+  const saved = await world.db.getSettings(SITE);
+  assert.equal(saved?.approverGroup, "qa-approvers");
+  assert.deepEqual(saved?.releaseStatusIds, [attempt.to.id]);
 });
 
 test("setup chain: 51 release statuses store 50 ids and the overflow stays protected by name", async () => {

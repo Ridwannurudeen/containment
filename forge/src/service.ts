@@ -169,6 +169,15 @@ export function settingsVersion(settings: SiteSettings | undefined): string | nu
 const releaseStatusNames = (settings: SiteSettings) =>
   releaseStatusesOf(settings).map((status) => status.toLowerCase()).sort().join("\n");
 
+/** Whether two settings keep the same space, work type and release status names. */
+export function sameReleaseScope(previous: SiteSettings, settings: SiteSettings): boolean {
+  return (
+    previous.projectId === settings.projectId &&
+    previous.issueTypeId === settings.issueTypeId &&
+    releaseStatusNames(previous) === releaseStatusNames(settings)
+  );
+}
+
 const identity = (record: LabRecord) => `${record.kind}:${record.data.id}`;
 /** Every record identity any known sample seeds: what Reset may remove. */
 const sampleIdentities = () =>
@@ -839,9 +848,7 @@ export class LabService {
       settings.recordsMode = recordsMode;
       if (
         previous?.releaseStatusIds !== undefined &&
-        previous.projectId === settings.projectId &&
-        previous.issueTypeId === settings.issueTypeId &&
-        releaseStatusNames(previous) === releaseStatusNames(settings)
+        sameReleaseScope(previous, settings)
       )
         settings.releaseStatusIds = previous.releaseStatusIds;
       const project = await this.jira.project(settings.projectId);

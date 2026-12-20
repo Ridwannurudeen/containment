@@ -2310,7 +2310,11 @@ export class ContainmentService {
     );
     if (!fixture?.ready || !fixture.issueId) return;
     const recorded = (await this.db.getContainment(site, fixture.issueId))?.workflowProtection;
-    if (recorded?.correlated && recorded.scope === protectionScope(settings))
+    if (
+      recorded?.correlated &&
+      settings.releaseStatusIds !== undefined &&
+      recorded.scope === protectionScope(settings)
+    )
       return recorded.receipt;
   }
 
@@ -2351,6 +2355,8 @@ export class ContainmentService {
         target.issueTypeId !== settings.issueTypeId ||
         target.releaseStatus !== (settings.releaseStatus ?? LEGACY_RELEASE_STATUS)
       ) return unverified(REFRESH_RELEASE_CHECK);
+      if (settings.releaseStatusIds === undefined)
+        return unverified("Run guided setup (install) again to record the release status ids.");
 
       const inspection = await inspect(settings);
       const coverage = inspection.coverage;
