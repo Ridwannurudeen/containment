@@ -1,6 +1,6 @@
 # Bonus prize write-ups (for owner review)
 
-**Status.** Draft only. Nothing has been selected or submitted. Pinned to commit `ce1163a`. Each write-up has an inclusion gate: the things that must be true, and verified on the exact judged build, before the owner selects that bonus in the form. Bracketed numbers point to the source list at the end.
+**Status.** Draft only. Nothing has been selected or submitted. Pinned to commit `d4a0d4e`. Each write-up has an inclusion gate: the things that must be true, and verified on the exact judged build, before the owner selects that bonus in the form. Bracketed numbers point to the source list at the end.
 
 All lab, lot and customer names below come from the fictional `mass-v3` sample.
 
@@ -152,15 +152,15 @@ Conditional sentences:
 3. The listed app's behaviour matches the submitted build, including test data and optional-feature limits [22].
 4. Listing prerequisites are complete: Developer Space publication, billing, partner identity checks, support contact, privacy and security answers [22]. [OWNER]
 
-Nothing for this bonus exists at `ce1163a`.
+Nothing for this bonus exists at `d4a0d4e`.
 
 ---
 
 ## Sources
 
-**Pinning note.** These citations are pinned to commit `ce1163a`, the merged lane head on 20 Dec 2026. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
+**Pinning note.** These citations are pinned to commit `d4a0d4e`, the merged lane head on 20 Dec 2026. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
 
-App repository, at commit `ce1163a`:
+App repository, at commit `d4a0d4e`:
 
 1. `forge/manifest.yml:22-37`: `rovo:agent` "Containment look-back" with four actions and the skill.
 2. `forge/manifest.yml:38-122`: `rovo:skill` `asfound-lookback-review` depending on the four tools; the four `action` modules, each `actionVerb: GET`.
@@ -174,21 +174,21 @@ App repository, at commit `ce1163a`:
 10. `docs/numbers.md:41-48`: per-lot review counts, shipped customers, totals unchanged after the correction.
 11. `docs/release/checklist.md:14`: manifest schema check with a CLI that supports `app.rovo`.
 12. `docs/release/manifest-truth.md:11`: `app.rovo` required from 5 January 2027; installed CLI 16.1.0 schema rejects it.
-13. `docs/release/judge-guide.md:59` and `:80`: installer role while the Graph scope ships; asking the agent and checking its evidence hash.
+13. `docs/release/judge-guide.md:61` and `:82`: installer role while the Graph scope ships; asking the agent and checking its evidence hash.
 14. `docs/release/checklist.md:38`: Self-test Rovo/MCP handler row is not a Rovo chat or Connected apps check; empty Graph result is not confirmed.
 15. `docs/release/checklist.md:17`: ordinary and restricted-user access across panel, Rovo and MCP.
 16. `docs/release/remote-keep-or-remove.md:15` and `:18`: assignment and @mention removed from release claims; physical acquisition outside release claims.
 17. `docs/release/readme-proposed-changes.md:142`: Connected apps enablement and MCP client steps.
 18. `docs/numbers.md:101-105`: onset proposed by one person and approved by another, then used by holds, notices and the gate.
-19. Teamwork Graph change: `docs/release/judge-guide.md:59` (install as the site's organization administrator; Administer Jira for configuration).
+19. Teamwork Graph change: `docs/release/judge-guide.md:61` (install as the site's organization administrator; Administer Jira for configuration).
 20. `docs/privacy-policy-draft.md:15`: what the policy says about linked evidence and Teamwork Graph.
 21. `docs/release/checklist.md:51`: judge build unlicensed and link-shared; separate Marketplace identity; owner approval; keep the review ticket.
 22. `docs/release/checklist.md:48-49`: Marketplace twin verification and listing fields.
-23. Teamwork Graph change: `forge/ui/src/Panel.tsx:116-121` and `:388-394` (source labels; proposal only for direct Jira-link events); `forge/src/service.ts:1997-2186` (every Graph id re-read under the caller's Jira access).
-24. Teamwork Graph change: `docs/release/judge-guide.md:72` and `:78` (the two-hop clue, its label and status line, and its 16 to 11 preview).
+23. Teamwork Graph change: `forge/ui/src/Panel.tsx:116-121` and `:388-394` (source labels; proposal only for direct Jira-link events); `forge/src/service.ts:2030-2219` (every Graph id re-read under the caller's Jira access).
+24. Teamwork Graph change: `docs/release/judge-guide.md:74` and `:80` (the two-hop clue, its label and status line, and its 16 to 11 preview).
 25. Offline Rovo evaluation: `forge/test/rovo-eval.test.ts:749-774` (reply rubric), `:956-2238` (34 questions), `:2249-2270` (per-question loop), `:2272-2328` (paged walk and mid-walk edit refusal), `:2330-2358` (coverage test).
-26. Staging results, 19 and 20 Dec 2026: `docs/release/judge-guide.md:22` and `:78` (candidates 3 to 9; candidate 3: Linked onset candidates, the label `Teamwork Graph: two links away`, and its status line); `docs/release/judge-guide.md:92` (onset approval).
-27. Staging results, 19 Dec 2026: `docs/release/judge-guide.md:34` (candidate 4: no Rovo entry point on the site).
+26. Staging results, 19 and 20 Dec 2026: `docs/release/judge-guide.md:22` and `:80` (candidates 3 to 9; candidate 3: Linked onset candidates, the label `Teamwork Graph: two links away`, and its status line); `docs/release/judge-guide.md:94` (onset approval).
+27. Staging results, 19 Dec 2026: `docs/release/judge-guide.md:36` (candidate 4: no Rovo entry point on the site).
 
 Rules (planning folder beside the app repository, `research/`):
 
