@@ -592,7 +592,15 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     await dependencies.legacyLotCustomer(site, issueId, authorize, { use, version }, started);
     return { resolved: true };
   });
-  return makeResolver(sanitizeHandlerReplies(handlers));
+  const resolve = makeResolver(sanitizeHandlerReplies(handlers));
+  const handle: typeof resolve = (request, runtime) => {
+    const { call } = request;
+    // The Forge resolver normalizes falsy payloads to {} before the admin handler runs.
+    if (call.functionKey === "previewInvestigation" && call.payload !== undefined && !call.payload)
+      return resolve({ ...request, call: { ...call, payload: [] } }, runtime);
+    return resolve(request, runtime);
+  };
+  return handle;
 }
 
 interface LabDependencies {

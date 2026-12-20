@@ -1151,6 +1151,41 @@ function exchangeHelp(exchange: [string, string]): string {
   return `Fictional preview: runs the ${exchange.join(" ↔ ")} reading exchange on the in-memory sample and shows before and after side by side. It does not hold or release anything in Jira.`;
 }
 
+function samePreviewSource(before: LookBackReport, after: LookBackReport): boolean {
+  return before.failure.instrumentId === after.failure.instrumentId &&
+    before.failure.at === after.failure.at &&
+    before.policy === after.policy &&
+    before.calculationSemanticsVersion === after.calculationSemanticsVersion;
+}
+
+function matchesExchange(
+  before: LookBackReport,
+  correction: InvestigationPreview["correction"],
+  [left, right]: [string, string],
+): boolean {
+  const { report: after, exchange } = correction;
+  if (exchange[0] !== left || exchange[1] !== right ||
+    !samePreviewSource(before, after) || after.hash === before.hash ||
+    before.results.length !== after.results.length) return false;
+
+  const values = new Map(before.results.map(({ measurementId, value }) => [measurementId, value]));
+  const first = values.get(left);
+  const second = values.get(right);
+  if (first === undefined || second === undefined || values.size !== before.results.length) return false;
+  values.set(left, second);
+  values.set(right, first);
+  return after.results.every(({ measurementId, value }) =>
+    values.get(measurementId) === value && values.delete(measurementId),
+  );
+}
+
+async function requestCanonicalPreview(): Promise<InvestigationPreview> {
+  const preview = await request("previewInvestigation");
+  if (!matchesExchange(preview.report, preview.correction, ["GP-BAL01-03", "GP-BAL01-20"]))
+    throw new Error("The returned preview did not match the canonical example. Retry the preview.");
+  return preview;
+}
+
 function exchangeChooser(
   preview: InvestigationPreview,
   help: HTMLElement,
@@ -1251,8 +1286,8 @@ function exchangeChooser(
       if (!current()) return;
       if (
         result.report.hash !== report.hash ||
-        result.correction.exchange[0] !== exchange[0] ||
-        result.correction.exchange[1] !== exchange[1]
+        !samePreviewSource(report, result.report) ||
+        !matchesExchange(report, result.correction, exchange)
       )
         throw new Error("The returned exchange did not match this preview. Recalculate the selected exchange.");
       showComparison(result.correction);
@@ -1430,7 +1465,7 @@ previewButton.addEventListener("click", () => {
   if (prepare.hidden) return;
   void action(async () => {
     if (prepare.hidden) return;
-    const preview = await request("previewInvestigation");
+    const preview = await requestCanonicalPreview();
     renderPreview(preview, false);
     status.textContent =
       "Preview ready: fictional sample data computed in memory, with no Jira or SQL writes. Run real setup to hold lots in Jira and enforce release.";
@@ -1441,8 +1476,7 @@ previewCorrectionButton.addEventListener("click", () => {
   if (prepare.hidden) return;
   void action(async () => {
     if (prepare.hidden) return;
-    const preview =
-      shownPreview ?? (await request("previewInvestigation"));
+    const preview = shownPreview ?? (await requestCanonicalPreview());
     renderPreview(preview, true);
     status.textContent =
       "Correction preview on: the fictional exchange is applied in memory only. Nothing is held or released in Jira.";

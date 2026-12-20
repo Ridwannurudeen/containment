@@ -2626,7 +2626,6 @@ test("Preview the investigation renders resolver text without executing markup",
     customer: injected,
   };
   payload.report.assumptions = [injected];
-  payload.correction.exchange = [injected, injected];
   payload.correction.report.customers = [{ customer: injected, lots: ["GP-26Q3"] }];
   payload.correction.report.hash = injected;
   const f = await fixture(true, undefined, {}, { count: 16, ready: true, id: "mass-v3" }, (name) =>
@@ -2645,7 +2644,6 @@ test("Preview the investigation renders resolver text without executing markup",
   assert.equal(report.querySelectorAll("img").length, 0);
   assert.equal((f.dom.window as unknown as { previewInjected?: boolean }).previewInjected, undefined);
   assert.match(report.querySelector("#preview-correction-table tbody")!.textContent!, /<img src=x onerror=/);
-  assert.match(f.document.getElementById("preview-correction-help")!.textContent!, /<img src=x onerror=/);
   assert.match(report.querySelector("#preview-correction-summary")!.textContent!, /<img src=x onerror=/);
 });
 
@@ -3013,6 +3011,84 @@ test("Feature 1.8 refuses a different or reversed returned pair and accepts the 
     "Fictional Customer B, Fictional Customer C",
     "Fictional Customer B, Fictional Customer C",
   ]);
+});
+
+for (const buttonId of ["preview-investigation-button", "preview-correction-button"]) {
+  test(`FP-01 refuses a noncanonical default from ${buttonId}, then retries the canonical exchange`, async () => {
+    let reply = exchangeReplies[0];
+    const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name) =>
+      name === "previewInvestigation" ? { ok: true, value: reply } : undefined,
+    );
+    const click = async (id: string) => {
+      (f.document.getElementById(id) as HTMLButtonElement).click();
+      await f.settled();
+    };
+    const report = f.document.getElementById("preview-report")!;
+    const problem = f.document.getElementById("problem")!;
+    await click(buttonId);
+    assert.equal(report.hidden, true, "an inconsistent default must never render");
+    assert.equal(problem.hidden, false);
+    assert.match(problem.textContent!, /canonical/i);
+
+    reply = previewValue;
+    await click("retry");
+    assert.equal(problem.hidden, true);
+    await click("preview-correction-button");
+    let ui = readingChooser(f);
+    assert.match(ui.caption(), /GP-BAL01-03 \u2194 GP-BAL01-20/);
+
+    reply = exchangeReplies[0];
+    await click("preview-investigation-button");
+    assert.equal(problem.hidden, false, "refresh must also refuse a bad default");
+    ui = readingChooser(f);
+    ui.canonical.click();
+    assert.match(ui.caption(), /GP-BAL01-03 \u2194 GP-BAL01-20/);
+    assert.match(ui.result(), /Fictional Customer B leaves review/);
+    assert.deepEqual(f.calls, ["bootstrap", ...Array(3).fill("previewInvestigation")]);
+  });
+}
+
+test("FP-02 refuses the canonical corrected report labelled as 03 and 18 and permits retry", async () => {
+  const selected = exchangeReplies[0];
+  const staleReplies = [
+    { ...previewValue, correction: { ...previewValue.correction, exchange: unchangedExchange } },
+    { ...selected, report: { ...selected.report, hash: previewValue.correction.report.hash } },
+    {
+      ...selected,
+      correction: {
+        ...selected.correction,
+        report: {
+          ...selected.correction.report,
+          calculationSemanticsVersion: selected.report.calculationSemanticsVersion - 1,
+        },
+      },
+    },
+  ];
+  let reply = staleReplies[0];
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name, payload) =>
+    name === "previewInvestigation" && payload ? { ok: true, value: reply } : undefined,
+  );
+  (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
+  await f.settled();
+  const ui = readingChooser(f);
+  ui.choose(ui.second, unchangedExchange[1]);
+  const alert = ui.report.querySelector("[role=alert]")!;
+  for (const stale of staleReplies) {
+    reply = stale;
+    ui.recalculate.click();
+    await waitFor(() => assert.ok(alert.textContent || ui.caption()), { container: f.document.body });
+    assert.match(alert.textContent!, /exchange/i);
+    assert.equal(ui.caption(), "");
+    assert.equal(ui.result(), "");
+    assert.equal(ui.second.value, unchangedExchange[1]);
+    assert.doesNotMatch(ui.report.textContent!, new RegExp(stale.correction.report.hash));
+  }
+
+  reply = selected;
+  ui.recalculate.click();
+  await waitFor(() => assert.match(ui.caption(), /GP-BAL01-03 \u2194 GP-BAL01-18/), { container: f.document.body });
+  assert.equal(alert.textContent, "");
+  assert.match(ui.result(), /Fictional Customer B and Fictional Customer C stay in review/);
 });
 
 test("Feature 1.9 keeps the original investigation and restores the canonical correction in one action", async () => {
