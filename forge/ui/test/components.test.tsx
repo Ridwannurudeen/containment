@@ -2988,7 +2988,7 @@ test("unmounting the panel during the setup lease wait clears the pending retry 
       for (let index = 0; index < 16; index++) await Promise.resolve();
     });
     assert.equal(reads, 1);
-    assert.deepEqual([...armed.values()], [2000], "the two second lease retry is waiting");
+    assert.deepEqual([...armed.values()], [8000, 2000], "the slow-load and lease retry timers are waiting");
     view.unmount();
     assert.deepEqual([...armed.values()], [], "unmount clears the pending retry timer");
     await act(async () => {

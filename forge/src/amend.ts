@@ -1,3 +1,4 @@
+import { appError } from "./app-error.ts";
 import type { Request } from "@forge/resolver";
 import {
   CALCULATION_SEMANTICS_VERSION,
@@ -132,12 +133,12 @@ const ms = (value: string) => Date.parse(value);
 /** Validates rows as saveMeasurements does, inheriting customer and shipment from the lot. */
 function proposedRows(snapshot: LabSnapshot, input: unknown): Measurement[] {
   if (!Array.isArray(input) || input.length === 0 || input.length > 1000)
-    throw new Error(
+    throw appError(
       "Import at least one measurement and at most 1000 rows per batch.",
     );
   const rows = input.map(parseMeasurement);
   if (new Set(rows.map((row) => row.id)).size !== rows.length)
-    throw new Error("Duplicate measurement ids in the import batch.");
+    throw appError("Duplicate measurement ids in the import batch.");
   for (const row of rows) {
     const previous = snapshot.lab.measurements.find(
       (entry) => entry.id === row.id,
@@ -146,7 +147,7 @@ function proposedRows(snapshot: LabSnapshot, input: unknown): Measurement[] {
       previous &&
       (previous.lot !== row.lot || previous.instrumentId !== row.instrumentId)
     )
-      throw new Error(
+      throw appError(
         `Measurement ${row.id} cannot move to another lot or instrument.`,
       );
     const lot = snapshot.records.find(
@@ -154,7 +155,7 @@ function proposedRows(snapshot: LabSnapshot, input: unknown): Measurement[] {
         entry.record.kind === "lot" && entry.record.data.id === row.lot,
     );
     if (!lot?.issueId || lot.record.kind !== "lot")
-      throw new Error(`Measurement ${row.id} needs a mapped lot.`);
+      throw appError(`Measurement ${row.id} needs a mapped lot.`);
     const specification = lot.record.data.specifications.find(
       (entry) => entry.instrumentId === row.instrumentId,
     );
@@ -166,7 +167,7 @@ function proposedRows(snapshot: LabSnapshot, input: unknown): Measurement[] {
       specification.k !== (row.k ?? 2) ||
       canonical(specification.decisionRule) !== canonical(row.decisionRule)
     )
-      throw new Error(
+      throw appError(
         `Measurement ${row.id} must retain the lot's recorded release limits, uncertainty and decision rule.`,
       );
     row.customer = lot.record.data.customer;
@@ -184,7 +185,7 @@ export interface ExchangeSource {
 
 function exchangeRows(snapshot: ExchangeSource, input: unknown): Measurement[] {
   const unavailable = () =>
-    new Error(
+    appError(
       "Choose two in-scope BAL-01 readings from different lots for the exchange.",
     );
   if (
@@ -305,9 +306,9 @@ export function compareAmendment(
   issues?: ReadonlyMap<string, JiraIssue>,
   mode: "import" | "exchange" = "import",
 ): AmendmentComparison {
-  if (snapshot.guardBandRepairs?.length) throw new Error(GUARD_BAND_REPAIR);
+  if (snapshot.guardBandRepairs?.length) throw appError(GUARD_BAND_REPAIR);
   if (snapshot.records.some((entry) => !entry.ready))
-    throw new Error(
+    throw appError(
       "Finish saving the pending record before previewing an amendment.",
     );
   const rows = proposedRows(
@@ -654,7 +655,7 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
         settings,
       );
       if (!payload || typeof payload !== "object" || Array.isArray(payload))
-        throw new Error("Invalid request.");
+        throw appError("Invalid request.");
       const input = payload as {
         revision?: unknown;
         rows?: unknown;
@@ -664,19 +665,19 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
         typeof input.revision !== "string" ||
         !/^[a-f0-9]{64}$/.test(input.revision)
       )
-        throw new Error(
+        throw appError(
           "The lab changed or its revision is missing. Refresh before previewing.",
         );
       const exchange = input.exchange !== undefined;
       if (exchange && input.rows !== undefined)
-        throw new Error("Invalid request.");
+        throw appError("Invalid request.");
       if (
         !exchange &&
         (!Array.isArray(input.rows) ||
           input.rows.length === 0 ||
           input.rows.length > 1000)
       )
-        throw new Error(
+        throw appError(
           "Import at least one measurement and at most 1000 rows per batch.",
         );
       // The caller's read covers the ticket behind a saved onset too.
@@ -687,7 +688,7 @@ export function createAmendmentPreview(dependencies: AmendmentDependencies) {
       );
       await verifySnapshot(snapshot);
       if (snapshot.revision !== input.revision)
-        throw new Error(
+        throw appError(
           "The lab changed. Reload before previewing the amendment.",
         );
       const holds = new Map<string, ContainmentRecord>();

@@ -3,7 +3,6 @@ import type { Lab, LookBackReport } from "../../../shared/engine.ts";
 import type { LotContainmentView, WorkflowProtection } from "../../src/containment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
 import {
-  ATTACH_FAILED,
   attachmentRecord,
   canonical,
   completeEvidence,
@@ -14,6 +13,7 @@ import {
   type ImpactRecordData,
   type LotShipment,
   type RecordHold,
+  attachErrorMessage,
 } from "./impact-record.ts";
 import { number, ONSETS, type EvidenceLoader } from "./Panel.tsx";
 import { reviewScope } from "./review-scope.ts";
@@ -293,10 +293,7 @@ export function ImpactRecord({
     } catch (problem: unknown) {
       setAttached({
         status: "failed",
-        message:
-          problem instanceof Error
-            ? problem.message
-            : ATTACH_FAILED,
+        message: attachErrorMessage(problem),
       });
     }
   }

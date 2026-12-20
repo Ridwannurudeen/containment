@@ -1,3 +1,4 @@
+import { appError, responseText } from "./app-error.ts";
 import api, { assumeTrustedRoute, type RequestInit } from "@forge/api";
 import { sdkCall } from "./read-auth.ts";
 import { randomUUID } from "node:crypto";
@@ -36,7 +37,7 @@ export async function reportPersonalData(
   signal?: AbortSignal,
 ): Promise<PrivacyReport> {
   if (!accounts.length || accounts.length > 90)
-    throw new Error("A personal-data report requires 1 to 90 accounts.");
+    throw appError("A personal-data report requires 1 to 90 accounts.");
   const response = await request("/app/report-accounts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -52,7 +53,7 @@ export async function reportPersonalData(
     );
   }
   if (response.status !== 200 && response.status !== 204)
-    throw new Error(`Personal-data reporting returned ${response.status}.`);
+    throw appError(`Personal-data reporting returned ${response.status}.`);
   const cycle = response.headers?.get("Cycle-Period")?.trim();
   let cycleSeconds = 604800;
   if (cycle) {
@@ -74,19 +75,19 @@ export async function reportPersonalData(
           Number(iso[4] ?? 0)
         : NaN;
     if (!Number.isSafeInteger(cycleSeconds) || cycleSeconds <= 0)
-      throw new Error(
+      throw appError(
         "Personal-data reporting returned an invalid cycle period.",
       );
   }
   if (response.status === 204) return { updates: [], cycleSeconds };
-  const body: unknown = JSON.parse(await response.text());
+  const body: unknown = JSON.parse(await responseText(response));
   if (
     !body ||
     typeof body !== "object" ||
     !("accounts" in body) ||
     !Array.isArray(body.accounts)
   )
-    throw new Error(
+    throw appError(
       "Personal-data reporting returned invalid account updates.",
     );
   const reported = new Set(accounts.map(({ accountId }) => accountId));
@@ -100,7 +101,7 @@ export async function reportPersonalData(
       !("status" in value) ||
       (value.status !== "updated" && value.status !== "closed")
     )
-      throw new Error(
+      throw appError(
         "Personal-data reporting returned invalid account updates.",
       );
     return { accountId: value.accountId, status: value.status };
@@ -216,18 +217,18 @@ export function createPrivacyHandler(dependencies: {
                     !issue.fields.labels.includes(caseReview.label)
                   ) {
                     unownedIssues.set(issueId, projectId);
-                    throw new Error("Privacy cleanup requires a verified, owned case-review work item.");
+                    throw appError("Privacy cleanup requires a verified, owned case-review work item.");
                   }
                 } else {
                   if (issue.id !== issueId || issue.fields.project.id !== projectId || !issue.fields.labels.includes(SAMPLE_LABEL)) {
                     unownedIssues.set(issueId, projectId);
-                    throw new Error("Privacy cleanup requires a verified, owned sample work item.");
+                    throw appError("Privacy cleanup requires a verified, owned sample work item.");
                   }
                   const mapped = lots.get(issueId);
                   if (mapped?.kind === "lot") {
                     const record = parseRecord(issue.properties?.asfound);
                     if (record.kind !== "lot" || record.data.id !== mapped.data.id)
-                      throw new Error("Privacy cleanup requires the original mapped lot identity.");
+                      throw appError("Privacy cleanup requires the original mapped lot identity.");
                     if (record.data.customer !== PRIVATE_LOT_CUSTOMER) {
                       if (settings?.recordsMode === "jira" && record.data.customer !== mapped.data.customer)
                         await database.preserveLotCustomerConflict(site, issueId, {

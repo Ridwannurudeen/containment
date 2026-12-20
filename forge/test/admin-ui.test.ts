@@ -2873,7 +2873,18 @@ test("Configure shows the fixed read sentence when its first invoke rejects", as
 });
 
 test("Configure malformed bootstrap replies show the fixed read sentence without decode errors", async () => {
-  for (const reply of [null, {}, { body: null }, { body: { ok: "yes" } }, { body: { ok: false } }]) {
+  for (const reply of [
+    null,
+    {},
+    { body: null },
+    { body: { ok: "yes" } },
+    { body: { ok: false } },
+    { ok: true, value: null },
+    { body: { ok: true, value: null } },
+    { ok: true, value: {} },
+    { body: { ok: true, value: {} } },
+    { body: { ok: true, value: { projects: [], linkTypes: [], samples: [], sample: {}, settings: null, settingsVersion: null, defaultSample: "mass-v2", failure: null } } },
+  ]) {
     const f = await fixture(false, undefined, {}, undefined, (name) =>
       name === "bootstrap" ? reply : undefined,
     );
@@ -2886,20 +2897,22 @@ test("Configure malformed bootstrap replies show the fixed read sentence without
 });
 
 test("Configure malformed action replies show the fixed write sentence without decode errors", async () => {
-  const f = await fixture(
-    true,
-    undefined,
-    {},
-    { count: 16, ready: true, id: "mass-v2" },
-    (name) => name === "selfTest" ? { body: { ok: false } } : undefined,
-  );
-  f.button.click();
-  await f.settled();
-  assert.equal(
-    f.document.getElementById("error")!.textContent!,
-    "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
-  );
-  assert.doesNotMatch(f.document.body.textContent!, /Cannot use|in operator|reading '|TypeError/);
+  for (const reply of [{ body: { ok: false } }, { body: { ok: true, value: null } }, { ok: true, value: { checks: null } }]) {
+    const f = await fixture(
+      true,
+      undefined,
+      {},
+      { count: 16, ready: true, id: "mass-v2" },
+      (name) => name === "selfTest" ? reply : undefined,
+    );
+    f.button.click();
+    await f.settled();
+    assert.equal(
+      f.document.getElementById("error")!.textContent!,
+      "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+    );
+    assert.doesNotMatch(f.document.body.textContent!, /Cannot use|in operator|reading '|TypeError/);
+  }
 });
 
 test("Configure renders a sanitized Self-test probe row without the raw marker", async () => {

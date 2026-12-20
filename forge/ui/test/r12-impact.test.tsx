@@ -19,6 +19,7 @@ import { Panel, type PanelData } from "../src/Panel.tsx";
 import {
   ALREADY_ATTACHED,
   ATTACH_DENIED,
+  ATTACH_FAILED,
   ATTACHMENTS_UNLISTED,
   attachRecord,
   MAX_RECORD_BYTES,
@@ -1037,5 +1038,35 @@ test("R12 impact attach call passes the offline permission check metadata", asyn
   assert.match(
     source,
     /requestJira\(\s*`\/rest\/api\/3\/issue\/\$\{issueId\}\/attachments`,\s*\{\s*method: "POST"/,
+  );
+});
+
+
+test("R12 impact attach hides raw rejection text behind the fixed record failure", async () => {
+  const view = render(
+    <Panel
+      data={panelData()}
+      openIssue={() => {}}
+      attachRecord={async () => {
+        throw new Error("RAW_ATTACH_SECRET password=hunter2 at /var/task/attach.js");
+      }}
+    />,
+  );
+  const record = within(
+    view.getByRole("region", { name: "Impact assessment record" }),
+  );
+  const attach = record.getByRole("button", {
+    name: "Attach to this work item",
+  }) as HTMLButtonElement;
+  await waitFor(() => assert.equal(attach.disabled, false));
+  fireEvent.click(attach);
+  await waitFor(() => assert(record.getByText(ATTACH_FAILED)));
+  assert.doesNotMatch(
+    view.container.textContent!,
+    /RAW_ATTACH_SECRET|hunter2|var\/task|reading '/,
+  );
+  assert.equal(
+    (record.getByRole("button", { name: "Download" }) as HTMLButtonElement).disabled,
+    false,
   );
 });

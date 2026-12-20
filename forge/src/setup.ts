@@ -1,3 +1,4 @@
+import { markDeliberate } from "./app-error.ts";
 import { randomUUID } from "node:crypto";
 import { SAMPLES, type Sample, type SampleId } from "../../shared/sample-lab.ts";
 import type { Database, MappedRecord } from "./database.ts";
@@ -45,7 +46,12 @@ type App = Pick<
   Jira,
   "project" | "requirePermission" | "linkTypes" | "issue" | "probeProperty"
 >;
-class SetupError extends Error {}
+class SetupError extends Error {
+  constructor(message: string) {
+    super(message);
+    markDeliberate(this);
+  }
+}
 
 const identity = (record: LabRecord) => `${record.kind}:${record.data.id}`;
 

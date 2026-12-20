@@ -60,29 +60,29 @@ const WRITE_SENTENCE =
 
 test("native bridge replies return values without exposing remote synchronization", async () => {
   const replies: unknown[] = [
-    { body: { ok: true, value: "saved", agentSync: "pending" } },
+    { body: { ok: true, value: { saved: true }, agentSync: "pending" } },
     { ok: true, value: "context" },
     { ok: true, value: "refreshed", agentSync: "ready" },
   ];
   const client = fixture(async () => replies.shift());
   assert.equal("onAgentSync" in client, false);
-  assert.equal(await client.request("saveRecord"), "saved");
-  assert.equal(await client.request("investigationContext"), "context");
-  assert.equal(await client.request("labSnapshot"), "refreshed");
+  assert.deepEqual(await client.request("saveRecord"), { saved: true });
+  assert.equal(await client.request("openCaseReview"), "context");
+  assert.equal(await client.request("openCaseReview"), "refreshed");
 });
 
 test("concurrent native bridge replies keep their individual values", async () => {
   let finishOld: (value: unknown) => void = () =>
     assert.fail("Old request did not start");
   const client = fixture(async (name) =>
-    name === "labSnapshot"
+    name === "openCaseReview"
       ? new Promise((resolve) => {
           finishOld = resolve;
         })
-      : { ok: true, value: "saved", agentSync: "pending" },
+      : { ok: true, value: { saved: true }, agentSync: "pending" },
   );
-  const old = client.request("labSnapshot");
-  assert.equal(await client.request("saveRecord"), "saved");
+  const old = client.request("openCaseReview");
+  assert.deepEqual(await client.request("saveRecord"), { saved: true });
   finishOld({ ok: true, value: "snapshot", agentSync: "ready" });
   assert.equal(await old, "snapshot");
 });
@@ -437,4 +437,87 @@ test("attachment Jira transport and decoding failures show fixed text and never 
     requestJira: async () => assert.fail("an oversized file is refused before any request"),
   });
   await assert.rejects(client.attachRecord!(big), /too large to attach/);
+});
+
+
+test("attachment context and listing shapes fail closed before duplicate checking or upload", async () => {
+  const file = { size: 4, name: "record.html" } as unknown as File;
+  let calls: { path: string; method?: string }[] = [];
+  const permission = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      permissions: {
+        BROWSE_PROJECTS: { havePermission: true },
+        CREATE_ATTACHMENTS: { havePermission: true },
+      },
+    }),
+  });
+  const malformedContexts: unknown[] = [{}, null, 5, { extension: {} }];
+  for (const context of malformedContexts) {
+    calls = [];
+    const client = fixture(async () => ({ ok: true, value: {} }), {
+      view: { getContext: async () => context },
+      requestJira: async (path, init) => {
+        calls.push({ path, method: init?.method });
+        throw new Error("unexpected Jira request");
+      },
+    });
+    await assert.rejects(client.attachRecord!(file), (error: unknown) => {
+      assert.equal(
+        (error as Error).message,
+        "This view has no work item to attach the record to.",
+      );
+      assert.doesNotMatch((error as Error).message, /reading 'issue'|TypeError/);
+      return true;
+    });
+    assert.equal(calls.length, 0);
+  }
+  const malformedListings: unknown[] = [
+    [null],
+    [{}],
+    [{ filename: 5 }],
+    [{ filename: "other.html" }, null],
+  ];
+  for (const attachment of malformedListings) {
+    calls = [];
+    const client = fixture(async () => ({ ok: true, value: {} }), {
+      view: { getContext: async () => ({ extension: { issue: { id: "42" } } }) },
+      requestJira: async (path, init) => {
+        calls.push({ path, method: init?.method });
+        if (calls.length === 1) return permission();
+        if (calls.length === 2)
+          return { ok: true, status: 200, json: async () => ({ fields: { attachment } }) };
+        return assert.fail("malformed attachment listing must never upload");
+      },
+    });
+    await assert.rejects(client.attachRecord!(file), (error: unknown) => {
+      assert.equal(
+        (error as Error).message,
+        "Jira did not list this work item's attachments, so a duplicate cannot be ruled out. Print or download the record instead.",
+      );
+      assert.doesNotMatch((error as Error).message, /reading 'filename'|TypeError/);
+      return true;
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(calls.some((call) => call.method === "POST"), false);
+  }
+  calls = [];
+  const duplicate = fixture(async () => ({ ok: true, value: {} }), {
+    view: { getContext: async () => ({ extension: { issue: { id: "42" } } }) },
+    requestJira: async (path, init) => {
+      calls.push({ path, method: init?.method });
+      if (calls.length === 1) return permission();
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          fields: { attachment: [{ filename: "other.html" }, { filename: "record.html" }] },
+        }),
+      };
+    },
+  });
+  await assert.rejects(duplicate.attachRecord!(file), /already attached to this work item/);
+  assert.equal(calls.length, 2);
+  assert.equal(calls.some((call) => call.method === "POST"), false);
 });

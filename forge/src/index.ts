@@ -1,3 +1,4 @@
+import { appError } from "./app-error.ts";
 import api, { assumeTrustedRoute, getAppContext } from "@forge/api";
 import { makeResolver, type Request } from "@forge/resolver";
 import { randomUUID } from "node:crypto";
@@ -61,6 +62,7 @@ import {
   readAppContext,
   requireEvidenceBrowse,
   sdkCall,
+  sanitizeReply,
   trustedSite,
   type InstallationContext,
 } from "./read-auth.ts";
@@ -126,8 +128,19 @@ interface AdminDependencies {
 
 function payloadObject(value: unknown): Context {
   if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error("Invalid request.");
+    throw appError("Invalid request.");
   return value as Context;
+}
+
+function sanitizeHandlerReplies(
+  handlers: Record<string, (request: Request<unknown>) => Promise<unknown>>,
+) {
+  return Object.fromEntries(
+    Object.entries(handlers).map(([name, handler]) => [
+      name,
+      async (request: Request<unknown>) => sanitizeReply(await handler(request)),
+    ]),
+  );
 }
 
 function failureReply(error: unknown) {
@@ -331,7 +344,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       typeof payload.projectId !== "string" ||
       !/^\d+$/.test(payload.projectId)
     )
-      throw new Error("Choose a software space.");
+      throw appError("Choose a software space.");
     await requireEvidenceBrowse(dependencies.user, payload.projectId);
     const project = await dependencies.jira.project(payload.projectId);
     if (project.id !== payload.projectId || project.projectTypeKey !== "software")
@@ -343,7 +356,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   define("saveSettings", async (site, input, started) => {
     const { settingsVersion: expectedVersion, ...payload } = payloadObject(input);
     if (typeof payload.projectId !== "string" || !/^\d+$/.test(payload.projectId))
-      throw new Error("Choose a software space.");
+      throw appError("Choose a software space.");
     const current = await dependencies.db.getSettings(site);
     if (current && current.projectId !== payload.projectId)
       await requireEvidenceBrowse(dependencies.user, payload.projectId);
@@ -351,10 +364,10 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       projectId: current?.projectId ?? payload.projectId,
     });
     if (expectedVersion === undefined)
-      throw new Error("Configure was updated. Reload the page before saving.");
+      throw appError("Configure was updated. Reload the page before saving.");
     if (expectedVersion !== null && typeof expectedVersion !== "string")
-      throw new Error(SETTINGS_CHANGED);
-    if (expectedVersion !== settingsVersion(current)) throw new Error(SETTINGS_CHANGED);
+      throw appError(SETTINGS_CHANGED);
+    if (expectedVersion !== settingsVersion(current)) throw appError(SETTINGS_CHANGED);
     await dependencies.service.configure(
       site,
       { ...payload, recordsMode: dependencies.recordsMode },
@@ -376,14 +389,14 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       (record) => record.kind === "calibration" && record.data.id === sample.failureId,
     );
     if (failure?.kind !== "calibration")
-      throw new Error("The mass-v3 sample has no failed calibration.");
+      throw appError("The mass-v3 sample has no failed calibration.");
     orderForCalculation(lab);
     // "step" is the sample's default policy; the preview reads no saved settings.
     const report = reportForCalibration(lab, failure.data, "step");
     const instrument = lab.instruments.find(
       (entry) => entry.id === report.failure.instrumentId,
     );
-    if (!instrument) throw new Error("The mass-v3 sample instrument is missing.");
+    if (!instrument) throw appError("The mass-v3 sample instrument is missing.");
     const exchange: [string, string] = [
       MASS_V3_CORRECTIONS[0][0],
       MASS_V3_CORRECTIONS[1][0],
@@ -412,7 +425,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       (pauseAfterEvidence !== undefined && pauseAfterEvidence !== true) ||
       (optionalSetup !== undefined && (optionalSetup !== true || operation === undefined || pauseAfterEvidence))
     )
-      throw new Error("Invalid sample setup request.");
+      throw appError("Invalid sample setup request.");
     async function verifyProgress(
       value: Awaited<ReturnType<LabService["createSample"]>>,
       verifyRecords: Awaited<ReturnType<typeof configuredAccess>>["verifyRecords"],
@@ -429,12 +442,12 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         typeof operation !== "string" ||
         !operationId.test(operation)
       )
-        throw new Error(
+        throw appError(
           "Invalid sample continuation. Reload to check the current sample.",
         );
       const { settings, verifyRecords, verifySnapshot } = await configuredAccess(site);
       const check = await dependencies.preflightWorkflow(settings);
-      if (!check.compatible) throw new Error(check.message);
+      if (!check.compatible) throw appError(check.message);
       const value = await dependencies.service.createSample(site, undefined, {
         operation,
         ...(pauseAfterEvidence ? { pauseAfterEvidence } : {}),
@@ -446,13 +459,13 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       typeof sample !== "string" ||
       !dependencies.selectable.some((id) => id === sample)
     )
-      throw new Error("Choose a listed sample.");
+      throw appError("Choose a listed sample.");
     if (typeof projectId !== "string" || !/^\d+$/.test(projectId))
-      throw new Error("Reload to confirm the saved software space.");
+      throw appError("Reload to confirm the saved software space.");
     const { settings, verifyRecords, verifySnapshot } = await configuredAccess(site);
     if (projectId !== settings.projectId) throw new EvidenceUnavailable();
     const check = await dependencies.preflightWorkflow(settings);
-    if (!check.compatible) throw new Error(check.message);
+    if (!check.compatible) throw appError(check.message);
     const value = await dependencies.service.createSample(site, SAMPLES[sample as SampleId], {
       projectId,
       repair: repair === true,
@@ -466,7 +479,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
     if (result.releaseStatusIds !== undefined) {
       const owner = randomUUID();
       if (!(await dependencies.db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
-        throw new Error("Another lab operation is running. Retry shortly.");
+        throw appError("Another lab operation is running. Retry shortly.");
       try {
         const current = await dependencies.db.getSettings(site);
         if (
@@ -488,14 +501,14 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   define("verifyReleaseGate", async (site, input) => {
     const access = await configuredAccess(site);
     if (!dependencies.verifyGate)
-      throw new Error("Release verification is unavailable.");
+      throw appError("Release verification is unavailable.");
     const { generation, projectId, issueTypeId, releaseStatus } = payloadObject(input);
     if (
       typeof generation !== "string" || !(operationId.test(generation) || /^[a-f0-9]{64}$/.test(generation)) ||
       typeof projectId !== "string" || !/^\d+$/.test(projectId) ||
       typeof issueTypeId !== "string" || !/^\d+$/.test(issueTypeId) ||
       typeof releaseStatus !== "string" || !releaseStatus.trim() || releaseStatus.length > 255
-    ) throw new Error(REFRESH_RELEASE_CHECK);
+    ) throw appError(REFRESH_RELEASE_CHECK);
     return dependencies.verifyGate(site, access, { generation, projectId, issueTypeId, releaseStatus });
   });
   define(
@@ -518,18 +531,18 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         confirmation !== undefined || generation !== undefined ||
         typeof operation !== "string" || !operationId.test(operation)
       )
-        throw new Error(
+        throw appError(
           "Invalid reset continuation. Reload to check the current sample.",
         );
       return resetSample(site, { operation });
     }
     if (confirmation !== "RESET")
-      throw new Error("Type RESET to confirm sample deletion.");
+      throw appError("Type RESET to confirm sample deletion.");
     if (
       typeof generation !== "string" ||
       (!operationId.test(generation) && !/^[0-9a-f]{64}$/.test(generation))
     )
-      throw new Error(
+      throw appError(
         "Reload to confirm the current sample lab before resetting it.",
       );
     return resetSample(site, { generation });
@@ -543,7 +556,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         entry.ready,
     );
     if (!failure?.issueId)
-      throw new Error("Create the sample lab before running its look-back.");
+      throw appError("Create the sample lab before running its look-back.");
     const report = await dependencies.service.run(
       site,
       failure.issueId,
@@ -552,7 +565,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       started,
     );
     if (!report)
-      throw new Error(
+      throw appError(
         "The sample calibration is not ready for look-back. Finish creating the sample and retry.",
       );
     return { counts: report.counts, policy: report.policy, hash: report.hash };
@@ -560,7 +573,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   define("legacyLotCustomer", async (site, input, started) => {
     const { issueId, use, version } = payloadObject(input);
     if (typeof issueId !== "string" || !/^\d{1,20}$/.test(issueId)) throw new EvidenceUnavailable();
-    if (!dependencies.legacyLotCustomer) throw new Error("Legacy lot customer review is unavailable.");
+    if (!dependencies.legacyLotCustomer) throw appError("Legacy lot customer review is unavailable.");
     const authorize = async (projectId: string, id: string) => {
       await requireEvidenceBrowse(dependencies.user, projectId);
       await dependencies.user.requirePermission(projectId, "EDIT_ISSUES", id);
@@ -571,11 +584,11 @@ export function createAdminResolver(dependencies: AdminDependencies) {
         (await dependencies.legacyLotCustomer(site, issueId, authorize, undefined, started)) ?? null
       );
     if ((use !== "jira" && use !== "sql") || typeof version !== "string" || !/^[a-f0-9]{64}$/.test(version))
-      throw new Error("Choose a customer source from the current lot customer conflict.");
+      throw appError("Choose a customer source from the current lot customer conflict.");
     await dependencies.legacyLotCustomer(site, issueId, authorize, { use, version }, started);
     return { resolved: true };
   });
-  return makeResolver(handlers);
+  return makeResolver(sanitizeHandlerReplies(handlers));
 }
 
 interface LabDependencies {
@@ -711,18 +724,18 @@ export function createLabResolver(dependencies: LabDependencies) {
           contextIssue &&
           selectedIssue !== contextIssue
         )
-          throw new Error(
+          throw appError(
             "Open the selected failed Calibration in its own panel.",
           );
         const panelIssueId = issueScoped
           ? (contextIssue ?? (investigation ? selectedIssue : undefined))
           : undefined;
         if (issueScoped && !panelIssueId)
-          throw new Error(
+          throw appError(
             "The current work item could not be verified. Reload the panel.",
           );
         const settings = await database.getSettings(site);
-        if (!settings) throw new Error(SETUP_REQUIRED);
+        if (!settings) throw appError(SETUP_REQUIRED);
         if (
           (!issueScoped || (investigation && !contextIssue) || extension.project !== undefined) &&
           contextId(extension.project) !== settings.projectId
@@ -801,7 +814,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             settings.approverGroup &&
             !(await dependencies.user.callerInGroup?.(settings.approverGroup))
           )
-            throw new Error(
+            throw appError(
               `Only members of the Jira group "${settings.approverGroup}" can approve releases and onsets.`,
             );
         };
@@ -817,13 +830,13 @@ export function createLabResolver(dependencies: LabDependencies) {
             lot?.record.kind !== "lot" || !source?.issueId ||
             (name !== "clearStaleHold" && input.lotId !== lot.record.data.id)
           )
-            throw new Error("Choose a source calibration from the current lot panel.");
+            throw appError("Choose a source calibration from the current lot panel.");
           const revision = input.revision;
           if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
-            throw new Error("The evidence revision is missing or invalid. Refresh the lot panel before continuing.");
+            throw appError("The evidence revision is missing or invalid. Refresh the lot panel before continuing.");
           if (name === "clearStaleHold") {
             if (!dependencies.containment.clearStaleHold)
-              throw new Error("Clearing a stale hold is unavailable.");
+              throw appError("Clearing a stale hold is unavailable.");
             const value = await dependencies.containment.clearStaleHold(
               site, panelIssueId!, source.issueId, actor, authorizeTarget, access, revision, started,
             );
@@ -831,7 +844,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           }
           await authorizeTarget(panelIssueId!, "edit");
           if (typeof input.hash !== "string" || !/^[a-f0-9]{64}$/.test(input.hash))
-            throw new Error("The evidence changed. Refresh the lot panel before continuing.");
+            throw appError("The evidence changed. Refresh the lot panel before continuing.");
           if (name === "signRelease") await requireApprover();
           const { lotId, held, approved } = await dependencies.containment[name === "holdLot" ? "hold" : "sign"](
             site, source.issueId, lot.record.data.id, input.hash, actor, authorizeTarget, revision, access, started,
@@ -847,7 +860,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             name === "whatIf" &&
             (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
           )
-            throw new Error(
+            throw appError(
               "The lab changed or its revision is missing. Refresh before previewing.",
             );
           const graphIssueIds = previewInput.graphIssueIds;
@@ -861,7 +874,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                 (id) => typeof id === "string" && /^\d+$/.test(id),
               ))
           )
-            throw new Error("Reload the linked context.");
+            throw appError("Reload the linked context.");
           const graphSources = previewInput.graphIssueSources;
           if (
             name === "onsetCandidates" &&
@@ -879,7 +892,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                     source !== "two-hops"),
               ))
           )
-            throw new Error("Reload the linked context.");
+            throw appError("Reload the linked context.");
           const value =
             name === "whatIf"
               ? await dependencies.readService.whatIf(
@@ -889,7 +902,7 @@ export function createLabResolver(dependencies: LabDependencies) {
                   async (snapshot) => {
                     await verifySnapshot(snapshot);
                     if (snapshot.revision !== revision)
-                      throw new Error(
+                      throw appError(
                         "The lab changed or its revision is missing. Refresh before previewing.",
                       );
                   },
@@ -926,14 +939,14 @@ export function createLabResolver(dependencies: LabDependencies) {
             (input.checkStability !== undefined &&
               input.checkStability !== "since-calibration")
           )
-            throw new Error("Reload the current proposal before accepting it.");
+            throw appError("Reload the current proposal before accepting it.");
           const instrument = records.find(
             (entry) =>
               entry.issueId === input.instrumentIssueId &&
               entry.record.kind === "instrument",
           );
           if (!instrument)
-            throw new Error("Choose a mapped instrument proposal.");
+            throw appError("Choose a mapped instrument proposal.");
           const authorize = async (id: string) => {
             await readIssue(id);
             await dependencies.user.requirePermission(
@@ -971,28 +984,28 @@ export function createLabResolver(dependencies: LabDependencies) {
             typeof revision !== "string" ||
             !/^[a-f0-9]{64}$/.test(revision)
           )
-            throw new Error("Reload the Look-back panel before changing the onset.");
+            throw appError("Reload the Look-back panel before changing the onset.");
           // Both people need the calibration's edit and comment permissions.
           await authorizeTarget(panelIssueId!, "edit");
           const { proposeOnset, approveOnset } = dependencies.containment;
           if (!proposeOnset || !approveOnset)
-            throw new Error("Saved onsets are unavailable.");
+            throw appError("Saved onsets are unavailable.");
           if (name === "proposeOnset") {
             if (input.restore === true && input.issueKey !== undefined)
-              throw new Error("Propose restoration from the calibration panel without a source ticket.");
+              throw appError("Propose restoration from the calibration panel without a source ticket.");
             if (
               input.restore !== true &&
               (typeof input.issueKey !== "string" ||
               !/^[A-Z][A-Z0-9_]{1,31}-\d{1,9}$/.test(input.issueKey))
             )
-              throw new Error("Choose a linked onset ticket from the panel.");
+              throw appError("Choose a linked onset ticket from the panel.");
             if (input.restore !== undefined && input.restore !== true)
-              throw new Error("Choose whether to restore the unpinned assessment from the panel.");
+              throw appError("Choose whether to restore the unpinned assessment from the panel.");
             if (typeof input.rationale !== "string" || !input.rationale.trim() || input.rationale.trim().length > 500)
-              throw new Error("Enter a written reason of 1 to 500 characters.");
+              throw appError("Enter a written reason of 1 to 500 characters.");
             if (input.restore === true ? input.fingerprint !== undefined :
                 typeof input.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(input.fingerprint))
-              throw new Error("Refresh the linked event before proposing an onset.");
+              throw appError("Refresh the linked event before proposing an onset.");
             const value = await proposeOnset.call(
               dependencies.containment,
               site,
@@ -1012,7 +1025,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             typeof input.generation !== "string" ||
             !/^[0-9a-f-]{36}$/.test(input.generation)
           )
-            throw new Error("Reload the Look-back panel before approving the onset.");
+            throw appError("Reload the Look-back panel before approving the onset.");
           await requireApprover();
           const value = await approveOnset.call(
             dependencies.containment,
@@ -1031,7 +1044,7 @@ export function createLabResolver(dependencies: LabDependencies) {
         if (isContainment) {
           const input = payloadObject(payload);
           if (typeof input.lotId !== "string")
-            throw new Error(
+            throw appError(
               "Choose a lot from the current look-back and refresh its evidence.",
             );
           const lot = records.find(
@@ -1040,11 +1053,11 @@ export function createLabResolver(dependencies: LabDependencies) {
               entry.record.data.id === input.lotId,
           );
           if (!lot?.issueId)
-            throw new Error("Choose a mapped lot from the current look-back.");
+            throw appError("Choose a mapped lot from the current look-back.");
           if (name !== "withdrawNotice") await authorizeTarget(lot.issueId, "edit");
           const revision = input.revision;
           if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
-            throw new Error(
+            throw appError(
               "The evidence revision is missing or invalid. Refresh the Look-back panel before continuing.",
             );
           if (name === "recoverNotice") {
@@ -1060,17 +1073,17 @@ export function createLabResolver(dependencies: LabDependencies) {
             return { ok: true, value };
           }
           if (typeof input.hash !== "string" || !/^[a-f0-9]{64}$/.test(input.hash))
-            throw new Error(
+            throw appError(
               "Choose a lot from the current look-back and refresh its evidence.",
             );
           if (name === "withdrawNotice") {
             if (typeof input.noticeIssueId !== "string" || !/^\d+$/.test(input.noticeIssueId))
-              throw new Error("Choose the obsolete draft from the current Look-back panel.");
+              throw appError("Choose the obsolete draft from the current Look-back panel.");
             const resumeRevision = input.resumeRevision;
             if (resumeRevision !== undefined && (typeof resumeRevision !== "string" || !/^[a-f0-9]{64}$/.test(resumeRevision)))
-              throw new Error("Reload the Look-back panel before resuming the withdrawal.");
+              throw appError("Reload the Look-back panel before resuming the withdrawal.");
             if (!dependencies.containment.withdrawNotice)
-              throw new Error("Draft withdrawal is unavailable.");
+              throw appError("Draft withdrawal is unavailable.");
             const value = await dependencies.containment.withdrawNotice(
               site, panelIssueId!, input.lotId, input.noticeIssueId, input.hash, revision,
               async (id) => {
@@ -1119,7 +1132,7 @@ export function createLabResolver(dependencies: LabDependencies) {
               (typeof input.receipt !== "string" ||
                 !/^[a-f0-9]{64}$/.test(input.receipt)))
           )
-            throw new Error("Choose stored evidence from the current panel.");
+            throw appError("Choose stored evidence from the current panel.");
           const value: FullEvidence =
             input.receipt === undefined
               ? {
@@ -1144,7 +1157,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             ? payloadObject(payload).evidenceCursor
             : undefined;
           if (cursor !== undefined && (typeof cursor !== "string" || !/^\d{1,9}\.[0-9a-f]{64}$/.test(cursor)))
-            throw new Error("Refresh the panel before continuing stored evidence.");
+            throw appError("Refresh the panel before continuing stored evidence.");
           if (cursor) {
             const page = await dependencies.service.panel(site, panelIssueId!, evidence, cursor);
             await verifySnapshot(page);
@@ -1212,7 +1225,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           typeof input.revision !== "string" ||
           !/^[a-f0-9]{64}$/.test(input.revision)
         )
-          throw new Error("Reload the lab before saving your edit.");
+          throw appError("Reload the lab before saving your edit.");
         await dependencies.user.requirePermission(
           settings.projectId,
           "EDIT_ISSUES",
@@ -1248,7 +1261,7 @@ export function createLabResolver(dependencies: LabDependencies) {
             input.rows.length === 0 ||
             input.rows.length > 1000
           )
-            throw new Error(
+            throw appError(
               "Import at least one measurement and at most 1000 rows per batch.",
             );
           const rows = input.rows.map(parseMeasurement);
@@ -1323,7 +1336,7 @@ export function createLabResolver(dependencies: LabDependencies) {
   if (dependencies.previewAmendment)
     handlers.previewAmendment = dependencies.previewAmendment;
   Object.assign(handlers, dependencies.caseHandlers);
-  return makeResolver(handlers);
+  return makeResolver(sanitizeHandlerReplies(handlers));
 }
 
 const invocationId = () => runtimeContext().invocationId;
@@ -1368,7 +1381,7 @@ const setup = new SetupSelfTest(
   async (site, issueId) => {
     const value = await agentActions("run_lookback", { issueId }, site);
     if (!("report" in value) || !("issueKey" in value) || typeof value.issueKey !== "string")
-      throw new Error("The handler returned no look-back evidence.");
+      throw appError("The handler returned no look-back evidence.");
     return { issueKey: value.issueKey, results: value.report.results.length, hash: value.report.hash };
   },
 );
@@ -1407,10 +1420,10 @@ export const handler = createAdminResolver({
   installGate: (site, settings) => workflows.install(workflowInput(settings), async (update) => {
     const owner = randomUUID();
     if (!(await db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
-      throw new Error("Another lab operation is running. Retry shortly.");
+      throw appError("Another lab operation is running. Retry shortly.");
     try {
       if (settingsVersion(settings) !== settingsVersion(await db.getSettings(site)))
-        throw new Error(SETTINGS_CHANGED);
+        throw appError(SETTINGS_CHANGED);
       return await update();
     } finally {
       await db.releaseLease(site, "sample", owner);

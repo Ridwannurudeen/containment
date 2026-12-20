@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+
+const FIXED_UNEXPECTED =
+  "Containment stopped on an unexpected reply from Jira or storage. Retry; if it repeats, open Configure and run Self-test.";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { test, type TestContext } from "node:test";
@@ -4343,7 +4346,7 @@ test("the native resolver opens the Lab and restricts both missing-source restor
   assert.deepEqual(await invoke("proposeOnset", HOLDER, payload), { ok: false, error: "The requested evidence is unavailable." });
   hidden = undefined;
   commentAllowed = false;
-  assert.deepEqual(await invoke("proposeOnset", HOLDER, payload), { ok: false, error: "Comment denied" });
+  assert.deepEqual(await invoke("proposeOnset", HOLDER, payload), { ok: false, error: FIXED_UNEXPECTED });
   commentAllowed = true;
   const proposed = await invoke("proposeOnset", HOLDER, payload) as {
     ok: boolean; value: { proposal: { generation: string } };
@@ -4351,7 +4354,7 @@ test("the native resolver opens the Lab and restricts both missing-source restor
   assert.equal(proposed.ok, true, JSON.stringify(proposed));
   const { generation } = proposed.value.proposal;
   commentAllowed = false;
-  assert.deepEqual(await invoke("approveOnset", SIGNER, { revision, generation }), { ok: false, error: "Comment denied" });
+  assert.deepEqual(await invoke("approveOnset", SIGNER, { revision, generation }), { ok: false, error: FIXED_UNEXPECTED });
   commentAllowed = true;
   const resets = f.panel.records.find(({ record }) => record.kind === "calibration" &&
     record.data.instrumentId === "REF-100G" && record.data.at < TAG_AT)!;

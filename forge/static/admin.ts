@@ -6,7 +6,7 @@ import type { InvestigationPreview } from "../src/index.ts";
 import type { WorkflowPreflight } from "../src/workflow.ts";
 import { discoverIssueIds } from "../ui/src/graph.ts";
 import { consequence, date, needsReview, number, ONSETS, reviewChange } from "../ui/src/lookback.ts";
-import { PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError } from "../ui/src/platform-reply.ts";
+import { PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError, validReply } from "../ui/src/platform-reply.ts";
 
 interface Bootstrap {
   settings: SiteSettings | null;
@@ -173,7 +173,8 @@ async function request<T>(
     if (
       !body ||
       (body.ok === true
-        ? !("value" in body)
+        ? !("value" in body) ||
+          !validReply(name, (body as { value: unknown }).value, payload)
         : body.ok !== false || typeof body.error !== "string")
     )
       throw 0;

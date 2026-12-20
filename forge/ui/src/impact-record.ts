@@ -264,6 +264,21 @@ export const ATTACH_DENIED =
 
 export const ATTACH_FAILED = "The record could not be attached. Print or download it instead.";
 
+const ATTACH_GUIDANCE =
+  /^(?:The work item could not be identified\.|This view has no work item to attach the record to\.|The record is too large to attach \(|Jira did not (?:report your permissions|list this work item's attachments|attach the record) \(HTTP \d+\)\.|Jira refused the record as too large)/;
+
+/** Shows only deliberate attachment guidance, never raw platform or decode text. */
+export function attachErrorMessage(problem: unknown): string {
+  const message = problem instanceof Error ? problem.message : "";
+  return message === ATTACH_FAILED ||
+    message === ATTACHMENTS_UNLISTED ||
+    message === ALREADY_ATTACHED ||
+    message === ATTACH_DENIED ||
+    ATTACH_GUIDANCE.test(message)
+    ? message
+    : ATTACH_FAILED;
+}
+
 const attachCall = <T,>(run: () => Promise<T>): Promise<T> =>
   run().catch(() => {
     throw new Error(ATTACH_FAILED);
@@ -318,8 +333,18 @@ export async function attachRecord(
       fields?: { attachment?: { filename?: string }[] };
     } | null>,
   ))?.fields;
-  if (!Array.isArray(fields?.attachment)) throw new Error(ATTACHMENTS_UNLISTED);
-  if (fields.attachment.some((entry) => entry.filename === file.name))
+  const listed = fields?.attachment;
+  if (
+    !Array.isArray(listed) ||
+    listed.some(
+      (entry) =>
+        !entry ||
+        typeof entry !== "object" ||
+        typeof (entry as { filename?: unknown }).filename !== "string",
+    )
+  )
+    throw new Error(ATTACHMENTS_UNLISTED);
+  if (listed.some((entry) => (entry as { filename: string }).filename === file.name))
     throw new Error(ALREADY_ATTACHED);
   const form = new FormData();
   form.append("file", file);

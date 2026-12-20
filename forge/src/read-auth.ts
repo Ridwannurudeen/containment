@@ -1,6 +1,10 @@
+import { appError } from "./app-error.ts";
+import { UnexpectedReplyError, sanitizeKnownError } from "./reply-sanitizer.ts";
+export { UnexpectedReplyError, sanitizeReply, sanitizeReplyMessage } from "./reply-sanitizer.ts";
 import { FetchError, HttpError, type AppContext } from "@forge/api";
 import { ForgeSQLAPIError } from "@forge/sql";
 import type { Database } from "./database.ts";
+import { CalibrationError } from "../../shared/engine.ts";
 import { JiraError, type Jira, type JiraIssue } from "./jira.ts";
 import type { OnsetCalibration, SiteSettings } from "./records.ts";
 import type { LabSnapshot } from "./service.ts";
@@ -10,15 +14,6 @@ export type InstallationContext = Pick<AppContext, "installation">;
 export class EvidenceUnavailable extends Error {
   constructor(cause?: unknown) {
     super("The requested evidence is unavailable.", { cause });
-  }
-}
-
-export class UnexpectedReplyError extends Error {
-  constructor(kind: string) {
-    super(
-      `Containment stopped on an unexpected reply from Jira or storage (${kind}). Retry; if it repeats, open Configure and run Self-test.`,
-    );
-    this.name = "UnexpectedReplyError";
   }
 }
 
@@ -84,13 +79,17 @@ export function sdkCall<T>(operation: () => T | Promise<T>): Promise<T> {
 }
 
 export function evidenceError(error: unknown): unknown {
-  if (error instanceof JiraError && error.status !== 429)
-    return new EvidenceUnavailable();
+  if (error instanceof JiraError)
+    return error.status === 429 ? error : new EvidenceUnavailable();
+  if (error instanceof EvidenceUnavailable || error instanceof UnexpectedReplyError)
+    return error;
   if (error instanceof Error) {
+    if (error instanceof CalibrationError)
+      return error;
     const kind = unexpectedReplyClass(error);
     if (kind) return new UnexpectedReplyError(kind);
   }
-  return error;
+  return sanitizeKnownError(error);
 }
 
 export async function requireEvidenceBrowse(
@@ -186,7 +185,7 @@ export function trustedSite(
     (installationSite && installationSite !== site) ||
     (installed.length > 0 && !installed.includes(site))
   )
-    throw new Error(
+    throw appError(
       "The Jira installation context could not be verified. Reload the page and retry.",
     );
   return site;

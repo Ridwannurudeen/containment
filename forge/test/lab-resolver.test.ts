@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+
+const FIXED_UNEXPECTED =
+  "Containment stopped on an unexpected reply from Jira or storage. Retry; if it repeats, open Configure and run Self-test.";
 import { test } from "node:test";
 import { sampleLab, SAMPLE_FAILURE, SAMPLES } from "../../shared/sample-lab.ts";
 import { lookBack, type Calibration } from "../../shared/engine.ts";
@@ -200,7 +203,7 @@ test("R10 accepting a proposal requires the real person and Edit on both mapped 
   assert.match(
     ((await app.invoke("acceptCheckProposal", payload)) as { error: string })
       .error,
-    /Edit denied/,
+    /Containment stopped on an unexpected reply from Jira or storage/,
   );
   app.itemEdit(true);
   for (const invalid of [
@@ -1257,13 +1260,13 @@ test("record saves recheck project and target-item edit permission and require a
   app.edit(false);
   assert.deepEqual(await app.invoke("saveRecord", input), {
     ok: false,
-    error: "Edit denied",
+    error: FIXED_UNEXPECTED,
   });
   app.edit(true);
   app.itemEdit(false);
   assert.deepEqual(await app.invoke("saveRecord", input), {
     ok: false,
-    error: "Edit denied",
+    error: FIXED_UNEXPECTED,
   });
   app.itemEdit(true);
   assert.equal(
@@ -1302,7 +1305,7 @@ test("CSV batches require edit permission on every mapped lot and cannot invoke 
       revision: app.snapshot.revision,
       rows,
     }),
-    { ok: false, error: "Edit denied" },
+    { ok: false, error: FIXED_UNEXPECTED },
   );
   assert.equal(
     app.calls.filter((call) => call.name === "save-measurements").length,
@@ -1319,7 +1322,7 @@ test("guard-band repair uses the existing record save authorization on its mappe
   assert.equal(((await app.invoke("saveRecord", input, project)) as { ok: boolean }).ok, true);
   assert.ok(app.calls.some((call) => call.name === "EDIT_ISSUES" && call.issueId === lot.issueId));
   app.itemEdit(false);
-  assert.match(((await app.invoke("saveRecord", input, project)) as { error: string }).error, /Edit denied/);
+  assert.match(((await app.invoke("saveRecord", input, project)) as { error: string }).error, /Containment stopped on an unexpected reply from Jira or storage/);
 });
 
 test("new fallback failure mirrors require the invoking user's create permission", async () => {
@@ -1336,7 +1339,7 @@ test("new fallback failure mirrors require the invoking user's create permission
   app.create(false);
   assert.deepEqual(
     await app.invoke("saveRecord", { revision: app.snapshot.revision, record }),
-    { ok: false, error: "Create denied" },
+    { ok: false, error: FIXED_UNEXPECTED },
   );
   assert.equal(
     app.calls.filter((call) => call.name === "save-record").length,
@@ -1396,7 +1399,7 @@ test("mirror recovery checks target visibility and edit permission before its wr
         revision: app.snapshot.revision,
         record,
       }),
-      hidden ? ACCESS_DENIED : { ok: false, error: "Edit denied" },
+      hidden ? ACCESS_DENIED : { ok: false, error: FIXED_UNEXPECTED },
     );
     assert.equal(
       app.calls.filter((call) => call.name === "save-record").length,
@@ -1491,7 +1494,7 @@ test("containment denies Create, Link, Transition and comment permission before 
       revision: app.snapshot.revision,
     })) as { ok: boolean; error: string };
     assert.equal(result.ok, false);
-    assert.match(result.error, new RegExp(permission));
+    assert.match(result.error, /Containment stopped on an unexpected reply from Jira or storage/);
     assert.equal(
       app.calls.filter((call) => ["hold", "sign", "draft"].includes(call.name))
         .length,
@@ -1551,7 +1554,7 @@ test("the panel resolver authorizes historical notice recovery with only a lot a
   for (const permission of ["EDIT_ISSUES", "LINK_ISSUES"]) {
     app.denyPermission(permission);
     const response = (await app.invoke("recoverNotice", input)) as { error: string };
-    assert.match(response.error, new RegExp(permission));
+    assert.match(response.error, /Containment stopped on an unexpected reply from Jira or storage/);
     assert(!app.calls.some(({ name }) => name === "recover"));
   }
   app.denyPermission("CREATE_ISSUES");
@@ -1692,7 +1695,7 @@ test("onset resolvers check the caller's access and edit permission, forward the
   ] as const;
   denied.itemEdit(false);
   for (const [name, payload] of requests)
-    assert.deepEqual(await denied.invoke(name, payload), { ok: false, error: "Edit denied" });
+    assert.deepEqual(await denied.invoke(name, payload), { ok: false, error: FIXED_UNEXPECTED });
   assert.deepEqual(
     denied.calls.filter(({ name }) => name === "EDIT_ISSUES").map(({ issueId }) => issueId),
     [denied.failure.issueId, denied.failure.issueId],

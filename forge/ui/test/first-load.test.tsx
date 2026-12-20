@@ -599,3 +599,121 @@ for (const mode of ["panel", "lab"] as const) {
     }
   });
 }
+
+
+test("a successful panel or lab snapshot reply with a malformed value shows the fixed read sentence", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const mode of ["panel", "lab"] as const) {
+    for (const value of [null, {}, { revision: "x" }]) {
+      const app = fixture("mass-v3");
+      const requested = mode === "panel" ? "panelSnapshot" : "labSnapshot";
+      let calls = 0;
+      const client = bridged(app, async (name, payload) => {
+        if (name !== requested) return { ok: true, value: await app.client.request(name, payload) };
+        calls += 1;
+        return { ok: true, value };
+      });
+      const view = render(<App mode={mode} client={client} />);
+      try {
+        await flush();
+        await advance(t, 2000);
+        await advance(t, 4000);
+        assert.equal(calls, 3, `${mode} malformed value retries as a failed read`);
+        const alert = view.getByRole("alert");
+        assert.equal(alert.querySelector("p")?.textContent, READ_SENTENCE);
+        assert.doesNotMatch(view.container.textContent!, /reading '|TypeError|Cannot read/);
+      } finally {
+        view.unmount();
+        t.mock.timers.reset();
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+      }
+    }
+  }
+  t.mock.timers.reset();
+});
+
+test("the slow-load line survives a mixed setup-lease and platform retry sequence", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  let calls = 0;
+  let finish: ((value: unknown) => void) | undefined;
+  const client = bridged(app, (name, payload) => {
+    if (name !== "panelSnapshot")
+      return app.client.request(name, payload).then((value) => ({ ok: true, value }));
+    calls += 1;
+    if (calls === 1)
+      return Promise.resolve({
+        ok: false,
+        error: "Lab setup or another operation is running; retry shortly.",
+      });
+    if (calls === 2) return Promise.reject(new Error(HOST_TEXT));
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  });
+  const view = render(<App mode="panel" client={client} />);
+  try {
+    await flush();
+    assert.equal(calls, 1);
+    assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+    await advance(t, 2000);
+    assert.equal(calls, 2);
+    assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+    await advance(t, 4000);
+    assert.equal(calls, 3);
+    assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+    await advance(t, 1999);
+    assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+    await advance(t, 1);
+    assert.equal(view.getByRole("status").textContent, SLOW_SENTENCE);
+    assert.ok(view.queryByRole("alert") === null);
+    await act(async () => finish!({ ok: true, value: app.snapshot() }));
+    await flush();
+    assert.doesNotMatch(view.getByRole("status").textContent!, /Still loading/);
+    assert.ok(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+    assert.ok(view.queryByRole("alert") === null);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("the slow-load line clears on terminal failure after a mixed retry sequence", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  let calls = 0;
+  let fail: ((error: unknown) => void) | undefined;
+  const client = bridged(app, (name, payload) => {
+    if (name !== "panelSnapshot")
+      return app.client.request(name, payload).then((value) => ({ ok: true, value }));
+    calls += 1;
+    if (calls === 1)
+      return Promise.resolve({
+        ok: false,
+        error: "Lab setup or another operation is running; retry shortly.",
+      });
+    if (calls === 2) return Promise.reject(new Error(HOST_TEXT));
+    return new Promise((_resolve, reject) => {
+      fail = reject;
+    });
+  });
+  const view = render(<App mode="panel" client={client} />);
+  try {
+    await flush();
+    await advance(t, 2000);
+    await advance(t, 4000);
+    await advance(t, 2000);
+    assert.equal(view.getByRole("status").textContent, SLOW_SENTENCE);
+    await act(async () => fail!(new Error(HOST_TEXT)));
+    await flush();
+    assert.equal(calls, 3);
+    const alert = view.getByRole("alert");
+    assert.equal(alert.querySelector("p")?.textContent, READ_SENTENCE);
+    assert.doesNotMatch(view.container.textContent!, /Still loading|HOST-ONLY/);
+    await advance(t, 20000);
+    assert.equal(calls, 3);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});

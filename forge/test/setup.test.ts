@@ -420,6 +420,16 @@ describe("admin setup diagnostics", () => {
     failure = new Error("The handler returned no look-back evidence.");
     const deliberate = await row();
     assert.match(deliberate.message, /did not answer: The handler returned no look-back evidence\. Panel and Lab remain available\./);
+
+    failure = new Error("RAW_PROBE_FETCH_MARKER password=hunter2");
+    const transport = await row();
+    assert.equal(transport.ok, false);
+    assert.ok(
+      transport.message.includes(
+        "did not answer: Containment stopped on an unexpected reply from Jira or storage. Retry; if it repeats, open Configure and run Self-test. Panel and Lab remain available.",
+      ),
+    );
+    assert.doesNotMatch(transport.message, /RAW_PROBE_FETCH_MARKER|hunter2/);
   });
   test("inspecting the installed validator alone cannot establish workflow protection", async () => {
     const app = fixture();

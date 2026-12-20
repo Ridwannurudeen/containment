@@ -1,3 +1,4 @@
+import { appError } from "./app-error.ts";
 import { createHash } from "node:crypto";
 import { canonical } from "../../shared/engine.ts";
 import { evidenceHash, type AdfNode } from "./evidence-comment.ts";
@@ -19,7 +20,7 @@ export const MAX_HANDOFF_CHUNKS = 16;
 
 function parseBounded(input: unknown, limit: number): EvidenceHandoff {
   if (!input || typeof input !== "object" || Array.isArray(input))
-    throw new Error("Invalid evidence handoff.");
+    throw appError("Invalid evidence handoff.");
   const value = input as Record<string, unknown>;
   const body = value.body;
   if (
@@ -44,7 +45,7 @@ function parseBounded(input: unknown, limit: number): EvidenceHandoff {
     Buffer.byteLength(JSON.stringify(value), "utf8") > limit ||
     evidenceHash(body as AdfNode) !== value.hash
   )
-    throw new Error("Invalid evidence handoff identity, body or size.");
+    throw appError("Invalid evidence handoff identity, body or size.");
   return value as unknown as EvidenceHandoff;
 }
 
@@ -64,13 +65,13 @@ export function handoffReceipt(payload: EvidenceHandoff): string {
 
 export function handoffProperty(receipt: string): string {
   if (!/^[a-f0-9]{64}$/.test(receipt))
-    throw new Error("Invalid evidence receipt.");
+    throw appError("Invalid evidence receipt.");
   return `asfound-evidence-${receipt}`;
 }
 
 export function handoffChunkProperty(receipt: string, index: number): string {
   if (!Number.isInteger(index) || index < 0 || index >= MAX_HANDOFF_CHUNKS)
-    throw new Error("Invalid evidence chunk index.");
+    throw appError("Invalid evidence chunk index.");
   return `${handoffProperty(receipt)}-${index}`;
 }
 
@@ -124,7 +125,7 @@ export function handoffProperties(
     chunks.push(make(end));
     at = end;
     if (chunks.length > MAX_HANDOFF_CHUNKS)
-      throw new Error("Evidence handoff is too large.");
+      throw appError("Evidence handoff is too large.");
   }
   const manifest: Manifest = { version: 2, receipt, chunks: chunks.length };
   return [
@@ -152,7 +153,7 @@ export function handoffChunkCount(
     manifest.chunks! < 1 ||
     manifest.chunks! > MAX_HANDOFF_CHUNKS
   )
-    throw new Error("Invalid evidence chunk manifest.");
+    throw appError("Invalid evidence chunk manifest.");
   return manifest.chunks;
 }
 
@@ -173,17 +174,17 @@ export function assembleHandoff(
       chunk.index !== index ||
       typeof chunk.data !== "string"
     )
-      throw new Error("Invalid evidence chunk.");
+      throw appError("Invalid evidence chunk.");
     text += chunk.data;
   });
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error("Invalid evidence chunk data.");
+    throw appError("Invalid evidence chunk data.");
   }
   const payload = parseLargeHandoff(parsed);
   if (handoffReceipt(payload) !== receipt)
-    throw new Error("Evidence handoff identity or receipt does not match.");
+    throw appError("Evidence handoff identity or receipt does not match.");
   return payload;
 }

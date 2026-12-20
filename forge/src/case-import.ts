@@ -1,3 +1,4 @@
+import { appError } from "./app-error.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Request } from "@forge/resolver";
@@ -181,8 +182,10 @@ function field<T>(path: string, operation: () => T): T {
   try {
     return operation();
   } catch (error: unknown) {
+    const mapped = evidenceError(error);
+    if (mapped !== error) throw mapped;
     if (!(error instanceof Error)) throw error;
-    throw new Error(`${path}: ${error.message}`);
+    throw appError(`${path}: ${error.message}`);
   }
 }
 
@@ -194,21 +197,21 @@ function rows<T>(
   parse: (row: unknown, path: string) => T,
 ): T[] {
   if (!Array.isArray(input) || input.length < min || input.length > max)
-    throw new Error(`${name}: expected an array with ${min} to ${max} rows`);
+    throw appError(`${name}: expected an array with ${min} to ${max} rows`);
   return input.map((row, index) => parse(row, `${name}[${index + 1}]`));
 }
 
 function timestamp(input: unknown, path: string): string {
   return field(path, () => {
     const utc = new Date(parseTimestamp(input)).toISOString();
-    if (utc.length !== 24) throw new Error("UTC year must be within 0000–9999");
+    if (utc.length !== 24) throw appError("UTC year must be within 0000–9999");
     return utc;
   });
 }
 
 function metrology(input: unknown, path: string, minimum = -1e12): number {
   const value = field(path, () => parseNumber(input, "number", minimum));
-  if (value > 1e12) throw new Error(`${path}: maximum magnitude is 1e12`);
+  if (value > 1e12) throw appError(`${path}: maximum magnitude is 1e12`);
   return value;
 }
 
@@ -226,14 +229,14 @@ function parseDocument(input: unknown): CaseDocument {
     ]),
   );
   if (value.version !== 1)
-    throw new Error("version: expected case format version 1");
+    throw appError("version: expected case format version 1");
   const caseId = field("caseId", () => parseRecordId(value.caseId, "caseId"));
   const title = field("title", () => parseText(value.title, "title"));
   const seen = new Map<string, string>();
   function claim(id: string, path: string) {
     const previous = seen.get(id);
     if (previous !== undefined)
-      throw new Error(
+      throw appError(
         `${path}.id: duplicate id ${id}; first used at ${previous}.id`,
       );
     seen.set(id, path);
@@ -249,7 +252,7 @@ function parseDocument(input: unknown): CaseDocument {
         if (instrument[key] !== undefined)
           metrology(instrument[key], `${path}.${key}`);
       if (instrument.unit.trim() !== instrument.unit)
-        throw new Error(`${path}.unit: remove surrounding whitespace`);
+        throw appError(`${path}.unit: remove surrounding whitespace`);
       claim(instrument.id, path);
       return instrument;
     },
@@ -260,12 +263,12 @@ function parseDocument(input: unknown): CaseDocument {
   function instrumentFor(id: unknown, path: string): Instrument {
     const key = field(path, () => parseRecordId(id, "instrument id"));
     const instrument = byInstrument.get(key);
-    if (!instrument) throw new Error(`${path}: unknown instrument ${key}`);
+    if (!instrument) throw appError(`${path}: unknown instrument ${key}`);
     return instrument;
   }
   function unitFor(input: unknown, instrument: Instrument, path: string) {
     if (input !== instrument.unit)
-      throw new Error(
+      throw appError(
         `${path}: expected ${instrument.unit} for ${instrument.id}`,
       );
     return instrument.unit;
@@ -309,11 +312,11 @@ function parseDocument(input: unknown): CaseDocument {
           : instrumentFor(fields.standardId, standardPath);
       if (standard) {
         if (standard.id === instrument.id)
-          throw new Error(
+          throw appError(
             `${standardPath}: circular ancestry through ${instrument.id}`,
           );
         if (convert(1, standard.unit, instrument.unit) === undefined)
-          throw new Error(
+          throw appError(
             `${standardPath}: unit ${standard.unit} does not convert to ${instrument.unit}`,
           );
         const parents = ancestry.get(instrument.id) ?? [];
@@ -326,10 +329,10 @@ function parseDocument(input: unknown): CaseDocument {
           ? undefined
           : timestamp(fields.validUntil, `${path}.validUntil`);
       if (validUntil !== undefined && validUntil <= at)
-        throw new Error(`${path}.validUntil: must be after at`);
+        throw appError(`${path}.validUntil: must be after at`);
       const distinctTime = `${instrument.id}/${at}`;
       if (calibrationTimes.has(distinctTime))
-        throw new Error(
+        throw appError(
           `${path}.at: duplicate calibration timestamp for ${instrument.id}`,
         );
       calibrationTimes.add(distinctTime);
@@ -358,7 +361,7 @@ function parseDocument(input: unknown): CaseDocument {
         parseCalibration({ ...fields, at, validUntil }),
       );
       if (calibration.result === "fail" && ++failures > MAX_FAILURES)
-        throw new Error(
+        throw appError(
           `${path}.result: at most ${MAX_FAILURES} failed calibrations per case`,
         );
       claim(calibration.id, path);
@@ -375,7 +378,7 @@ function parseDocument(input: unknown): CaseDocument {
     visiting.add(id);
     for (const { parent, path } of ancestry.get(id) ?? []) {
       if (visiting.has(parent))
-        throw new Error(`${path}: circular ancestry through ${parent}`);
+        throw appError(`${path}: circular ancestry through ${parent}`);
       visit(parent);
     }
     visiting.delete(id);
@@ -392,7 +395,7 @@ function parseDocument(input: unknown): CaseDocument {
       return;
     const point = calibrationComparisonLoad(calibrationLab, calibration);
     if (point === undefined || point < 1e-12)
-      throw new Error(
+      throw appError(
         `calibrations[${index + 1}].point: supply a positive comparison load for this relative link`,
       );
   });
@@ -432,7 +435,7 @@ function parseDocument(input: unknown): CaseDocument {
           `${path}.instrumentId`,
         );
         if (specified.has(instrument.id))
-          throw new Error(
+          throw appError(
             `${path}.instrumentId: duplicate specification for ${instrument.id}`,
           );
         specified.add(instrument.id);
@@ -450,7 +453,7 @@ function parseDocument(input: unknown): CaseDocument {
           decisionRule.kind === "guarded" &&
           !guardBandFits(limits.lower, limits.upper, decisionRule.guardBand)
         )
-          throw new Error(
+          throw appError(
             `${path}.decisionRule.guardBand: exceeds half the specification width`,
           );
         return {
@@ -483,13 +486,13 @@ function parseDocument(input: unknown): CaseDocument {
         parseRecordId(measurement.lot, "lot"),
       );
       const recorded = byLot.get(lot);
-      if (!recorded) throw new Error(`${path}.lot: unknown lot ${lot}`);
+      if (!recorded) throw appError(`${path}.lot: unknown lot ${lot}`);
       if (
         !recorded.specifications.some(
           (specification) => specification.instrumentId === instrument.id,
         )
       )
-        throw new Error(
+        throw appError(
           `${path}.instrumentId: no release specification for ${instrument.id} in lot ${lot}`,
         );
       return {
@@ -521,7 +524,7 @@ function parseDocument(input: unknown): CaseDocument {
       const id = field(`${path}.id`, () => parseRecordId(event.id, "id"));
       claim(id, path);
       if (event.kind !== "maintenance" && event.kind !== "deviation")
-        throw new Error(`${path}.kind: expected maintenance or deviation`);
+        throw appError(`${path}.kind: expected maintenance or deviation`);
       return {
         id,
         instrumentId: instrumentFor(event.instrumentId, `${path}.instrumentId`)
@@ -548,7 +551,7 @@ function parseDocument(input: unknown): CaseDocument {
     evidence,
   };
   if (Buffer.byteLength(JSON.stringify(document)) > CASE_MAX_BYTES)
-    throw new Error(
+    throw appError(
       "Case data must be no larger than 256 KiB (UTF-8) after normalization.",
     );
   return document;
@@ -587,7 +590,7 @@ function rejectDuplicateMembers(json: string) {
           .concat(memberPath(name))
           .join("")
           .replace(/^\./, "");
-        throw new Error(`${path}: duplicate JSON member`);
+        throw appError(`${path}: duplicate JSON member`);
       }
       current.names.add(name);
       current.member = name;
@@ -596,11 +599,16 @@ function rejectDuplicateMembers(json: string) {
 }
 
 export function parseCase(json: unknown): CaseDocument {
-  if (typeof json !== "string") throw new Error("Choose a case JSON file.");
+  if (typeof json !== "string") throw appError("Choose a case JSON file.");
   if (Buffer.byteLength(json) > CASE_MAX_BYTES)
-    throw new Error("Case file must be no larger than 256 KiB (UTF-8).");
+    throw appError("Case file must be no larger than 256 KiB (UTF-8).");
   const source = json.replace(/^\uFEFF/, "");
-  const input: unknown = field("Invalid case JSON", () => JSON.parse(source));
+  let input: unknown;
+  try {
+    input = JSON.parse(source);
+  } catch {
+    throw appError("Invalid case JSON. Check the case file and choose it again.");
+  }
   rejectDuplicateMembers(source);
   return parseDocument(input);
 }
@@ -638,7 +646,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
   );
   const calibrationId = requested ?? failures[0]?.id;
   if (requested !== undefined && !failures.some(({ id }) => id === requested))
-    throw new Error(
+    throw appError(
       `calibrationId: ${requested} is not a failed calibration in this case`,
     );
   let report: LookBackReport | undefined;
@@ -649,7 +657,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
   const consume = (work: number) => {
     remainingWork -= work;
     if (remainingWork < 0)
-      throw new Error(
+      throw appError(
         "Case exceeds the traceability calculation budget. Split independent chains into separate cases.",
       );
   };
@@ -706,7 +714,7 @@ function evaluate(document: CaseDocument, policy: Model, requested?: string) {
   const viewBytes = Buffer.byteLength(JSON.stringify({ ...preview, lab }));
   // Reserve space for the resolver envelope, revision and retry marker.
   if (viewBytes + largestReportBytes + 256 > MAX_CASE_RESPONSE_BYTES)
-    throw new Error(
+    throw appError(
       "The saved case report exceeds the response size budget. Split independent chains into separate cases.",
     );
   return { preview, lab, report, reports, calibrationId, reportHashes };
@@ -858,7 +866,7 @@ function compareCases(
 
 function checkedResponse<T>(value: T): T {
   if (Buffer.byteLength(JSON.stringify(value)) + 256 > MAX_CASE_RESPONSE_BYTES)
-    throw new Error("The comparison or case review history exceeds the response size budget. Split independent chains into separate cases.");
+    throw appError("The comparison or case review history exceeds the response size budget. Split independent chains into separate cases.");
   return value;
 }
 
@@ -884,9 +892,9 @@ function amend(document: CaseDocument, input: unknown): CaseDocument {
     );
     const id = field(`${path}.id`, () => parseRecordId(row.id, "id"));
     if (amended.has(id))
-      throw new Error(`${path}.id: duplicate measurement id ${id}`);
+      throw appError(`${path}.id: duplicate measurement id ${id}`);
     if (recordIds.has(id))
-      throw new Error(`${path}.id: id ${id} belongs to another case record`);
+      throw appError(`${path}.id: id ${id} belongs to another case record`);
     amended.add(id);
     const instrumentId = field(`${path}.instrumentId`, () =>
       parseRecordId(row.instrumentId, "instrumentId"),
@@ -894,7 +902,7 @@ function amend(document: CaseDocument, input: unknown): CaseDocument {
     const lot = field(`${path}.lot`, () => parseRecordId(row.lot, "lot"));
     const unit = instruments.get(instrumentId);
     if (unit === undefined)
-      throw new Error(
+      throw appError(
         `${path}.instrumentId: unknown instrument ${instrumentId}`,
       );
     const previous = measurements.get(id);
@@ -902,7 +910,7 @@ function amend(document: CaseDocument, input: unknown): CaseDocument {
       previous &&
       (previous.lot !== lot || previous.instrumentId !== instrumentId)
     )
-      throw new Error(
+      throw appError(
         `${path}: measurement ${id} cannot move to another lot or instrument`,
       );
     measurements.set(id, {
@@ -976,17 +984,17 @@ export function createCaseHandlers({
           const site = trustedSite(context, readAppContext(appContext));
           const projectId = context.extension?.project?.id;
           const settings = (await readDb.getSettingsSnapshot(site))?.settings;
-          if (!settings) throw new Error(SETUP_REQUIRED);
+          if (!settings) throw appError(SETUP_REQUIRED);
           if (
             projectId !== settings.projectId ||
             typeof context.accountId !== "string" ||
             !context.accountId.trim()
           )
-            throw new Error("Open the lab in its configured software space.");
+            throw appError("Open the lab in its configured software space.");
           const verifySpace = async () => {
             const current = await readDb.getSettingsSnapshot(site);
             if (!current || current.settings.projectId !== projectId)
-              throw new Error(
+              throw appError(
                 "The configured software space changed. Reload the page.",
               );
             return current;
@@ -1006,7 +1014,7 @@ export function createCaseHandlers({
                   const parsed = parseObject(input.cursor, ["caseId", "caseKey"]);
                   const caseId = parseRecordId(parsed.caseId, "caseId");
                   const caseKey = createHash("sha256").update(caseId).digest("hex");
-                  if (parsed.caseKey !== caseKey) throw new Error("Invalid caseKey");
+                  if (parsed.caseKey !== caseKey) throw appError("Invalid caseKey");
                   return { caseId, caseKey };
                 });
             const page = await readDb.listImportedCases(site, projectId, cursor);
@@ -1062,7 +1070,7 @@ export function createCaseHandlers({
             }
             if (existing) {
               if (!sameSource)
-                throw new Error(
+                throw appError(
                   `Case ${document.caseId} already exists with different content. Use a new case ID for a separate case.`,
                 );
               const saved = evaluate(parseCase(existing.json), existing.policy);
@@ -1070,7 +1078,7 @@ export function createCaseHandlers({
                 input.digest !== previewDigest(document, existing.policy) &&
                 input.digest !== saved.preview.digest
               )
-                throw new Error(
+                throw appError(
                   "The case file, saved policy, or calculation semantics changed. Preview the current file before importing.",
                 );
               return {
@@ -1083,7 +1091,7 @@ export function createCaseHandlers({
             }
             const evaluated = evaluate(document, policy);
             if (input.digest !== evaluated.preview.digest)
-              throw new Error(
+              throw appError(
                 "The case file, saved policy, or calculation semantics changed. Preview the current file before importing.",
               );
             const revision = randomUUID();
@@ -1104,15 +1112,15 @@ export function createCaseHandlers({
             const current = await verifySpace();
             if (!saved) {
               if (current.json !== settingsJson)
-                throw new Error(
+                throw appError(
                   "The lab settings or saved policy changed. Preview again.",
                 );
-              throw new Error(
+              throw appError(
                 "SQL did not confirm the import. Reload imported cases and retry.",
               );
             }
             if (saved.sourceDigest !== sourceDigest)
-              throw new Error(
+              throw appError(
                 `Case ${document.caseId} already exists with different content. Use a new case ID for a separate case.`,
               );
             return {
@@ -1138,7 +1146,7 @@ export function createCaseHandlers({
           const saved = await readDb.getImportedCase(site, projectId, caseId);
           const { json: settingsJson, settings: { issueTypeId } } = await verifySpace();
           if (!saved)
-            throw new Error(
+            throw appError(
               `Imported case ${caseId} was not found in this space.`,
             );
           const document = parseCase(saved.json);
@@ -1155,13 +1163,13 @@ export function createCaseHandlers({
             const review = saved.reviews.find((entry) =>
               entry.revision === input.revision && entry.calibrationId === calibrationId &&
               entry.reportHash === input.reportHash);
-            if (!review?.issueId) throw new Error("This Jira review is unavailable.");
+            if (!review?.issueId) throw appError("This Jira review is unavailable.");
             const issue = await readEvidenceIssue(reviewJira, projectId, review.issueId);
             await verifySpace();
             return { ok: true as const, value: issue.key };
           }
           if (input.revision !== saved.revision)
-            throw new Error(
+            throw appError(
               "The case changed. Open the saved case again before continuing.",
             );
           const replace = async (
@@ -1171,19 +1179,19 @@ export function createCaseHandlers({
             reviews: CaseReview[],
           ) => {
             if (!await db.updateImportedCase(site, projectId, next, previous, revision, settingsJson, reviews))
-              throw new Error("The case or configured space changed. Open the saved case again before continuing.");
+              throw appError("The case or configured space changed. Open the saved case again before continuing.");
           };
           const refreshSaved = async () => {
             const current = await readDb.getImportedCase(site, projectId, caseId);
-            if (!current) throw new Error("The imported case is unavailable.");
+            if (!current) throw appError("The imported case is unavailable.");
             await verifySpace();
             return current;
           };
           const recoverReviewIssue = async (review: CaseReview) => {
             const candidate = await reviewJira.findCaseReview(projectId, review.label);
-            if (!candidate) throw new Error("Jira has yet to confirm this review. Check again if the work item appears.");
+            if (!candidate) throw appError("Jira has yet to confirm this review. Check again if the work item appears.");
             if (typeof candidate.id !== "string" || !/^\d+$/.test(candidate.id))
-              throw new Error("The Jira review claim could not be verified.");
+              throw appError("The Jira review claim could not be verified.");
             const issue = await readEvidenceIssue(reviewJira, projectId, candidate.id);
             const description = issue.fields.description as AdfNode | undefined;
             const lines = Array.isArray(description?.content) ? description.content.flatMap((node) =>
@@ -1201,7 +1209,7 @@ export function createCaseHandlers({
                 !Array.isArray(issue.fields.labels) ||
                 !issue.fields.labels.includes("asfound-case-review") ||
                 !issue.fields.labels.includes(review.label))
-              throw new Error("The Jira work item does not match the saved review evidence.");
+              throw appError("The Jira work item does not match the saved review evidence.");
             return issue;
           };
           const syncStale = async (review: CaseReview, current: typeof saved) => {
@@ -1224,7 +1232,7 @@ export function createCaseHandlers({
               entry.reportHash === input.reportHash);
             if (!review || (review.revision === saved.revision &&
                 evaluate(document, saved.policy, calibrationId).report?.hash === review.reportHash))
-              throw new Error("Choose a stale Jira review to sync.");
+              throw appError("Choose a stale Jira review to sync.");
             await syncStale(review, saved);
             const current = await refreshSaved();
             return { ok: true as const, value: checkedResponse(viewCase(
@@ -1234,12 +1242,12 @@ export function createCaseHandlers({
           }
           if (name === "createCaseReview" || name === "checkCaseReview") {
             if (name === "createCaseReview" && input.acknowledged !== true)
-              throw new Error("Acknowledge this saved evidence before creating a Jira review.");
-            if (!calibrationId) throw new Error("Select the failed calibration to review.");
+              throw appError("Acknowledge this saved evidence before creating a Jira review.");
+            if (!calibrationId) throw appError("Select the failed calibration to review.");
             const evaluated = evaluate(document, saved.policy, calibrationId);
             const { report } = evaluated;
             if (!report || input.reportHash !== report.hash)
-              throw new Error("The reviewed evidence changed. Reload the case before acknowledging it.");
+              throw appError("The reviewed evidence changed. Reload the case before acknowledging it.");
             if (name === "createCaseReview") await user.requirePermission(projectId, "CREATE_ISSUES");
             let claim = saved.reviews.find((entry) =>
               entry.revision === saved.revision && entry.calibrationId === calibrationId &&
@@ -1247,7 +1255,7 @@ export function createCaseHandlers({
             if (claim?.issueId)
               return { ok: true as const, value: checkedResponse(viewCase(evaluated, saved.revision, saved.reviews)) };
             if (name === "checkCaseReview" && !claim)
-              throw new Error("This review claim is no longer available. Reload the case before creating a new review.");
+              throw appError("This review claim is no longer available. Reload the case before creating a new review.");
             let issueId: string;
             if (claim) {
               ({ id: issueId } = await recoverReviewIssue(claim));
@@ -1299,7 +1307,7 @@ export function createCaseHandlers({
                     site, projectId, parseCase(current.json), current, current.revision, json, reviews,
                   )) return;
                 }
-                throw new Error("The case kept changing after Jira rejected the review. Reload the case before retrying.");
+                throw appError("The case kept changing after Jira rejected the review. Reload the case before retrying.");
               };
               try {
                 ({ id: issueId } = await reviewJira.createCaseReview(
@@ -1312,12 +1320,12 @@ export function createCaseHandlers({
               }
             }
             if (typeof issueId !== "string" || !/^\d+$/.test(issueId))
-              throw new Error("Jira did not confirm the review work item. Check for the existing review before retrying.");
+              throw appError("Jira did not confirm the review work item. Check for the existing review before retrying.");
             const claimLabel = claim.label;
             let current = await refreshSaved();
             let confirmed = current.reviews.find((entry) => entry.label === claimLabel);
             if (!confirmed || (confirmed.issueId && confirmed.issueId !== issueId))
-              throw new Error("The saved Jira review claim changed. Reload the case before continuing.");
+              throw appError("The saved Jira review claim changed. Reload the case before continuing.");
             if (!confirmed.issueId) {
               const reviews = current.reviews.map((entry) =>
                 entry.label === claimLabel ? { ...entry, issueId } : entry);
@@ -1349,7 +1357,7 @@ export function createCaseHandlers({
             };
           }
           if (input.digest !== evaluated.preview.digest)
-            throw new Error(
+            throw appError(
               "The amendment or calculation semantics changed. Preview the measurements again before saving.",
             );
           const revision = randomUUID();

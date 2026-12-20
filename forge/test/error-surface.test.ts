@@ -14,6 +14,7 @@ import {
 } from "../src/containment.ts";
 import {
   Database,
+  forgeSqlAdapter,
   StoragePendingError,
   type SqlAdapter,
   type SqlMigration,
@@ -1059,5 +1060,325 @@ test("deliberate app messages pass through evidenceError unchanged", () => {
   ]) {
     const error = new Error(message);
     assert.equal(evidenceError(error), error);
+  }
+});
+
+
+const FIXED_REPLY =
+  "Containment stopped on an unexpected reply from Jira or storage. Retry; if it repeats, open Configure and run Self-test.";
+
+async function invokeCaseHandler(
+  handlers: ReturnType<typeof caseHandlersWith>,
+  name: string,
+  payload: unknown,
+) {
+  return (await handlers[name]({
+    context: {
+      cloudId: SITE,
+      accountId: "account-admin",
+      extension: { project: { id: PROJECT_ID } },
+    },
+    payload,
+  } as never)) as { ok: boolean; error?: string; value?: unknown };
+}
+
+test("previewCase and importCase reject invalid case JSON with fixed guidance and no parser detail", async () => {
+  for (const name of ["previewCase", "importCase"] as const) {
+    const handlers = caseHandlersWith({});
+    const reply = await invokeCaseHandler(
+      handlers,
+      name,
+      name === "importCase"
+        ? { json: "RAW_JSON_MARKER", digest: "0".repeat(64) }
+        : { json: "RAW_JSON_MARKER" },
+    );
+    assert.deepEqual(reply, {
+      ok: false,
+      error: "Invalid case JSON. Check the case file and choose it again.",
+    });
+    assert.doesNotMatch(
+      reply.error!,
+      /Unexpected token|RAW_JSON_MARKER|is not valid JSON|position \d/,
+    );
+  }
+});
+
+test("plain SQL transport Errors map to the fixed sentence through bootstrap and listCases", async () => {
+  const marker = "RAW_FETCH_MARKER_sql password=hunter2";
+  const statement = {
+    bindParams() {
+      return statement;
+    },
+    async execute(): Promise<{ rows: unknown }> {
+      throw new Error(marker);
+    },
+  };
+  const fakeSql = {
+    prepare() {
+      return statement;
+    },
+    async executeDDL(): Promise<unknown> {
+      throw new Error(marker);
+    },
+  };
+  const db = new Database(forgeSqlAdapter(fakeSql as never));
+  const resolver = createAdminResolver({
+    db,
+    jira: {} as never,
+    user: { requireAdmin: async () => {} } as never,
+    service: {} as never,
+    appContext: () =>
+      ({ installation: { contexts: [{ cloudId: SITE }] } }) as never,
+    recordsMode: "jira",
+    selectable: [],
+    prepareStorage: async () => {},
+    preflightWorkflow: async () => ({ compatible: true, message: "ok" }) as never,
+    installGate: async () => ({ message: "ok" }) as never,
+    selfTest: async () =>
+      ({ ok: true, sampleReady: false, checks: [] }) as never,
+  });
+  const boot = await invokeAdminWith(resolver, "bootstrap");
+  assert.deepEqual(boot, { ok: false, error: FIXED_REPLY });
+  assert.doesNotMatch(boot.error!, /RAW_FETCH_MARKER_sql|hunter2|SQL_EXECUTION/);
+
+  const listed = await invokeListCases(
+    caseHandlersWith({
+      getSettingsSnapshot: async () => {
+        throw new Error(marker);
+      },
+    }),
+  );
+  assert.deepEqual(listed, { ok: false, error: FIXED_REPLY });
+  assert.doesNotMatch(listed.error!, /RAW_FETCH_MARKER_sql|hunter2/);
+});
+
+test("a rejected Jira body read maps to the fixed sentence in bootstrap", async () => {
+  const marker = "RAW_BODY_MARKER_jira password=hunter2";
+  const jira = new Jira(async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    text: async () => {
+      throw new Error(marker);
+    },
+  }));
+  const resolver = adminResolver({ user: jira });
+  const reply = await invokeAdminWith(resolver, "bootstrap");
+  assert.deepEqual(reply, { ok: false, error: FIXED_REPLY });
+  assert.doesNotMatch(reply.error!, /RAW_BODY_MARKER_jira|hunter2/);
+});
+
+const ADMIN_RESOLVER_NAMES = [
+  "bootstrap",
+  "prepareStorage",
+  "projectDetails",
+  "saveSettings",
+  "preflightWorkflow",
+  "previewInvestigation",
+  "createSample",
+  "installReleaseGate",
+  "verifyReleaseGate",
+  "selfTest",
+  "resetSample",
+  "runLookBack",
+  "legacyLotCustomer",
+] as const;
+
+const LAB_RESOLVER_NAMES = [
+  "labSnapshot",
+  "panelSnapshot",
+  "storedEvidence",
+  "saveRecord",
+  "saveMeasurements",
+  "holdLot",
+  "draftNotice",
+  "recoverNotice",
+  "withdrawNotice",
+  "signRelease",
+  "proposeOnset",
+  "approveOnset",
+  "whatIf",
+  "onsetCandidates",
+  "acceptCheckProposal",
+  "clearStaleHold",
+  "prepareStorage",
+  "previewAmendment",
+  "listCases",
+  "previewCase",
+  "importCase",
+  "openCase",
+  "previewCaseAmendment",
+  "amendCaseMeasurements",
+  "createCaseReview",
+  "checkCaseReview",
+  "openCaseReview",
+  "syncStaleCaseReview",
+] as const;
+
+test("every registered resolver sanitizes raw TypeError, SyntaxError, SQL, Jira and secret plain Errors", async () => {
+  const rawErrors: { make: () => unknown; expected: string }[] = [
+    {
+      make: () => new TypeError("RAW_TYPE_SECRET at /var/task/handler.js password=hunter2"),
+      expected: expectedSentence("TypeError"),
+    },
+    {
+      make: () => new SyntaxError("RAW_SYNTAX_SECRET Unexpected token < in JSON"),
+      expected: expectedSentence("SyntaxError"),
+    },
+    {
+      make: () =>
+        new ForgeSQLAPIError(
+          { status: 400, statusText: "Bad Request" },
+          {
+            code: "SQL_EXECUTION_ERROR",
+            message: "RAW_SQL_SECRET SELECT password FROM secrets",
+          },
+        ),
+      expected: expectedSentence("ForgeSQLAPIError"),
+    },
+    {
+      make: () => new FetchError("RAW_FETCH_SECRET https://internal.example/token=hunter2"),
+      expected: expectedSentence("FetchError"),
+    },
+    {
+      make: () => new Error("RAW_PLAIN_SECRET password=hunter2 sql=SELECT * FROM secrets"),
+      expected: FIXED_REPLY,
+    },
+  ];
+  const secret = /RAW_[A-Z_]+|hunter2|var\/task|internal\.example|SELECT password/;
+  for (const { make, expected } of rawErrors) {
+    const error = make();
+    const admin = createAdminResolver({
+      db: {} as never,
+      jira: {} as never,
+      user: {
+        requireAdmin: async () => {
+          throw error;
+        },
+      } as never,
+      service: {} as never,
+      appContext: () =>
+        ({ installation: { contexts: [{ cloudId: SITE }] } }) as never,
+      recordsMode: "jira",
+      selectable: [],
+      prepareStorage: async () => {},
+      preflightWorkflow: async () => ({ compatible: true, message: "ok" }) as never,
+      installGate: async () => ({ message: "ok" }) as never,
+      selfTest: async () =>
+        ({ ok: true, sampleReady: false, checks: [] }) as never,
+    });
+    for (const name of ADMIN_RESOLVER_NAMES) {
+      const reply = await invokeAdminWith(admin, name);
+      assert.equal(reply.ok, false, `admin ${name}`);
+      assert.equal(reply.error, expected, `admin ${name}`);
+      assert.doesNotMatch(JSON.stringify(reply), secret, `admin ${name}`);
+    }
+    const fail = async (): Promise<never> => {
+      throw error;
+    };
+    const throwing = new Proxy(
+      {},
+      { get: () => fail },
+    ) as never;
+    const appContext = () =>
+      ({ installation: { contexts: [{ cloudId: SITE }] } }) as never;
+    const lab = createLabResolver({
+      db: throwing,
+      readDb: throwing,
+      readService: throwing,
+      user: throwing,
+      service: throwing,
+      appContext,
+      containment: throwing,
+      prepareStorage: fail,
+      previewAmendment: createAmendmentPreview({
+        readDb: throwing,
+        readService: throwing,
+        user: throwing,
+        appContext,
+      }),
+      caseHandlers: createCaseHandlers({
+        readDb: throwing,
+        db: throwing,
+        user: throwing,
+        reviewJira: throwing,
+        labPath: () => "/lab",
+        appContext,
+      }),
+    });
+    for (const name of LAB_RESOLVER_NAMES) {
+      const reply = (await lab(
+        {
+          call: { functionKey: name, payload: {} },
+          context: {
+            cloudId: SITE,
+            accountId: MEMBER,
+            extension: { project: { id: PROJECT_ID }, issue: { id: "10001" } },
+          },
+        },
+        { principal: { accountId: MEMBER } },
+      )) as { ok: boolean; error?: string };
+      assert.equal(reply.ok, false, `lab ${name}`);
+      assert.equal(reply.error, expected, `lab ${name}`);
+      assert.doesNotMatch(JSON.stringify(reply), secret, `lab ${name}`);
+    }
+    for (const tool of [
+      "check_fit_for_use",
+      "run_lookback",
+      "list_suspect_results",
+      "explain_verdict",
+    ] as const) {
+      const handler = createAgentHandler(
+        tool,
+        (async () => {
+          throw error;
+        }) as never,
+        appContext,
+      );
+      const reply = await handler(
+        {},
+        {
+          installContext: `ari:cloud:jira::site/${SITE}`,
+          principal: { accountId: MEMBER },
+        },
+      );
+      assert.equal(reply.ok, false, `agent ${tool}`);
+      assert.equal(reply.error, expected, `agent ${tool}`);
+      assert.doesNotMatch(JSON.stringify(reply), secret, `agent ${tool}`);
+    }
+  }
+});
+
+test("every allow-listed deliberate message still passes unchanged", () => {
+  const deliberate = [
+    RELEASE_APPROVAL_REQUIRED,
+    `${RELEASE_APPROVAL_REQUIRED} Verification reference LAB-7.`,
+    "This evidence requires a human hold. Use Repair hold.",
+    "This source still flags this lot on the current evidence. Use Repair hold and a second-person approval instead.",
+    "This lot has an unresolved Jira hold. Reconcile its existing marker before placing another hold.",
+    "Onset needs re-approval under the current approval rules.",
+    "Reload Setup to confirm the current sample before checking release protection.",
+    SETUP_REQUIRED,
+    "Run guided setup (install) again to record the release status ids.",
+    "Choose a Jira software space and save settings.",
+    "Workflow protection is unverified. Run guided setup (install) again to record the release status ids.",
+    "The app's Rovo/MCP handler probe could not finish. Run Self-test again to retry. Rovo chat and MCP Connected apps are tenant-gated and are not checked here.",
+    "Forge SQL write, read or cleanup failed. Ask the installer to check that this environment's SQL database is provisioned and its schema migrations succeeded, then retry.",
+    "The handler returned no look-back evidence.",
+    "The requested evidence is unavailable.",
+    "Choose a listed sample.",
+    "Choose a valid timestamp.",
+    "Reload the lab before saving your edit.",
+    "Type RESET to confirm sample deletion.",
+    "Enter a written reason of 1 to 500 characters.",
+    "The lab changed. Reload before saving your edit.",
+    "Measurement M-1 cannot move to another lot or instrument.",
+    "Invalid case JSON. Check the case file and choose it again.",
+    "The work item could not be opened.",
+  ];
+  for (const message of deliberate) {
+    const error = new Error(message);
+    assert.equal(evidenceError(error), error, message);
+    assert.equal((evidenceError(error) as Error).message, message);
   }
 });

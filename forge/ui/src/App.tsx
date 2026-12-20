@@ -553,7 +553,6 @@ export function App({
             ? PANEL_RETRY_DELAYS[retryAttempt.current]
             : undefined;
         if (delay !== undefined) {
-          if (!platform) stopSlow();
           retryAttempt.current += 1;
           setAutoRetrying(true);
           setError("");
