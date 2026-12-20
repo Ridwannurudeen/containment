@@ -14,10 +14,13 @@ import {
   parseCase,
   type CasePage,
   type CasePreview,
+  type CaseReview,
   type CaseView,
 } from "../../src/case-import.ts";
 import pressureFixture from "../../test/fixtures/cases/pressure.json" with { type: "json" };
+import pressureReversal from "../../test/fixtures/cases/pressure-reversal.json" with { type: "json" };
 import torqueFixture from "../../test/fixtures/cases/torque.json" with { type: "json" };
+import type { JiraIssue } from "../../src/jira.ts";
 import { App } from "../src/App.tsx";
 import { CaseImport } from "../src/CaseImport.tsx";
 import type { Client } from "../src/client.ts";
@@ -1840,12 +1843,13 @@ function realImportClient() {
   type SavedCaseRow = {
     json: string;
     storageJson: string;
-    reviews: never[];
+    reviews: CaseReview[];
     policy: Model;
     sourceDigest: string;
     revision: string;
   };
   const stored = new Map<string, SavedCaseRow>();
+  const issues = new Map<string, JiraIssue>();
   const writes: string[] = [];
   const read = async (_site: string, _project: string, caseId: string) =>
     stored.get(caseId);
@@ -1880,27 +1884,50 @@ function realImportClient() {
           revision,
         });
       },
-      updateImportedCase: async () => {
+      updateImportedCase: async (
+        _site, _project, document, expected, revision, savedSettings, reviews,
+      ) => {
+        const current = stored.get(document.caseId);
+        if (!current || current.revision !== expected.revision ||
+            current.storageJson !== expected.storageJson || savedSettings !== settingsJson)
+          return false;
         writes.push("updateImportedCase");
-        return false;
+        stored.set(document.caseId, {
+          ...current,
+          json: JSON.stringify(document),
+          storageJson: JSON.stringify({ document, reviews }),
+          reviews,
+          revision,
+        });
+        return true;
       },
     },
     user: { requirePermission: async () => {} },
     reviewJira: {
-      caseLabUrl: async () => {
-        throw new Error("Unexpected review Jira call");
-      },
-      createCaseReview: async () => {
-        throw new Error("Unexpected review Jira call");
+      caseLabUrl: async () => "https://jira.example/lab",
+      createCaseReview: async (projectId, _issueType, _summary, description, label) => {
+        const id = String(issues.size + 1);
+        issues.set(id, {
+          id, key: `LAB-${id}`,
+          fields: {
+            project: { id: projectId }, status: { name: "Open" },
+            labels: ["asfound-case-review", label], description, issuelinks: [],
+          },
+        });
+        return { id };
       },
       findCaseReview: async () => {
         throw new Error("Unexpected review Jira call");
       },
-      issue: async () => {
-        throw new Error("Unexpected review Jira call");
+      issue: async (id) => {
+        const issue = issues.get(id);
+        assert.ok(issue);
+        return issue;
       },
-      addLabel: async () => {
-        throw new Error("Unexpected review Jira call");
+      addLabel: async (id, label) => {
+        const issue = issues.get(id);
+        assert.ok(issue);
+        issue.fields.labels.push(label);
       },
     },
     labPath: () => "/lab",
@@ -1943,7 +1970,7 @@ function realImportClient() {
     async openIssue() {},
     async openLab() {},
   };
-  return { client, calls, writes, stored };
+  return { client, calls, writes, stored, issues };
 }
 
 async function openFresh(
@@ -2056,7 +2083,7 @@ for (const example of [
       name: `Imported case: ${plan.title}`,
     });
     const fictionalNote = view.getByText(
-      "Fictional example data. This saved case was imported from a built-in example.",
+      "This case ID matches a built-in fictional example.",
     );
     assert.equal(fictionalNote.tagName, "P");
     assert.equal(fictionalNote.closest(".case-saved") !== null, true);
@@ -2070,7 +2097,7 @@ for (const example of [
       .getByRole("button", { name: `Open ${plan.title}` })
       .closest("li");
     assert.ok(listItem);
-    const tag = within(listItem).getByText("Fictional example");
+    const tag = within(listItem).getByText("Matches fictional example ID");
     assert.equal(tag.tagName, "SPAN");
     assert.equal(tag.className, "case-example-tag");
   });
@@ -2160,18 +2187,18 @@ test("loading an example whose saved case ID has different data reports that not
   );
 });
 
-test("a saved case that is not a built-in example has no fictional example note", async () => {
+test("a saved case with an unrelated ID has no fictional example match", async () => {
   const app = fixture();
   const view = render(<CaseImport client={app.client} />);
   await open(view);
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
   await view.findByRole("heading", { name: "Imported case: Pressure review" });
-  assert.equal(view.queryByText(/Fictional example data/) === null, true);
+  assert.equal(view.queryByText("This case ID matches a built-in fictional example.") === null, true);
   const listItem = view
     .getByRole("button", { name: "Open Pressure review" })
     .closest("li");
   assert.ok(listItem);
-  assert.equal(within(listItem).queryByText("Fictional example") === null, true);
+  assert.equal(within(listItem).queryByText("Matches fictional example ID") === null, true);
 });
 
 test("editing the loaded pressure reading invalidates the old preview and the real preview shows changed verdicts", async () => {
@@ -2272,4 +2299,158 @@ test("adding a third torque reading through the editor previews its independentl
     0,
   );
   assert.deepEqual(app.writes, []);
+});
+
+
+test("the fictional pressure reversal compares both engine outcomes without saving", async () => {
+  const app = realImportClient();
+  const view = render(<CaseImport client={app.client} />);
+  await openFresh(view, app.calls);
+  const examples = view.getByRole("group", { name: "Fictional examples" });
+  fireEvent.click(within(examples).getByRole("button", { name: "Load pressure reversal example" }));
+  const heading = await view.findByRole("heading", { name: "Preview Pressure seal customer reversal" });
+  await waitFor(() => assert.ok(document.activeElement === heading));
+  const editor = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
+  const source = editor.value;
+  const original = parseCase(source);
+  assert.notEqual(original.caseId, pressureFixture.caseId);
+  assert.deepEqual(original.lots.map(({ shipped }) => shipped), [true, true]);
+
+  fireEvent.click(view.getByRole("button", { name: "Preview 001 ↔ 003 exchange" }));
+  const table = await view.findByRole("table", { name: /Before and after the pressure exchange/ });
+  const result = within(table).getByRole("row", { name: /PRS-FAILED-OCT/ });
+  assert.deepEqual(
+    within(result).getAllByRole("cell").map((cell) => cell.textContent),
+    [
+      "Before exchange 2After exchange 2",
+      "Before exchange 1After exchange 1",
+      "Before exchange 0After exchange 0",
+      "Before exchange Harbor Components (SEAL-2605-A)After exchange Valley Assemblies (SEAL-2606-B)",
+    ],
+  );
+  const previews = app.calls.filter(({ name }) => name === "previewCase");
+  assert.equal(previews.length, 2);
+  const proposed = parseCase(previews[1].payload?.json);
+  assert.deepEqual(proposed.measurements, original.measurements.map((row) => ({
+    ...row,
+    value: row.id === "PRS-READ-001" ? 98 : row.id === "PRS-READ-003" ? 100 : row.value,
+  })));
+  assert.equal(editor.value, source);
+  assert.ok(view.getByRole("button", { name: "Import Pressure seal customer reversal" }));
+  assert.deepEqual(app.writes, []);
+  assert.equal(app.issues.size, 0);
+  assert.equal(app.calls.some(({ name }) => WRITE_RESOLVERS.has(name)), false);
+
+  fireEvent.change(editor, { target: { value: source + " " } });
+  assert.ok(view.queryByRole("table", { name: /Before and after the pressure exchange/ }) === null);
+});
+
+test("an uploaded case sharing the pressure reversal ID shows an ID match and omits the exchange", async () => {
+  const app = realImportClient();
+  const view = render(<CaseImport client={app.client} />);
+  await openFresh(view, app.calls);
+
+  const upload = {
+    ...pressureReversal,
+    title: "Independent records",
+    lots: pressureReversal.lots.map((lot, index) =>
+      index === 0
+        ? { ...lot, customer: "Independent Customer" }
+        : { ...lot, shipped: false },
+    ),
+  };
+  const editor = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
+  const json = JSON.stringify(upload);
+  const file = new File([json], "independent-records.json", {
+    type: "application/json",
+  });
+  fireEvent.change(view.getByLabelText("Case file"), {
+    target: { files: [file] },
+  });
+  await waitFor(() => assert.equal(editor.value, json));
+  fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+  await view.findByRole("heading", { name: "Preview Independent records" });
+  const exchange = { name: "Preview 001 ↔ 003 exchange" };
+  assert.equal(view.queryByRole("button", exchange) === null, true);
+  assert.deepEqual(app.writes, []);
+
+  fireEvent.click(view.getByRole("button", { name: "Import Independent records" }));
+  const heading = await view.findByRole("heading", {
+    name: "Imported case: Independent records",
+  });
+  const saved = heading.closest(".case-saved");
+  const item = (await view.findByRole("button", {
+    name: "Open Independent records",
+  })).closest("li");
+  assert.ok(saved && item);
+  assert.deepEqual(
+    {
+      library: item.querySelector(".case-example-tag")?.textContent,
+      saved: saved.querySelector(".field-note")?.textContent,
+      exchange: within(saved as HTMLElement).queryByRole("button", exchange) !== null,
+    },
+    {
+      library: "Matches fictional example ID",
+      saved: "This case ID matches a built-in fictional example.",
+      exchange: false,
+    },
+  );
+  assert.deepEqual(app.writes, ["insertImportedCase"]);
+});
+
+test("saving the pressure exchange stales the Harbor review and a new acknowledgement creates its Valley replacement", async () => {
+  const app = realImportClient();
+  const view = render(<CaseImport client={app.client} />);
+  await openFresh(view, app.calls);
+  fireEvent.click(view.getByRole("button", { name: "Load pressure reversal example" }));
+  fireEvent.click(await view.findByRole("button", { name: "Import Pressure seal customer reversal" }));
+  const createReview = () => {
+    fireEvent.click(view.getByRole("checkbox", { name: /I acknowledge this saved evidence/ }));
+    fireEvent.click(view.getByRole("button", { name: "Create Jira review" }));
+  };
+  await view.findByRole("heading", { name: "Imported case: Pressure seal customer reversal" });
+  fireEvent.click(await view.findByRole("button", { name: "Open Pressure seal customer reversal" }));
+  await view.findByRole("heading", { name: "Imported case: Pressure seal customer reversal" });
+  createReview();
+  await view.findByRole("button", { name: "Open current Jira review" });
+  await view.findByText("LAB-1");
+  const original = [...app.stored.values()][0];
+  const originalReport = evaluateImportedCase(parseCase(original.json), original.policy).report!;
+  assert.deepEqual(originalReport.customers.map(({ customer }) => customer), ["Harbor Components"]);
+  assert.match(JSON.stringify(app.issues.get("1")?.fields.description), /Affected measurements: PRS-READ-001/);
+  const beforePreview = [...app.writes];
+
+  fireEvent.click(view.getByRole("button", { name: "Preview 001 ↔ 003 exchange" }));
+  await view.findByRole("heading", { name: "Measurement amendment preview" });
+  assert.deepEqual(app.writes, beforePreview);
+  assert.equal(app.issues.size, 1);
+  assert.deepEqual(
+    within(view.getByRole("table", { name: /Saved and proposed outcomes/ }))
+      .getByRole("row", { name: /Shipped customers requiring review/ })
+      .textContent,
+    "Shipped customers requiring reviewHarbor Components (SEAL-2605-A)Valley Assemblies (SEAL-2606-B)",
+  );
+  fireEvent.click(view.getByRole("button", { name: "Save 2 case measurements" }));
+  await view.findByRole("button", { name: "Open stale Jira review" });
+  assert.ok(app.issues.get("1")?.fields.labels.includes("asfound-case-review-stale"));
+  const updated = [...app.stored.values()][0];
+  const updatedReport = evaluateImportedCase(parseCase(updated.json), updated.policy).report!;
+  assert.notEqual(updated.revision, original.revision);
+  assert.notEqual(updatedReport.hash, originalReport.hash);
+  assert.deepEqual(updatedReport.customers.map(({ customer }) => customer), ["Valley Assemblies"]);
+  assert.deepEqual(updatedReport.counts, originalReport.counts);
+  assert.equal(app.issues.size, 1);
+  assert.ok(view.queryByRole("button", { name: "Preview 001 ↔ 003 exchange" }) === null);
+
+  createReview();
+  await view.findByRole("button", { name: "Open current Jira review" });
+  await view.findByText("LAB-2");
+  assert.ok(view.getByRole("button", { name: "Open stale Jira review" }));
+  assert.match(JSON.stringify(app.issues.get("2")?.fields.description), /Affected measurements: PRS-READ-003/);
+  assert.deepEqual([...app.stored.values()][0].reviews.map(({ revision, reportHash }) => ({
+    revision, reportHash,
+  })), [
+    { revision: original.revision, reportHash: originalReport.hash },
+    { revision: updated.revision, reportHash: updatedReport.hash },
+  ]);
 });
