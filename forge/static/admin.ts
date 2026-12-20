@@ -97,20 +97,8 @@ const conflicts = element("customer-conflicts");
 const conflictList = element<HTMLUListElement>("conflict-list");
 const releaseGate = element<HTMLElement>("release-gate");
 const installGate = element<HTMLButtonElement>("install-gate");
-const verifyGate = document.createElement("button");
-verifyGate.id = "verify-gate";
-verifyGate.type = "button";
-verifyGate.textContent = "Verify on held sample lot";
-verifyGate.setAttribute("aria-describedby", "gate-verification-help");
-const gateVerificationHelp = document.createElement("p");
-gateVerificationHelp.id = "gate-verification-help";
-gateVerificationHelp.textContent =
-  "This check attempts release on the fictional held sample lot. Run it before approving that lot. Jira must refuse release and leave its status unchanged to verify workflow protection.";
-const gateProtection = document.createElement("p");
-gateProtection.id = "gate-protection";
-gateProtection.setAttribute("role", "status");
-gateProtection.setAttribute("aria-live", "polite");
-installGate.after(gateVerificationHelp, verifyGate, gateProtection);
+const verifyGate = element<HTMLButtonElement>("verify-gate");
+const gateProtection = element("gate-protection");
 const sampleChoice = element<HTMLSelectElement>("sample-choice");
 const create = element<HTMLButtonElement>("create");
 const run = element<HTMLButtonElement>("run");
@@ -131,15 +119,13 @@ const prepare = element<HTMLButtonElement>("prepare-walkthrough");
 const previewButton = element<HTMLButtonElement>("preview-investigation-button");
 const previewCorrectionButton = element<HTMLButtonElement>("preview-correction-button");
 const previewReport = element<HTMLDivElement>("preview-report");
-const checkWorkflow = document.createElement("button");
-checkWorkflow.type = "button";
-checkWorkflow.id = "check-workflow";
-checkWorkflow.textContent = "Check release workflow";
-checkWorkflow.setAttribute("aria-describedby", "setup-rail-help");
-prepare.before(checkWorkflow);
-element("setup-rail-help").append(" You can check the workflow before saving. Running guided setup checks it before making changes.");
+const checkWorkflow = element<HTMLButtonElement>("check-workflow");
+// Keep the two original help text nodes when removing the separator.
+element("setup-rail-help").querySelector("br")!.remove();
+const massOnly = document.querySelectorAll<HTMLElement>("[data-mass]");
 const railStates = [...element("setup-rail").querySelectorAll(".rail-state")];
 let state: Bootstrap | undefined;
+let nonMassSample = false;
 let busy = false;
 let dirty = false;
 let retryAction: (() => Promise<void>) | undefined;
@@ -169,18 +155,36 @@ async function request<T>(
   return reply.value;
 }
 
-function controls(): void {
-  const sampleStarted =
-    !!state?.sample.count ||
-    !!state?.sample.creating ||
-    !!state?.sample.resetting ||
-    !!state?.sample.resetRequired;
+function sampleStarted(sample?: Bootstrap["sample"]): boolean {
+  return !!(sample?.count || sample?.ready || sample?.creating || sample?.resetting || sample?.resetRequired);
+}
+
+function controls(loading = false): void {
+  const started = sampleStarted(state?.sample);
+  const hide = state
+    ? (started ? state.sample.id : sampleChoice.value) !== "mass-v3"
+    : loading || nonMassSample || (prepare.hidden && (busy || sampleChoice.options.length > 0));
+  if (prepare.hidden !== hide) {
+    for (const hint of document.querySelectorAll<HTMLElement>("[data-hint]"))
+      [hint.textContent, hint.dataset.hint] = [hint.dataset.hint!, hint.textContent!];
+  }
+  for (const control of massOnly) control.hidden = hide;
+  if (hide) {
+    checkWorkflow.removeAttribute("aria-describedby");
+    if (shownPreview) {
+      shownPreview = undefined;
+      previewReport.replaceChildren();
+      previewReport.hidden = true;
+    }
+  } else {
+    checkWorkflow.setAttribute("aria-describedby", "setup-rail-help");
+  }
   fields.disabled = busy || !state;
   previewButton.disabled = busy;
   previewCorrectionButton.disabled = busy;
   checkWorkflow.disabled = busy || !state;
   issueType.disabled = busy || !project.value || issueType.options.length <= 1;
-  sampleChoice.disabled = busy || !state?.settings || sampleStarted;
+  sampleChoice.disabled = busy || !state?.settings || started;
   create.disabled =
     busy ||
     !state?.settings ||
@@ -199,7 +203,7 @@ function controls(): void {
     busy ||
     !(state?.sample.generation || state?.sample.resetOperation) ||
     confirmation.value !== "RESET";
-  confirmation.disabled = busy || !sampleStarted;
+  confirmation.disabled = busy || !started;
   openFailure.disabled = busy || !state || !!state.sample.resetting;
   openInvestigation.hidden = !state || !evidenceReady(state.sample) || !investigationProject();
   openInvestigation.disabled = busy || openInvestigation.hidden;
@@ -497,6 +501,7 @@ function clearRail(): void {
 }
 
 async function load(preserve = false): Promise<void> {
+  const previous = state;
   clearSelfTest();
   let next: Bootstrap;
   try {
@@ -546,6 +551,7 @@ async function load(preserve = false): Promise<void> {
     }
     return load(preserve);
   }
+  nonMassSample = (next.sample.id ?? next.defaultSample) !== "mass-v3";
   element("storage-note").hidden = next.recordsMode !== "forge-storage";
   if (
     !preserve ||
@@ -586,14 +592,17 @@ async function load(preserve = false): Promise<void> {
       refusalStatuses.value = "";
     }
     optionalSettings();
+    // Settings are incomplete until their saved work-item types load.
+    state = undefined;
     await projectDetails(next.settings?.issueTypeId);
     dirty = false;
   }
   if (
-    state?.sample.generation !== next.sample.generation ||
-    state?.sample.resetOperation !== next.sample.resetOperation
+    previous?.sample.generation !== next.sample.generation ||
+    previous?.sample.resetOperation !== next.sample.resetOperation
   )
     confirmation.value = "";
+  const picked = preserve && !sampleStarted(previous?.sample) && !sampleStarted(next.sample) && sampleChoice.value;
   state = next;
   renderConflicts(next.lotCustomerConflicts ?? []);
   sampleChoice.replaceChildren(
@@ -607,8 +616,10 @@ async function load(preserve = false): Promise<void> {
         ),
     ),
   );
-  sampleChoice.value = next.sample.id ?? next.defaultSample;
+  sampleChoice.value = picked || "";
+  sampleChoice.value ||= next.sample.id ?? next.defaultSample;
   sampleState();
+  controls();
   status.textContent = "";
   if (
     !preserve &&
@@ -631,7 +642,7 @@ async function action(
   busy = true;
   problem.hidden = true;
   status.textContent = pending;
-  controls();
+  controls(work === load);
   try {
     await work();
     if (!state)
@@ -766,6 +777,12 @@ function progress(
     status.textContent = result.message;
   };
 }
+sampleChoice.addEventListener("change", () => {
+  status.textContent = "";
+  problem.hidden = true;
+  clearSelfTest();
+  controls();
+});
 create.addEventListener("click", () => {
   if (
     !state?.settings ||
@@ -788,7 +805,7 @@ create.addEventListener("click", () => {
     () => openInvestigation.hidden ? openFailure : openInvestigation,
   );
 });
-confirmation.addEventListener("input", controls);
+confirmation.addEventListener("input", () => controls());
 reset.addEventListener("click", () => {
   if (!state || confirmation.value !== "RESET") return;
   const { generation, resetOperation } = state.sample;
@@ -870,7 +887,7 @@ verifyGate.addEventListener("click", () => {
   }, "Checking the held sample lot's release transition…");
 });
 prepare.addEventListener("click", () => {
-  if (!form.reportValidity() || !project.value) return;
+  if (prepare.hidden || !form.reportValidity() || !project.value) return;
   let step = 0;
   let verifyAttempted = false;
   let verified = false;
@@ -879,6 +896,7 @@ prepare.addEventListener("click", () => {
     railStates[index].textContent = "In progress";
   };
   void action(async () => {
+    if (prepare.hidden) return;
     if (verifyAttempted) {
       await load(true);
       return;
@@ -891,6 +909,7 @@ prepare.addEventListener("click", () => {
       await preflightWorkflow();
       preflightPassed = true;
       if (dirty || project.value !== state?.settings?.projectId) await save();
+      if (prepare.hidden) return;
       railStates[0].textContent = "Done";
       begin(1);
       if (!state) throw new Error("Lab settings have not loaded. Choose Retry to load them.");
@@ -974,7 +993,9 @@ selfTest.addEventListener("click", () => {
       const name = document.createElement("strong");
       name.textContent = `${check.name}: ${check.ok ? "passed" : "needs attention"}`;
       const message = document.createElement("p");
-      message.textContent = check.message;
+      message.textContent = prepare.hidden && check === result.reference && check.ok
+        ? "Build reference matched."
+        : check.message;
       item.append(name, message);
       selfTestResults.append(item);
     }
@@ -984,13 +1005,16 @@ selfTest.addEventListener("click", () => {
       ),
     );
     for (const check of optional) {
+      const text = prepare.hidden
+        ? check.message.replace("Run guided setup (install) again", "Use Install release gate")
+        : check.message;
       if (check.name === "Workflow protection")
-        gateProtection.textContent = check.message;
+        gateProtection.textContent = text;
       const item = document.createElement("li");
       const name = document.createElement("strong");
       name.textContent = `${check.name}: ${check.checked === false ? "not checked" : check.inconclusive ? "not confirmed" : check.ok ? "ready" : "needs attention"}`;
       const message = document.createElement("p");
-      message.textContent = check.message;
+      message.textContent = text;
       item.append(name, message);
       optionalResults.append(item);
     }
@@ -1347,7 +1371,9 @@ function renderPreview(
 }
 
 previewButton.addEventListener("click", () => {
+  if (prepare.hidden) return;
   void action(async () => {
+    if (prepare.hidden) return;
     const preview = await request<InvestigationPreview>("previewInvestigation");
     renderPreview(preview, false);
     status.textContent =
@@ -1356,7 +1382,9 @@ previewButton.addEventListener("click", () => {
 });
 
 previewCorrectionButton.addEventListener("click", () => {
+  if (prepare.hidden) return;
   void action(async () => {
+    if (prepare.hidden) return;
     const preview =
       shownPreview ?? (await request<InvestigationPreview>("previewInvestigation"));
     renderPreview(preview, true);
