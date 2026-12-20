@@ -701,13 +701,6 @@ describe("submission-truth facts match the engine and sample", () => {
       assert.ok(text.includes(`\n${heading}\n`), `the proposed README carries heading: ${heading}`);
     }
     for (const truth of [
-      "151 eligible cross-lot exchanges",
-      "| Same individual verdicts | 97 |",
-      "| Same flagged IDs, different verdicts | 2 |",
-      "| Different flagged IDs, same customers | 36 |",
-      "| Different shipped customers | 16 |",
-      "| Total | 151 |",
-      "In total, 52 exchanges (36 + 16) change which measurements require review",
       "302 of 302 runs completed",
       "305 sequences",
       "2,354 tests in 26 suites",
@@ -752,6 +745,163 @@ describe("submission-truth facts match the engine and sample", () => {
       checked.report.findings.filter((finding) => finding.severity === "error"),
       [],
     );
+  });
+
+  test("every ledger citation names a symbol that resolves in its cited file", (t) => {
+    const ledger = readRepo("docs/release/claims-ledger.md");
+    const citation = /([A-Za-z0-9_./-]+\.(?:ts|tsx|mjs|js|json|md|yml|html|log|txt)):(\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)/;
+    const named = /^(.+?), ((?:\.\.\/)?[A-Za-z0-9_./-]+\.(?:ts|tsx|mjs|js|json|md|yml|html|log|txt)):(\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)$/;
+    const drift: string[] = [];
+    let count = 0;
+    for (const [index, line] of ledger.split(/\r?\n/).entries()) {
+      for (const span of line.matchAll(/`([^`\n]+)`/g)) {
+        const token = span[1];
+        const found = citation.exec(token);
+        if (!found) continue;
+        const parsed = named.exec(token);
+        assert.ok(
+          parsed,
+          `ledger line ${index + 1} citation must carry a name before the file and line: ${token}`,
+        );
+        const [, name, path, ranges] = parsed;
+        assert.ok(name.trim().length > 0, `ledger line ${index + 1} citation has an empty name: ${token}`);
+        count += 1;
+        const content = readRepo(path);
+        assert.ok(
+          content.includes(name),
+          `ledger line ${index + 1} names ${JSON.stringify(name)}, missing from ${path}`,
+        );
+        const fileLines = content.split(/\r?\n/);
+        for (const part of ranges.split(",")) {
+          const [first, last] = part.trim().split("-").map(Number);
+          assert.ok(first >= 1 && (last ?? first) <= fileLines.length, `ledger line ${index + 1} cites a line inside ${path}: ${part}`);
+        }
+        const nameLines = fileLines.flatMap((text, at) => (text.includes(name) ? [at + 1] : []));
+        const cited = ranges.split(",").flatMap((part) => {
+          const [first, last] = part.trim().split("-").map(Number);
+          return Array.from({ length: (last ?? first) - first + 1 }, (_, offset) => first + offset);
+        });
+        if (!cited.some((at) => nameLines.some((near) => Math.abs(near - at) <= 3))) {
+          drift.push(`${path}:${ranges} ${JSON.stringify(name)}`);
+        }
+      }
+    }
+    assert.ok(count > 500, `the ledger carries numbered citations (${count})`);
+    if (drift.length > 0) t.diagnostic(`ledger citation line drift: ${drift.join("; ")}`);
+  });
+
+  test("the proposal and ledger qualify release protection without absolute wording", () => {
+    const files = [
+      "docs/release/readme-proposed-changes.md",
+      "docs/release/claims-ledger.md",
+    ];
+    const consequence = /\b(release[ds]?|releasing|done|refus(?:e|ed|es|al|ing))\b/i;
+    for (const file of files) {
+      for (const [index, line] of readRepo(file).split(/\r?\n/).entries()) {
+        const prose = line
+          .replace(/`[^`]*`/g, " ")
+          .replace(/"[^"]*"/g, " ")
+          .replace(/[“”][^“”]*[“”]/g, " ");
+        for (const match of prose.matchAll(/\b(never|unconditional(?:ly)?)\b/gi)) {
+          const at = match.index ?? 0;
+          const window = prose.slice(Math.max(0, at - 90), at + match[0].length + 90);
+          assert.equal(
+            consequence.test(window),
+            false,
+            `${file}:${index + 1} pairs "${match[0]}" with release, Done or refuse wording: ${line.trim().slice(0, 140)}`,
+          );
+        }
+      }
+    }
+    const proposal = readRepo("docs/release/readme-proposed-changes.md");
+    const ledger = readRepo("docs/release/claims-ledger.md");
+    assert.ok(
+      proposal.includes("in that window a concurrent correction can still let the lot enter Done."),
+      "the proposal keeps the qualified window sentence in the release gate description",
+    );
+    assert.ok(
+      proposal.includes("a correction saved while a transition is in progress can still let the lot enter Done"),
+      "the proposal keeps the qualified window sentence in the problem section",
+    );
+    assert.ok(
+      ledger.includes("can still let the lot enter Done"),
+      "the ledger keeps the qualified release-protection window",
+    );
+  });
+
+  test("the proposed README census numbers are derived from the census data", () => {
+    const censusText = readRepo("docs/validation/reference/swap-census.md");
+    const censusLines = censusText.split(/\r?\n/);
+    const summary = new Map<string, number>();
+    for (const line of censusLines) {
+      const cells = line.split("|").map((cell) => cell.trim());
+      if (cells.length === 4 && /^\d+$/.test(cells[2])) {
+        summary.set(cells[1], Number(cells[2]));
+      }
+    }
+    const headerAt = censusLines.findIndex((line) => line.startsWith("| Exchange |"));
+    assert.notEqual(headerAt, -1, "the census detail table has its header");
+    const detailCounts = new Map<string, number>();
+    let detailRows = 0;
+    for (const line of censusLines.slice(headerAt + 2)) {
+      if (!line.startsWith("|")) break;
+      const cells = line.split("|").map((cell) => cell.trim());
+      const consequence = cells[cells.length - 2];
+      detailCounts.set(consequence, (detailCounts.get(consequence) ?? 0) + 1);
+      detailRows += 1;
+    }
+    const labels = {
+      sameIndividual: "Same individual verdicts",
+      sameFlagged: "Same flagged IDs, different verdicts",
+      differentFlagged: "Different flagged IDs, same customers",
+      differentShipped: "Different shipped customers",
+    } as const;
+    for (const label of Object.values(labels)) {
+      const count = summary.get(label);
+      assert.equal(typeof count, "number", `census summary has ${label}`);
+      assert.equal(detailCounts.get(label), count, `census detail rows match ${label}`);
+    }
+    const total = summary.get("Total");
+    assert.equal(typeof total, "number", "census summary has Total");
+    assert.equal(detailRows, total, "census detail row count matches the total");
+    const sameIndividual = summary.get(labels.sameIndividual)!;
+    const sameFlagged = summary.get(labels.sameFlagged)!;
+    const differentFlagged = summary.get(labels.differentFlagged)!;
+    const differentShipped = summary.get(labels.differentShipped)!;
+    const flagged = differentFlagged + differentShipped;
+    assert.equal(sameIndividual + sameFlagged + differentFlagged + differentShipped, total);
+    const ones = [
+      "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+      "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen",
+      "Seventeen", "Eighteen", "Nineteen",
+    ];
+    const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+    const spelled = (value: number): string =>
+      value < 20
+        ? ones[value]
+        : `${tens[Math.floor(value / 10)]}${value % 10 ? `-${ones[value % 10].toLowerCase()}` : ""}`;
+    const proposal = readRepo("docs/release/readme-proposed-changes.md");
+    const ledger = readRepo("docs/release/claims-ledger.md");
+    assert.ok(proposal.includes(`${total} eligible cross-lot exchanges`), "proposal 151 comes from the census total");
+    for (const [label, count] of [
+      [labels.sameIndividual, sameIndividual],
+      [labels.sameFlagged, sameFlagged],
+      [labels.differentFlagged, differentFlagged],
+      [labels.differentShipped, differentShipped],
+      ["Total", total],
+    ] as const) {
+      assert.ok(proposal.includes(`| ${label} | ${count} |`), `proposal census row matches ${label}`);
+    }
+    const shippedSentence = `${spelled(differentShipped)} change which shipped customers need review.`;
+    const censusSentence = [
+      `${sameIndividual} exchanges keep the same individual verdicts.`,
+      `${sameFlagged} keep the same flagged IDs with different verdicts.`,
+      `${differentFlagged} change which flagged IDs require review while shipped customers stay the same.`,
+      shippedSentence,
+      `In total, ${flagged} exchanges (${differentFlagged} + ${differentShipped}) change which measurements require review, and all ${total} keep the totals of 49 / 8 / 8.`,
+    ].join(" ");
+    assert.ok(proposal.includes(censusSentence), "the proposal census sentence matches the census data");
+    assert.ok(ledger.includes(shippedSentence), "the ledger uses the exact census sentence");
   });
 
   test("judge-guide-final is marker-free and its owner checklist maps every dropped marker to a checklist row", () => {

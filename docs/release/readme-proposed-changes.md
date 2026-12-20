@@ -63,7 +63,7 @@ Of the 23 BAL-01 readings from the June adjustment, there are 151 eligible cross
 | Different shipped customers | 16 |
 | Total | 151 |
 
-97 exchanges keep the same individual verdicts. 2 keep the same flagged IDs with different verdicts. 36 change which flagged IDs require review while shipped customers stay the same. 16 change which shipped customers require review. In total, 52 exchanges (36 + 16) change which measurements require review, and all 151 keep the totals of 49 / 8 / 8.
+97 exchanges keep the same individual verdicts. 2 keep the same flagged IDs with different verdicts. 36 change which flagged IDs require review while shipped customers stay the same. Sixteen change which shipped customers need review. In total, 52 exchanges (36 + 16) change which measurements require review, and all 151 keep the totals of 49 / 8 / 8.
 
 ### 302 lifecycle runs
 
