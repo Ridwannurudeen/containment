@@ -1,21 +1,23 @@
 # Containment judge guide
 
-Run the fictional sample walkthrough in an isolated Jira space, about 15 minutes in all. The expected figures come from the engine-checked sample numbers in `docs/numbers.md`.
+Run the fictional sample walkthrough in an isolated Jira space, about 15 minutes. Expected figures are in `docs/numbers.md`.
 
 ## Quickstart
 
 1. Install Containment from the private link as the site's organization administrator.
-2. Open **Manage apps** > **Containment** > **Configure**. If the list shows a different app name, open `/jira/settings/apps/configure/<appId>/<envId>`. Choose the isolated space, existing work-item and link types, **Step change**, **Post as the app** and release status **Done**, then click **Run guided setup** and follow the seven steps below.
+2. Open **Manage apps** > **Containment** > **Configure**. If another app name shows, open `/jira/settings/apps/configure/<appId>/<envId>`. Pick the isolated space, existing work-item and link types, **Step change**, **Post as the app** and release status **Done**, then click **Run guided setup** and follow the steps below.
 
 | Step | Do this | Expected result |
 | --- | --- | --- |
-| 1. Configure and look-back | **Run guided setup**, then **Open failed calibration** and open **Look-back** | Four setup steps Done; 71 measurements, 65 in scope, 49 conforming, 8 failing, 8 indeterminate, 16 needing review |
-| 2. Draft Customer B's notice | **Review containment**, then **Draft notice** on GP-26Q2 | Draft created for GP-26Q2; leave it unsent |
-| 3. Approve the original hold | Open lot **GP-26Q4** > **Look-back**; before approval the release transition is refused. Choose **Approve release** as the second person and leave the lot unreleased | Before approval: refused; after approval "Current approval covers this source." |
-| 4. Correct two values | **Edit lab** > **CSV import** > **Load corrected export** > **Preview import** > **Import 2 measurements** | Totals stay 49 / 8 / 8 with 16 needing review; GP-26Q2 1 to 0 and GP-26Q4 7 to 8; Customer B leaves review, Customer C stays. After **Preview import** the verdict line reads "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8." |
-| 5. Verify the refusal and withdraw the draft | Try the release transition on GP-26Q4; choose **Withdraw draft** on GP-26Q2 | Refused: "Release requirements are outstanding."; label `asfound-notice-withdrawn`; Impact record keeps both revisions |
-| 6. Re-hold, approve and release | Lot **Look-back** > **Repair hold** > **Approve release**, then the Jira release transition | "Current approval covers this source."; the lot moves to the release status |
-| 7. Preview 14 July | **Measurement timeline** > **Linked onset candidates** > the 14 July **Direct Jira link** marker > **Clear preview** | 54 conforming, 4 failing, 7 indeterminate, 11 needing review; **Clear preview** returns 49 / 8 / 8 and 16 |
+| 1. Look-back | **Open failed calibration** > **Look-back** | Four setup steps Done; 71 measurements, 65 in scope, 49 conforming, 8 failing, 8 indeterminate, 16 needing review |
+| 2. Draft notice | **Review containment** > **Draft notice** on GP-26Q2 | Draft created for GP-26Q2; leave it unsent |
+| 3. Approve hold | Lot **GP-26Q4** > **Look-back**; the release transition is refused before approval. Choose **Approve release**; leave the lot unreleased | Before approval: refused; after approval "Current approval covers this source." |
+| 4. Correct values | **Edit lab** > **CSV import** > **Load corrected export** > **Preview import** > **Import 2 measurements** | Totals stay 49 / 8 / 8 with 16 needing review; GP-26Q2 1 to 0, GP-26Q4 7 to 8; Customer B leaves review, Customer C stays |
+| 5. Refusal and draft | Try the release transition on GP-26Q4; choose **Withdraw draft** on GP-26Q2 | Refused: "Release requirements are outstanding."; label `asfound-notice-withdrawn`; Impact keeps both revisions |
+| 6. Re-hold, release | Lot **Look-back** > **Repair hold** > **Approve release**, then the Jira release transition | "Current approval covers this source."; the lot moves to the release status |
+| 7. Preview 14 July | **Measurement timeline** > **Linked onset candidates** > the 14 July **Direct Jira link** marker > **Clear preview** | 54 conforming, 4 failing, 7 indeterminate, 11 needing review; **Clear preview** restores 49 / 8 / 8 and 16 |
+
+After **Preview import** in step 4, the verdict line reads "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8."
 
 ## If you see X, do Y
 
@@ -30,6 +32,6 @@ Run the fictional sample walkthrough in an isolated Jira space, about 15 minutes
 | `Workflow protection is unverified. Run guided setup (install) again to record the release status ids.` | This installation has a release gate but has yet to store the release status IDs. | Click **Run guided setup** again, then rerun **Self-test** and check for **Workflow protection: ready**. |
 | You want a second run after completing the fictional walkthrough | The first run left its sample decisions in Jira. | On the isolated sample space, open **Reset sample lab**, type `RESET`, click **Reset sample lab** and wait for deletion to finish. Then click **Run guided setup**. Customer-notice drafts stay in Jira for human review. |
 | No Rovo entry point on the site | Rovo is optional and not enabled on this site. **Self-test**'s **Rovo/MCP handlers** row tests only the app's own read-only handler, not Rovo chat. | Skip the optional Rovo check: Look-back, Lab, Impact record and the release gate work without it. The optional Rovo agent row says `Rovo access is not checked here. The investigation opens in Lab with Jira access.` |
-| `Teamwork Graph returned nothing, possibly because consent is missing.` or an empty **Teamwork Graph** Self-test row | Teamwork Graph consent or access is missing; an empty answer is not proof of access. | Ask the organization administrator to grant Teamwork Graph consent, or continue with direct Jira links: the **Direct Jira link** marker still gives the same preview. |
+| `Teamwork Graph returned nothing, possibly because consent is missing.` or **Self-test** showing `Teamwork Graph: not checked` with `Graph access is not checked here. Availability depends on user consent and authorized graph access. Directly linked Jira evidence remains available.` | The panel message means Graph returned no candidates, so consent or access may be missing; an empty answer is not proof of access. The Self-test row is not an access diagnosis: `Teamwork Graph: not checked` means that run made no Graph query. | Ask the organization administrator to check Teamwork Graph consent. For the empty panel result, continue with direct Jira links: the **Direct Jira link** marker still gives the same preview. |
 | The Forge CLI app link returns 404 | The CLI link lacks `/configure/`. | Open **Manage apps** > **Containment** > **Configure**, or if the list shows a different app name, open `/jira/settings/apps/configure/<appId>/<envId>`. |
 | `Containment is not set up yet. A Jira admin can finish setup in Apps > Manage apps > Containment > Configure.` | The app has no saved settings yet. | A Jira administrator opens **Configure** (path `/jira/settings/apps/configure/<appId>/<envId>`) and clicks **Run guided setup**. |

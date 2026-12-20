@@ -159,3 +159,31 @@ Workflow protection is unverified. Run guided setup (install) again to record th
 - The sample choice combines the name in `shared/sample-lab.ts:636` with the recommended suffix at `forge/static/admin.ts:604`.
 - The corrected-import sentence is composed in `forge/ui/src/Amendment.tsx:71-86` and asserted in `forge/ui/test/amend.test.tsx:62`. The import action and comparison controls interpolate the row count and exchange suffix.
 - The missing-status wording chooses its singular or plural form in `forge/src/workflow.ts:633-638`. The lab count and walkthrough counter interpolate values in `forge/ui/src/Panel.tsx:1133` and `forge/ui/src/Walkthrough.tsx:64`.
+
+## Fix round 1
+
+The code source is unchanged at `228c217` (`d4a0d4e` plus the phase A docs commit).
+
+- FS2-1: the populated-upgrade paragraph in `docs/release/readme-proposed-changes.md` keeps guided setup for eligible mass-v3 sites. On sites with an older sample such as mass-v2 it preserves the lab, explains that guided setup needs the mass-v3 sample and suggests Reset sample lab, and uses Install release gate with the saved settings instead. It states that recording the release status ids alone does not verify a refusal, which needs an eligible unapproved hold and the Verify on held sample lot check.
+- FS2-2: the Teamwork Graph rows in both judge guides now quote the Self-test row `Teamwork Graph: not checked` and its message. They explain that the row is not an access diagnosis, and keep the empty panel message as a possible consent issue while pointing to the direct link.
+- FS2-3: the quickstart tables in both judge guides drop repeated setup wording and short step labels. The full step 4 Preview import quotation moves to a reference paragraph below the walkthrough. Measured from the Quickstart heading top to the table bottom, the final guide went from 849px to 584.9px at 1280 x 720; the table bottom is 719.7px from the page top, inside the 720px viewport. The first body heading starts at 21.4px.
+- FS2-4: the history section of `docs/release/graph-keep-or-drop.md` now cites the current locations at `d4a0d4e`: `forge/manifest.yml:249`, `forge/src/setup.ts:173-179`, `forge/ui/src/bridge.ts:4,81-88`, `forge/src/index.ts:849-900`, `forge/src/service.ts:526-537,2026-2043,2098-2188,2221-2288`, the current test ranges and the current doc lines.
+- FS2-5: `docs/release/checklist.md` uses `9.2 to 9.7` and `G0 to G4`.
+
+### Fix round label grep log
+
+The query was `git grep -n -F -e "<label>" 228c217 -- forge/ui/src forge/static forge/src shared forge/manifest.yml forge/test/setup.test.ts forge/test/admin-ui.test.ts` for each line below. Output is reduced to paths and line numbers.
+
+```text
+Graph access is not checked here. Availability depends on user consent and authorized graph access. Directly linked Jira evidence remains available. | forge/src/setup.ts:178
+Install release gate | forge/static/index.html:181,342
+Reset sample lab | forge/src/service.ts:996,1005
+Run guided setup | forge/src/containment.ts:2359
+Teamwork Graph: not checked | forge/test/admin-ui.test.ts:2463,2470
+Teamwork Graph returned nothing, possibly because consent is missing. | forge/ui/src/Panel.tsx:320
+Verify on held sample lot | forge/static/admin.ts:103
+Workflow protection is unverified. Run guided setup (install) again to record the release status ids. | forge/test/setup.test.ts:416
+```
+
+- `Teamwork Graph: not checked` is composed in `forge/static/admin.ts:991` from the check name at `forge/src/setup.ts:174` and the `not checked` branch for `checked === false`. `forge/test/admin-ui.test.ts:2463,2470` asserts the rendered row prefix.
+- The quickstart height was measured from a Markdown rendering of the guide up to the end of its table, with Arial 16px at 1.5 line height, a 16px body margin, collapsed 1px table borders and 6px 13px cell padding.
