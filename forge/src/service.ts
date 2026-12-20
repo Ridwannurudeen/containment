@@ -294,10 +294,13 @@ export function snapshotRevision({
   records,
   failures,
 }: Omit<LabSnapshot, "revision">): string {
+  // Gate status ids do not change the evidence or its computed verdicts.
+  const evidenceSettings = { ...settings };
+  delete evidenceSettings.releaseStatusIds;
   return createHash("sha256")
     .update(
       canonical({
-        settings,
+        settings: evidenceSettings,
         lab,
         records,
         failures,

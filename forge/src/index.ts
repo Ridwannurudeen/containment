@@ -30,12 +30,12 @@ import { WorkflowSetup, type WorkflowPreflight, type WorkflowSetupInput } from "
 import { ReleaseValidatorPayloadError, releaseValidatorIds } from "./jira-shapes.ts";
 import { configuredSample, sampleInputsReady, SetupSelfTest, type SetupResult } from "./setup.ts";
 import {
+  isReleaseStatus,
   LEGACY_RELEASE_STATUS,
   SETTINGS_CHANGED,
   parseMeasurement,
   parseRecord,
   parseSettings,
-  releaseStatusesOf,
   type SiteSettings,
 } from "./records.ts";
 import {
@@ -94,7 +94,7 @@ interface AdminDependencies {
     | "listMeasurements"
     | "listChecks"
   > &
-    Partial<Pick<Database, "lotCustomerConflicts">>;
+    Partial<Pick<Database, "lotCustomerConflicts" | "saveSettings">>;
   jira: Pick<Jira, "projects" | "project" | "linkTypes">;
   user: Pick<Jira, "requireAdmin" | "requirePermission" | "issue">;
   service: Pick<
@@ -107,7 +107,7 @@ interface AdminDependencies {
   selectable: readonly SampleId[];
   prepareStorage(): Promise<void>;
   preflightWorkflow(settings: SiteSettings): Promise<WorkflowPreflight>;
-  installGate(site: string, settings: SiteSettings): Promise<{ message: string }>;
+  installGate(site: string, settings: SiteSettings): Promise<{ message: string; releaseStatusIds?: string[] }>;
   verifyGate?(site: string, access: Awaited<ReturnType<typeof authorizeLabRead>> & {
     settings: SiteSettings;
   }, target: ReleaseCheckTarget): Promise<{ verified: boolean; message: string }>;
@@ -454,7 +454,19 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   });
   define("installReleaseGate", async (site) => {
     const { settings } = await configuredAccess(site);
-    return dependencies.installGate(site, settings);
+    const result = await dependencies.installGate(site, settings);
+    if (result.releaseStatusIds !== undefined) {
+      const current = await dependencies.db.getSettings(site);
+      if (current && settingsVersion(current) === settingsVersion(settings)) {
+        if (!dependencies.db.saveSettings)
+          throw new Error("Settings storage is unavailable.");
+        await dependencies.db.saveSettings(site, {
+          ...current,
+          releaseStatusIds: result.releaseStatusIds,
+        });
+      }
+    }
+    return result;
   });
   define("verifyReleaseGate", async (site, input) => {
     const access = await configuredAccess(site);
@@ -1534,7 +1546,7 @@ function changelogItems(input: Context): unknown[] {
 
 function statusChange(
   event: unknown,
-): { id?: string; from: string; to: string } | undefined {
+): { id?: string; from: string; to: string; toId?: string } | undefined {
   if (!event || typeof event !== "object") return undefined;
   const input = event as Context;
   if (input.selfGenerated === true) return undefined;
@@ -1561,11 +1573,21 @@ function statusChange(
     typeof to !== "string"
   )
     return undefined;
+  const toValue = Object.hasOwn(item, "to") ? item.to : undefined;
+  const toId =
+    typeof toValue === "string" && toValue.length > 0 && toValue.length <= 128
+      ? toValue
+      : typeof toValue === "number" &&
+          Number.isSafeInteger(toValue) &&
+          toValue > 0
+        ? String(toValue)
+        : undefined;
   return {
     ...((typeof id === "string" && id && id.length <= 128) ||
     typeof id === "number"
       ? { id: String(id) }
       : {}),
+    ...(toId === undefined ? {} : { toId }),
     from: item.from,
     to,
   };
@@ -1630,9 +1652,7 @@ export function createIssueUpdated(dependencies: {
       if (
         settings &&
         (project === undefined || project === settings.projectId) &&
-        releaseStatusesOf(settings).some(
-          (status) => status.toLowerCase() === change.to.trim().toLowerCase(),
-        ) &&
+        isReleaseStatus(settings, change.to, change.toId) &&
         (await dependencies.containment.queueReleaseGuard(site, issueId, guard))
       )
         for (let attempt = 1; ; attempt++) {

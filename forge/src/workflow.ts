@@ -19,6 +19,7 @@ export interface WorkflowSetupResult {
   transitionCount: number;
   message: string;
   workflowId?: string;
+  releaseStatusIds?: string[];
   coverage?: {
     id: string;
     transitions: { id: string; statusId: string }[];
@@ -59,7 +60,7 @@ interface InstallationPlan {
 
 type InstallationCheck =
   | InstallationPlan
-  | { kind: "installed"; workflowId: string; transitionCount: number; message: string }
+  | { kind: "installed"; workflowId: string; transitionCount: number; message: string; releaseStatusIds?: string[] }
   | { kind: "blocked" | "install-only"; workflowId?: string; message: string };
 
 export interface ReleaseObservation {
@@ -190,6 +191,17 @@ function releaseTransitions(
     targets,
     missing: releaseStatuses.filter((status) => !reached.has(status.trim().toLowerCase())),
   };
+}
+
+function releaseStatusIdsOf(targets: ReleaseTarget[]): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const { statusId } of targets) {
+    if (seen.has(statusId)) continue;
+    seen.add(statusId);
+    ids.push(statusId);
+  }
+  return ids;
 }
 
 const partialCoverage = (missing: string[]) =>
@@ -637,6 +649,7 @@ export class WorkflowSetup {
       return {
         kind: "installed", workflowId, transitionCount: targets.length,
         message: configuredMessage(targets.length),
+        releaseStatusIds: releaseStatusIdsOf(targets),
       };
     if (workflow.isEditable === false)
       return blocked(`${label} (release destinations: ${destinations}): ${await this.readOnlyGuidance(workflowId, input.projectId, preflight)}`);
@@ -698,7 +711,10 @@ export class WorkflowSetup {
     if (plan.kind !== "update") {
       const { workflowId, message } = plan;
       return plan.kind === "installed"
-        ? { installed: true, transitionCount: plan.transitionCount, workflowId, message }
+        ? {
+            installed: true, transitionCount: plan.transitionCount, workflowId, message,
+            releaseStatusIds: plan.releaseStatusIds,
+          }
         : { installed: false, transitionCount: 0, ...(workflowId ? { workflowId } : {}), message };
     }
 
@@ -843,6 +859,7 @@ export class WorkflowSetup {
       installed: true,
       transitionCount: targets.length,
       workflowId,
+      releaseStatusIds: releaseStatusIdsOf(targets),
       message: configuredMessage(targets.length),
     };
   }

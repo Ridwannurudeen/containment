@@ -1406,6 +1406,12 @@ async function runStandardChain(chain: StandardChain): Promise<void> {
   assert.ok(panel.protection, "the panel carries the recorded workflow protection receipt");
   assert.equal(panel.protection.transitionId, attempt.id);
   assert.equal(panel.protection.releaseStatus, chain.world.releaseStatus);
+  const savedSettings = await world.db.getSettings(SITE);
+  assert.deepEqual(
+    savedSettings?.releaseStatusIds,
+    [...new Set(world.guardedTransitions.map(({ to }) => to.id))],
+    "install persisted the resolved release status ids",
+  );
 }
 
 for (const chain of STANDARD_CHAINS)
@@ -1460,7 +1466,7 @@ test("setup chain: read-only system workflow stops at Save settings with copy gu
   assert.equal(settings, undefined);
 });
 
-test("setup chain: two read contexts (user read Fertig, app read Done) records a fail-open release", async () => {
+test("setup chain: two read contexts (user read Fertig, app read Done) are refused fail-closed", async () => {
   const world = createWorld({
     fixture: "localized-done-workflow.json",
     projectId: PROJECT_ID,
@@ -1498,9 +1504,12 @@ test("setup chain: two read contexts (user read Fertig, app read Done) records a
     issueKey: lot.issueKey,
   });
   assert.equal(world.issueStatus(lot.issueId).name, "Held");
-  const released = await world.releasePost(lot.issueId, attempt.id);
-  assert.equal(released.status, 204);
-  assert.deepEqual(world.issueStatus(lot.issueId), { id: "2", name: "Fertig" });
+  const savedSettings = await world.db.getSettings(SITE);
+  assert.deepEqual(savedSettings?.releaseStatusIds, [attempt.to.id]);
+  const refused = await world.releasePost(lot.issueId, attempt.id);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
   assert.equal(world.validatorPayloads.length, 2);
   assertValidatorAttempt(world.validatorPayloads[1], world, attempt, {
     issueId: lot.issueId,

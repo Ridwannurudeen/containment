@@ -31,6 +31,7 @@ import {
   type PendingCorrection,
 } from "./reversal.ts";
 import {
+  isReleaseStatus,
   LEGACY_RELEASE_STATUS,
   ONSET_REAPPROVAL,
   parseCheck,
@@ -310,9 +311,6 @@ const protectionScope = (settings: SiteSettings) =>
     releaseStatusOf(settings),
     ...releaseStatusesOf(settings).slice(1).map((status) => status.toLowerCase()),
   ]);
-
-const isReleaseStatus = (settings: SiteSettings | undefined, status: string) =>
-  releaseStatusesOf(settings).some((entry) => entry.toLowerCase() === status.trim().toLowerCase());
 
 export interface ContainmentRecord {
   version: 1;
@@ -1481,7 +1479,7 @@ export class ContainmentService {
               value.reason = "The Jira lot work item no longer identifies this lab record. Check the lot work item before approving.";
               return { value, historicalLot };
             }
-            if (isReleaseStatus(snapshot.settings, issue.fields.status.name))
+            if (isReleaseStatus(snapshot.settings, issue.fields.status.name, issue.fields.status.id))
               value.released = true;
             const matching = matchesHoldEvidence(hold, calibrationIssueId, snapshot);
             const labeled = issue.fields.labels.includes(HELD_LABEL);
@@ -2454,10 +2452,10 @@ export class ContainmentService {
     }
     // The status filter comes first: a transition the gate ignores takes no lease.
     const settings = await this.db.getSettings(site);
-    if (!isReleaseStatus(settings, targetStatus)) return true;
+    if (!isReleaseStatus(settings, targetStatus, targetStatusId)) return true;
     return this.locked(
       site,
-      () => this.releaseAllowed(site, lotIssueId, targetStatus, { onStale }),
+      () => this.releaseAllowed(site, lotIssueId, targetStatus, { onStale, statusId: targetStatusId }),
       300,
       userLeaseWaitMs(started, this.leaseWaitMs),
     );
@@ -2569,7 +2567,7 @@ export class ContainmentService {
     if (
       !settings ||
       issue.fields.project.id !== settings.projectId ||
-      !isReleaseStatus(settings, issue.fields.status.name)
+      !isReleaseStatus(settings, issue.fields.status.name, issue.fields.status.id)
     )
       return;
     // A check that keeps failing is handled below as unverified (fail closed).
@@ -2585,6 +2583,7 @@ export class ContainmentService {
           onCalculationUpgrade: (reason) => {
             approvalReason = reason;
           },
+          statusId: issue.fields.status.id,
         },
       ).catch(() => undefined);
     }
@@ -2609,13 +2608,13 @@ export class ContainmentService {
       );
     let cause =
       "is in the release status without approval of its current evidence and could not be moved back: no transition leads to its previous status.";
-    let back: { id: string; to: { name: string } } | undefined;
+    let back: { id: string; to: { id: string; name: string } } | undefined;
     let moved = false;
     try {
       back = (await this.jira.transitions(lotIssueId)).find(
         (entry) => entry.to.id === change.from,
       );
-      if (back && !isReleaseStatus(settings, back.to.name)) {
+      if (back && !isReleaseStatus(settings, back.to.name, back.to.id)) {
         await this.jira.transition(lotIssueId, back.id);
         moved = true;
       }
@@ -2625,7 +2624,7 @@ export class ContainmentService {
         ? `is in the release status without approval of its current evidence and could not be moved back: Jira refused the move back to ${back.to.name}.`
         : "is in the release status without approval of its current evidence and could not be moved back: its transitions could not be read.";
     }
-    if (back && isReleaseStatus(settings, back.to.name))
+    if (back && isReleaseStatus(settings, back.to.name, back.to.id))
       return flag(
         "is in the release status without approval of its current evidence and was left in place: its previous status is also a release status.",
       );
@@ -2640,13 +2639,15 @@ export class ContainmentService {
     {
       onStale,
       onCalculationUpgrade,
+      statusId,
     }: {
       onStale?: (reason: string) => void;
       onCalculationUpgrade?: (reason: string) => void;
+      statusId?: string;
     } = {},
   ): Promise<boolean> {
     const settings = await this.db.getSettings(site);
-    if (!isReleaseStatus(settings, targetStatus)) return true;
+    if (!isReleaseStatus(settings, targetStatus, statusId)) return true;
     const state = await this.db.getContainment(site, lotIssueId);
     if (!state?.hold) {
       if (state?.additionalHolds?.length) return false;

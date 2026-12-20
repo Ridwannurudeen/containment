@@ -113,6 +113,8 @@ export interface SiteSettings {
   recordsMode: "jira" | "forge-storage";
   releaseStatus?: string;
   additionalReleaseStatuses?: string[];
+  /** Status ids resolved for the configured release statuses at install. */
+  releaseStatusIds?: string[];
   approverGroup?: string;
   refusalStatuses?: string[];
 }
@@ -145,6 +147,24 @@ export function releaseStatusesOf(
     }
   }
   return result;
+}
+
+/**
+ * The target status is a release status when its id is one of the stored
+ * release status ids, or its name matches the configured release statuses.
+ * A missing stored id list falls back to the name match only.
+ */
+export function isReleaseStatus(
+  settings: SiteSettings | undefined,
+  status: string,
+  statusId?: string,
+): boolean {
+  return (
+    (statusId !== undefined && (settings?.releaseStatusIds ?? []).includes(statusId)) ||
+    releaseStatusesOf(settings).some(
+      (entry) => entry.toLowerCase() === status.trim().toLowerCase(),
+    )
+  );
 }
 export const CASE_MAX_BYTES = 256 * 1024;
 
@@ -731,6 +751,7 @@ export function parseSettings(input: unknown): SiteSettings {
     "recordsMode",
     "releaseStatus",
     "additionalReleaseStatuses",
+    "releaseStatusIds",
     "approverGroup",
     "refusalStatuses",
   ]);
@@ -756,6 +777,14 @@ export function parseSettings(input: unknown): SiteSettings {
           additionalReleaseStatuses: statusList(
             value.additionalReleaseStatuses,
             "additionalReleaseStatuses",
+          ),
+        }),
+    ...(value.releaseStatusIds == null
+      ? {}
+      : {
+          releaseStatusIds: statusList(
+            value.releaseStatusIds,
+            "releaseStatusIds",
           ),
         }),
     ...(value.approverGroup == null

@@ -42,7 +42,12 @@ or already installed, its result carries the resolved deduplicated status ids.
 The admin resolver's `installReleaseGate` handler writes those ids beside the
 saved settings when the settings are unchanged since the install began.
 `parseSettings` accepts and validates the optional id list for storage and
-loading. No manifest, scope, schema migration or UI change is needed.
+loading. No manifest, scope or schema migration is needed.
+
+`snapshotRevision` in `forge/src/service.ts` excludes `releaseStatusIds` from
+its settings hash. The ids do not change the evidence or its computed verdicts,
+and install persists them after the held sample exists, so including them would
+make an already placed hold stale.
 
 Saving settings again through Configure without stored ids keeps today's
 name-only behaviour until the next install resolves and stores them again.
@@ -54,8 +59,9 @@ name-only behaviour until the next install resolves and stores them again.
 - `forge/src/workflow.ts`: return resolved release status ids from install.
 - `forge/src/containment.ts`: pass status ids to the shared rule in all callers.
 - `forge/src/index.ts`: persist install-resolved ids in `installReleaseGate`;
-  use the shared rule in the issue update trigger; accept optional status id in
-  the issue status type.
+  use the shared rule in the issue update trigger.
+- `forge/src/jira.ts`: accept the optional issue status id.
+- `forge/src/service.ts`: keep `releaseStatusIds` out of `snapshotRevision`.
 - `forge/test/setup-chain.test.ts`: flip the two-context test to expect the
   exact `RELEASE_APPROVAL_REQUIRED` refusal and a lot left `Held`; assert the
   stored ids.

@@ -5353,3 +5353,88 @@ test("setting or changing the QA approver group invalidates outstanding approval
   delete f.panel.settings.approverGroup;
   assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
 });
+
+test("release gate uses a stored release status id when the status name does not match", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  f.panel.settings.releaseStatus = "Erledigt";
+  f.panel.settings.releaseStatusIds = ["42"];
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done", undefined, "42"),
+    false,
+    "the stored status id alone marks the target as a release",
+  );
+});
+
+test("release gate still refuses when only the release status name matches", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  f.panel.settings.releaseStatus = "Done";
+  f.panel.settings.releaseStatusIds = ["other-status-id"];
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done", undefined, "99"),
+    false,
+  );
+});
+
+test("release gate allows a transition when neither the stored id nor the name matches", async () => {
+  const f = v3Fixture();
+  f.panel.settings.releaseStatus = "Done";
+  f.panel.settings.releaseStatusIds = ["42"];
+  const leases = f.leaseRequests;
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "In Progress", undefined, "99"),
+    true,
+  );
+  assert.equal(f.leaseRequests, leases, "an unguarded transition takes no lease");
+});
+
+test("a missing stored release status id list falls back to the name match only", async () => {
+  const f = v3Fixture();
+  assert.equal(await f.place(), true);
+  f.panel.settings.releaseStatus = "Done";
+  delete f.panel.settings.releaseStatusIds;
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Done", undefined, "42"),
+    false,
+    "the name match still refuses without a stored id list",
+  );
+  assert.equal(
+    await f.service.validateRelease(SITE, f.lot.issueId!, "Erledigt", undefined, "42"),
+    true,
+    "a missing id list never treats an id alone as a release",
+  );
+});
+
+test("the revert guard and the lot snapshot use the stored release status id rule", async () => {
+  const guard = fixture();
+  const issue = await releasedUnapproved(guard);
+  guard.panel.settings.releaseStatus = "Erledigt";
+  guard.panel.settings.releaseStatusIds = ["41"];
+  issue.fields.status = { id: "41", name: "Done" };
+  guard.back.push({ id: "51", name: "Reopen", to: { id: "40", name: "Held" } });
+  await guard.service.revertRelease(SITE, issue.id, { id: "9030", from: "40" }, labPath);
+  assert.equal(issue.fields.status.name, "Held");
+
+  const snapshot = massV3();
+  snapshot.panel.settings.releaseStatus = "Erledigt";
+  const start = await snapshot.panelNow();
+  await snapshot.containment.hold(SITE, snapshot.failure.issueId, snapshot.lot.id, start.report!.hash, HOLDER);
+  await snapshot.containment.sign(SITE, snapshot.failure.issueId, snapshot.lot.id, start.report!.hash, SIGNER);
+  snapshot.panel.settings.releaseStatusIds = ["done-42"];
+  const lotIssue = snapshot.issues.get(snapshot.lot.issueId!)!;
+  lotIssue.fields.status = { id: "done-42", name: "Fertig" };
+  const lotHold = async () =>
+    (await snapshot.containment.snapshot(SITE, snapshot.failure.issueId, HOLDER)).holds.find(
+      ({ lotId }) => lotId === snapshot.lot.id,
+    )!;
+  const released = await lotHold();
+  assert.equal(released.gate, "approved");
+  assert.equal(released.released, true);
+  delete snapshot.panel.settings.releaseStatusIds;
+  const fallback = await lotHold();
+  assert.equal(fallback.gate, "approved");
+  assert.equal(fallback.released, undefined, "a missing id list falls back to the name match");
+  lotIssue.fields.status = { name: "Erledigt" };
+  assert.equal((await lotHold()).released, true, "the name match still reports release");
+});
