@@ -20,7 +20,13 @@ import { reportForCalibration } from "./core.ts";
 import { StoragePendingError, type Database } from "./database.ts";
 import { assertValidEvidenceBody, type AdfNode } from "./evidence-comment.ts";
 import { CASE_REVIEW_STALE_LABEL, JiraError, commentBody, type Jira, type JiraIssue } from "./jira.ts";
-import { readEvidenceIssue, trustedSite, type InstallationContext } from "./read-auth.ts";
+import {
+  evidenceError,
+  readAppContext,
+  readEvidenceIssue,
+  trustedSite,
+  type InstallationContext,
+} from "./read-auth.ts";
 import {
   CASE_MAX_BYTES,
   parseBoolean,
@@ -967,7 +973,7 @@ export function createCaseHandlers({
       async ({ context, payload }: Request<unknown>) => {
         const startedAt = Date.now();
         try {
-          const site = trustedSite(context, appContext());
+          const site = trustedSite(context, readAppContext(appContext));
           const projectId = context.extension?.project?.id;
           const settings = (await readDb.getSettingsSnapshot(site))?.settings;
           if (!settings) throw new Error(SETUP_REQUIRED);
@@ -1373,14 +1379,20 @@ export function createCaseHandlers({
             )),
           };
         } catch (error: unknown) {
+          const mapped = evidenceError(error);
           return {
             ok: false as const,
-            ...(error instanceof StoragePendingError
-              ? { pending: "storage" }
+            ...(mapped instanceof StoragePendingError
+              ? {
+                  pending: "storage",
+                  ...(mapped.retryAfterSeconds !== undefined
+                    ? { retryAfterSeconds: mapped.retryAfterSeconds }
+                    : {}),
+                }
               : {}),
             error:
-              error instanceof Error
-                ? error.message
+              mapped instanceof Error
+                ? mapped.message
                 : "The case operation failed. Retry the action.",
           };
         }

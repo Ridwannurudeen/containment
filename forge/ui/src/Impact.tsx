@@ -3,6 +3,7 @@ import type { Lab, LookBackReport } from "../../../shared/engine.ts";
 import type { LotContainmentView, WorkflowProtection } from "../../src/containment.ts";
 import type { StoredEvidence } from "../../src/service.ts";
 import {
+  ATTACH_FAILED,
   attachmentRecord,
   canonical,
   completeEvidence,
@@ -295,7 +296,7 @@ export function ImpactRecord({
         message:
           problem instanceof Error
             ? problem.message
-            : "The record could not be attached. Print or download it instead.",
+            : ATTACH_FAILED,
       });
     }
   }

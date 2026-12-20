@@ -1,4 +1,4 @@
-import { FetchError, HttpError, isForgePlatformError, type AppContext } from "@forge/api";
+import { FetchError, HttpError, type AppContext } from "@forge/api";
 import { ForgeSQLAPIError } from "@forge/sql";
 import type { Database } from "./database.ts";
 import { JiraError, type Jira, type JiraIssue } from "./jira.ts";
@@ -22,6 +22,18 @@ export class UnexpectedReplyError extends Error {
   }
 }
 
+const PLATFORM_ERROR_NAMES = new Set([
+  "FUNCTION_ERR",
+  "REQUEST_EGRESS_ALLOWLIST_ERR",
+  "FUNCTION_FETCH_ERR",
+  "NEEDS_AUTHENTICATION_ERR",
+  "INVALID_REMOTE_ERR",
+  "INVALID_CONTAINER_SERVICE_ERR",
+  "PROXY_ERR",
+  "SEND_EMAIL_ERR",
+  "API_NOT_READY_ERR",
+]);
+
 function unexpectedReplyClass(error: Error): string | undefined {
   if (error instanceof TypeError) return "TypeError";
   if (error instanceof SyntaxError) return "SyntaxError";
@@ -35,9 +47,40 @@ function unexpectedReplyClass(error: Error): string | undefined {
   if (error.name === "ForgeSQLError") return "ForgeSQLError";
   if (error instanceof FetchError || error instanceof HttpError)
     return error.constructor.name;
-  if (isForgePlatformError(error))
+  if (PLATFORM_ERROR_NAMES.has(error.name))
     return error.constructor.name === "Error" ? error.name : error.constructor.name;
   return undefined;
+}
+
+/** A plain Error raised by the @forge/api SDK itself, such as a missing runtime. */
+export function sdkFailure(error: unknown): unknown {
+  if (
+    error instanceof Error &&
+    error.constructor === Error &&
+    error.name === "Error"
+  )
+    return new UnexpectedReplyError("ForgeRuntimeError");
+  return error;
+}
+
+/** Normalizes a context provider failure at the SDK boundary. */
+export function readAppContext<T>(appContext: () => T): T {
+  try {
+    return appContext();
+  } catch (error: unknown) {
+    throw sdkFailure(error);
+  }
+}
+
+/** Normalizes synchronous throws and rejections crossing a @forge/api call. */
+export function sdkCall<T>(operation: () => T | Promise<T>): Promise<T> {
+  try {
+    return Promise.resolve(operation()).catch((error: unknown) => {
+      throw sdkFailure(error);
+    });
+  } catch (error: unknown) {
+    return Promise.reject(sdkFailure(error));
+  }
 }
 
 export function evidenceError(error: unknown): unknown {

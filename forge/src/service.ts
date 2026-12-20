@@ -73,7 +73,7 @@ import {
   type EvidenceText,
 } from "./evidence-comment.ts";
 import { handoffReceipt } from "./evidence-handoff.ts";
-import { EvidenceUnavailable, unavailableOnsets, verifyOnsetSources } from "./read-auth.ts";
+import { evidenceError, EvidenceUnavailable, unavailableOnsets, verifyOnsetSources } from "./read-auth.ts";
 import { onsetKey } from "./onset-key.ts";
 import {
   correctionSide,
@@ -384,12 +384,13 @@ export function labView(snapshot: LabSnapshot): LabView {
               },
             ];
           } catch (error: unknown) {
+            const mapped = evidenceError(error);
             return [
               {
                 failureId: failure.id,
                 error:
-                  error instanceof Error
-                    ? error.message
+                  mapped instanceof Error
+                    ? mapped.message
                     : "The look-back could not be computed.",
               },
             ];

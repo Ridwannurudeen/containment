@@ -58,11 +58,15 @@ import {
   authorizeLabRead,
   evidenceError,
   EvidenceUnavailable,
+  readAppContext,
   requireEvidenceBrowse,
+  sdkCall,
   trustedSite,
   type InstallationContext,
 } from "./read-auth.ts";
 export { trustedSite } from "./read-auth.ts";
+
+const runtimeContext = () => readAppContext(getAppContext);
 
 type Context = Record<string, unknown>;
 const operationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -158,7 +162,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
       const started = Date.now();
       try {
         await dependencies.user.requireAdmin();
-        const site = trustedSite(context, dependencies.appContext());
+        const site = trustedSite(context, readAppContext(dependencies.appContext));
         const value = await operation(site, payload, started);
         return { ok: true, value };
       } catch (error: unknown) {
@@ -660,7 +664,7 @@ export function createLabResolver(dependencies: LabDependencies) {
     handlers[name] = async ({ context, payload }) => {
       const started = Date.now();
       try {
-        const site = trustedSite(context, dependencies.appContext());
+        const site = trustedSite(context, readAppContext(dependencies.appContext));
         const actor = context.accountId;
         if (
           typeof actor !== "string" ||
@@ -1302,7 +1306,7 @@ export function createLabResolver(dependencies: LabDependencies) {
   if (prepareStorage)
     handlers.prepareStorage = async ({ context }) => {
       try {
-        trustedSite(context, dependencies.appContext());
+        trustedSite(context, readAppContext(dependencies.appContext));
         const actor = context.accountId;
         if (
           typeof actor !== "string" ||
@@ -1322,15 +1326,15 @@ export function createLabResolver(dependencies: LabDependencies) {
   return makeResolver(handlers);
 }
 
-const invocationId = () => getAppContext().invocationId;
+const invocationId = () => runtimeContext().invocationId;
 const db = new Database(undefined, undefined, { deferSchema: true, invocationId });
 const storagePreparation = new Database(undefined, undefined, { invocationId });
 const jira = new Jira(
-  (path, options) => api.asApp().requestJira(assumeTrustedRoute(path), options),
-  () => getAppContext().installationAri.toString(),
+  (path, options) => sdkCall(() => api.asApp().requestJira(assumeTrustedRoute(path), options)),
+  () => runtimeContext().installationAri.toString(),
 );
 const user = new Jira((path, options) =>
-  api.asUser().requestJira(assumeTrustedRoute(path), options),
+  sdkCall(() => api.asUser().requestJira(assumeTrustedRoute(path), options)),
 );
 const service = new LabService(db, jira);
 const privacy = createPrivacyHandler({
@@ -1339,9 +1343,9 @@ const privacy = createPrivacyHandler({
 const releaseIntake = db.releaseGuardIntake();
 const containment = new ContainmentService(db, jira, service, releaseIntake);
 const workflows = new WorkflowSetup((path, options) =>
-  api.asUser().requestJira(assumeTrustedRoute(path), options),
+  sdkCall(() => api.asUser().requestJira(assumeTrustedRoute(path), options)),
 );
-export function workflowInput(settings: SiteSettings, runtime = getAppContext()): WorkflowSetupInput {
+export function workflowInput(settings: SiteSettings, runtime = runtimeContext()): WorkflowSetupInput {
   return {
     projectId: settings.projectId,
     issueTypeId: settings.issueTypeId,
@@ -1374,7 +1378,7 @@ export const handler = createAdminResolver({
   jira: user,
   user,
   service,
-  appContext: getAppContext,
+  appContext: runtimeContext,
   recordsMode:
     process.env.ASFOUND_RECORDS === "forge-storage" ? "forge-storage" : "jira",
   selectable: SELECTABLE_SAMPLES,
@@ -1420,7 +1424,7 @@ export const labHandler = createLabResolver({
   readService: new LabService(db.readOnly(), user),
   user,
   service,
-  appContext: getAppContext,
+  appContext: runtimeContext,
   containment,
   prepareStorage: () => storagePreparation.ensureSchema(),
   caseHandlers: createCaseHandlers({
@@ -1429,19 +1433,19 @@ export const labHandler = createLabResolver({
     user,
     reviewJira: user,
     labPath,
-    appContext: getAppContext,
+    appContext: runtimeContext,
   }),
   previewAmendment: createAmendmentPreview({
     readDb: db.readOnly(),
     readService: new LabService(db.readOnly(), user),
     user,
-    appContext: getAppContext,
+    appContext: runtimeContext,
   }),
 });
 
 const agentJira = new Jira(
   readOnlyJira((path, options) =>
-    api.asUser().requestJira(assumeTrustedRoute(path), options),
+    sdkCall(() => api.asUser().requestJira(assumeTrustedRoute(path), options)),
   ),
 );
 const agentActions = createAgentActions({
@@ -1453,22 +1457,22 @@ const agentActions = createAgentActions({
 export const agentCheckFitForUse = createAgentHandler(
   "check_fit_for_use",
   agentActions,
-  getAppContext,
+  runtimeContext,
 );
 export const agentRunLookback = createAgentHandler(
   "run_lookback",
   agentActions,
-  getAppContext,
+  runtimeContext,
 );
 export const agentListSuspectResults = createAgentHandler(
   "list_suspect_results",
   agentActions,
-  getAppContext,
+  runtimeContext,
 );
 export const agentExplainVerdict = createAgentHandler(
   "explain_verdict",
   agentActions,
-  getAppContext,
+  runtimeContext,
 );
 
 export function createReleaseValidator(dependencies: {
@@ -1484,7 +1488,7 @@ export function createReleaseValidator(dependencies: {
     try {
       const input = payloadObject(event);
       step = "site";
-      const site = trustedSite(input.context, dependencies.appContext());
+      const site = trustedSite(input.context, readAppContext(dependencies.appContext));
       step = "ids";
       const { issueId, targetId } = releaseValidatorIds(input);
       step = "status";
@@ -1538,7 +1542,7 @@ export function createReleaseValidator(dependencies: {
 }
 
 export const releaseValidator = createReleaseValidator({
-  appContext: getAppContext,
+  appContext: runtimeContext,
   jira,
   containment,
 });
@@ -1654,7 +1658,7 @@ export function createIssueUpdated(dependencies: {
   return async (event: unknown, context: unknown): Promise<void> => {
     const issueId = eventIssueId(event);
     if (!issueId) return;
-    const site = trustedSite(context, dependencies.appContext());
+    const site = trustedSite(context, readAppContext(dependencies.appContext));
     const change = statusChange(event);
     if (change) {
       const settings = await dependencies.releaseIntake.getSettings(site);
@@ -1706,12 +1710,12 @@ export function createIssueUpdated(dependencies: {
 }
 
 function labPath(projectKey: string): string {
-  const runtime = getAppContext();
+  const runtime = runtimeContext();
   return `/jira/software/projects/${encodeURIComponent(projectKey)}/apps/${runtime.appAri.appId}/${runtime.environmentAri.environmentId}`;
 }
 
 export const issueUpdated = createIssueUpdated({
-  appContext: getAppContext,
+  appContext: runtimeContext,
   releaseIntake,
   prepareStorage: () => storagePreparation.ensureSchema("core"),
   service,
@@ -1722,7 +1726,7 @@ export const issueUpdated = createIssueUpdated({
 
 export async function reportPrivacy(_event: unknown, context: unknown): Promise<void> {
   const started = Date.now();
-  const site = trustedSite(context, getAppContext());
+  const site = trustedSite(context, runtimeContext());
   await privacy(site, started);
 }
 
@@ -1731,7 +1735,7 @@ export async function reconcile(
   context: unknown,
 ): Promise<{ statusCode: number }> {
   const started = Date.now();
-  const site = trustedSite(context, getAppContext());
+  const site = trustedSite(context, runtimeContext());
   try {
     await db.ensureSchema();
   } catch (error: unknown) {

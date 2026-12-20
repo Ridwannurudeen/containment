@@ -54,7 +54,7 @@ const bridgeBundle = await build({
         }));
         plugin.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
           contents:
-            "export const invoke = (...args) => __firstLoadInvoke(...args); export const router = {}; export const view = {}; export const requestJira = () => {}; export const requestTeamworkGraph = () => {}; export const Jira = { Project: 'project' }; export const realtime = {};",
+            "export const invoke = (...args) => __firstLoadHost.invoke(...args); export const router = __firstLoadHost.router; export const view = __firstLoadHost.view; export const requestJira = (...args) => __firstLoadHost.requestJira(...args); export const requestTeamworkGraph = () => {}; export const Jira = { Project: 'project' }; export const realtime = {};",
         }));
       },
     },
@@ -70,15 +70,31 @@ type Invoke = (
 function bridged(
   app: ReturnType<typeof fixture>,
   invoke: Invoke,
+  host: {
+    router?: Record<string, unknown>;
+    view?: Record<string, unknown>;
+    requestJira?: (...args: unknown[]) => Promise<unknown>;
+  } = {},
 ): Client {
   const bridge = new Function(
-    "__firstLoadInvoke",
+    "__firstLoadHost",
     `${bridgeCode}; return bridge.client;`,
-  )(invoke) as Client;
+  )({
+    invoke,
+    router: host.router ?? {},
+    view: host.view ?? {},
+    requestJira: host.requestJira ?? (async () => {
+      throw new Error("unexpected Jira request");
+    }),
+  }) as Client;
   return {
     ...app.client,
     request: <T,>(name: string, payload?: Record<string, unknown>) =>
       bridge.request<T>(name, payload),
+    openIssue: bridge.openIssue,
+    openLab: bridge.openLab,
+    graph: bridge.graph,
+    attachRecord: bridge.attachRecord,
   };
 }
 
@@ -307,7 +323,7 @@ test("a first panel open whose invoke rejects once retries by itself and renders
   }
 });
 
-test("a panel first open whose invoke rejects every time shows the fixed read sentence and never the host text", async (t) => {
+test("a panel first open whose invoke rejects every time shows the fixed read sentence after three attempts", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const app = fixture("mass-v3");
   const invoked: string[] = [];
@@ -321,14 +337,14 @@ test("a panel first open whose invoke rejects every time shows the fixed read se
     await flush();
     await advance(t, 2000);
     await advance(t, 4000);
-    await advance(t, 8000);
-    assert.equal(invoked.filter((entry) => entry === "panelSnapshot").length, 4);
+    assert.equal(invoked.filter((entry) => entry === "panelSnapshot").length, 3);
     const alert = view.getByRole("alert");
     assert.equal(alert.querySelector("p")?.textContent, READ_SENTENCE);
     assert.equal(alert.querySelector("p")?.textContent?.includes("TypeError"), false);
     assert.doesNotMatch(view.container.textContent!, /HOST-ONLY|handler\.js/);
     await advance(t, 20000);
-    assert.equal(invoked.filter((entry) => entry === "panelSnapshot").length, 4);
+    assert.equal(invoked.filter((entry) => entry === "panelSnapshot").length, 3);
+    assert.ok(view.queryByText("Updating evidence…") === null);
   } finally {
     view.unmount();
     t.mock.timers.reset();
@@ -429,3 +445,157 @@ test("the slow-load line appears after 8 s with no data and disappears when data
     t.mock.timers.reset();
   }
 });
+
+test("a null panelSnapshot reply shows the fixed read sentence and never the decode TypeError", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const invoked: string[] = [];
+  const client = bridged(app, async (name) => {
+    invoked.push(name);
+    if (name === "panelSnapshot") return null;
+    return { ok: true, value: await app.client.request(name) };
+  });
+  const view = render(<App mode="panel" client={client} />);
+  try {
+    await flush();
+    await advance(t, 2000);
+    await advance(t, 4000);
+    assert.equal(invoked.filter((entry) => entry === "panelSnapshot").length, 3);
+    const alert = view.getByRole("alert");
+    assert.equal(alert.querySelector("p")?.textContent, READ_SENTENCE);
+    assert.doesNotMatch(view.container.textContent!, /Cannot use|in operator|search for 'body'|TypeError/);
+    await advance(t, 20000);
+    assert.equal(invoked.filter((entry) => entry === "panelSnapshot").length, 3);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("a malformed holdLot reply shows the fixed write sentence and invoke is called once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = fixture("mass-v3");
+  const invoked: string[] = [];
+  const client = bridged(app, async (name, payload) => {
+    invoked.push(name);
+    if (name === "holdLot") return { body: null };
+    return { ok: true, value: await app.client.request(name, payload) };
+  });
+  const view = render(<App mode="panel" client={client} />);
+  try {
+    await flush();
+    const row = view.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Hold lot GP-26Q4" }));
+    await flush();
+    assert.equal(invoked.filter((entry) => entry === "holdLot").length, 1);
+    const alert = within(row).getByRole("alert");
+    assert.match(alert.textContent!, new RegExp(WRITE_SENTENCE.replace(/[.]/g, "\\.")));
+    assert.doesNotMatch(view.container.textContent!, /Cannot use|in operator|search for 'body'/);
+    await advance(t, 20000);
+    assert.equal(invoked.filter((entry) => entry === "holdLot").length, 1);
+  } finally {
+    view.unmount();
+    t.mock.timers.reset();
+  }
+});
+
+test("a host navigation rejection through the bridge shows the fixed opening sentence and never host text", async () => {
+  const app = fixture("mass-v3");
+  const client = bridged(
+    app,
+    async (name, payload) => ({ ok: true, value: await app.client.request(name, payload) }),
+    {
+      router: {
+        open: async () => {
+          throw new Error(HOST_TEXT);
+        },
+        navigate: async () => {
+          throw new Error(HOST_TEXT);
+        },
+      },
+    },
+  );
+  const view = render(<App mode="lab" client={client} />);
+  try {
+    await flush();
+    fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
+    const key = app.snapshot().failures[0].issueKey!;
+    await act(async () => {
+      fireEvent.click(view.getByRole("button", { name: `Open ${key}` }));
+    });
+    await flush();
+    const alert = view.getByRole("alert");
+    assert.ok(alert.textContent!.includes(WRITE_SENTENCE));
+    assert.doesNotMatch(view.container.textContent!, /HOST-ONLY|handler\.js/);
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const mode of ["panel", "lab"] as const) {
+  test(`the slow-load line appears during platform backoff when the ${mode} retry hangs`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const app = fixture("mass-v3");
+    const requested = mode === "panel" ? "panelSnapshot" : "labSnapshot";
+    let calls = 0;
+    let finish: ((value: unknown) => void) | undefined;
+    const client = bridged(app, (name, payload) => {
+      if (name !== requested)
+        return app.client.request(name, payload).then((value) => ({ ok: true, value }));
+      calls += 1;
+      if (calls === 1) return Promise.reject(new Error(HOST_TEXT));
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    const view = render(<App mode={mode} client={client} />);
+    try {
+      await flush();
+      assert.equal(calls, 1);
+      assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+      await advance(t, 2000);
+      assert.equal(calls, 2);
+      assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+      await advance(t, 5999);
+      assert.equal(view.getByRole("status").textContent, "Updating evidence…");
+      await advance(t, 1);
+      assert.equal(view.getByRole("status").textContent, SLOW_SENTENCE);
+      assert.ok(view.queryByRole("alert") === null);
+      await act(async () => finish!({ ok: true, value: app.snapshot() }));
+      await flush();
+      assert.doesNotMatch(view.getByRole("status").textContent!, /Still loading/);
+      assert.ok(view.queryByRole("alert") === null);
+      if (mode === "panel") assert.ok(view.getByRole("heading", { name: "Look-back: REF-100G" }));
+      else assert.ok(view.getByRole("tab", { name: "Look-back" }));
+    } finally {
+      view.unmount();
+      t.mock.timers.reset();
+    }
+  });
+
+  test(`a resolved ${mode} refusal carrying the read sentence stops immediately`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const app = fixture("mass-v3");
+    const requested = mode === "panel" ? "panelSnapshot" : "labSnapshot";
+    let calls = 0;
+    const client = bridged(app, async (name, payload) => {
+      if (name !== requested)
+        return { ok: true, value: await app.client.request(name, payload) };
+      calls += 1;
+      return { ok: false, error: READ_SENTENCE };
+    });
+    const view = render(<App mode={mode} client={client} />);
+    try {
+      await flush();
+      assert.equal(calls, 1);
+      const alert = view.getByRole("alert");
+      assert.equal(alert.querySelector("p")?.textContent, READ_SENTENCE);
+      assert.doesNotMatch(view.getByRole("status").textContent ?? "", /Updating evidence/);
+      await advance(t, 20000);
+      assert.equal(calls, 1, "an explicit resolved refusal is never retried");
+    } finally {
+      view.unmount();
+      t.mock.timers.reset();
+    }
+  });
+}

@@ -3447,7 +3447,10 @@ test(title, async () => {
     assert.ok(!issueLabels.includes("asfound-case-review-stale"));
     await assert.rejects(invoke("syncStaleCaseReview", stale), /yet to confirm/i);
     searchFindsIssue = true;
-    await assert.rejects(invoke("syncStaleCaseReview", stale), /403/);
+    await assert.rejects(
+      invoke("syncStaleCaseReview", stale),
+      /The requested evidence is unavailable\./,
+    );
     allowStaleLabel = true;
     const synced = await invoke<CaseView>("syncStaleCaseReview", stale);
     assert.equal(synced.reviews?.[0].jiraStalePending, false);

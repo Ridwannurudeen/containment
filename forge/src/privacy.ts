@@ -1,4 +1,5 @@
 import api, { assumeTrustedRoute, type RequestInit } from "@forge/api";
+import { sdkCall } from "./read-auth.ts";
 import { randomUUID } from "node:crypto";
 import { StoragePendingError, type Database, type PrivacyProgress } from "./database.ts";
 import {
@@ -31,7 +32,7 @@ type PrivacyTransport = (
 export async function reportPersonalData(
   accounts: ReportAccount[],
   request: PrivacyTransport = (path, options) =>
-    api.asApp().requestAtlassian(assumeTrustedRoute(path), options),
+    sdkCall(() => api.asApp().requestAtlassian(assumeTrustedRoute(path), options)),
   signal?: AbortSignal,
 ): Promise<PrivacyReport> {
   if (!accounts.length || accounts.length > 90)

@@ -24,7 +24,6 @@ import {
   type Client,
 } from "./client.ts";
 import { Lab } from "./Lab.tsx";
-import { PLATFORM_READ_ERROR } from "./platform-reply.ts";
 import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { needsReview, reviewChange } from "./lookback.ts";
 import { ReleaseBlockers } from "./ReleaseBlockers.tsx";
@@ -183,6 +182,8 @@ export function App({
   const containmentProblem = useRef<HTMLDivElement>(null);
   const retryNavigation = useRef<HTMLButtonElement>(null);
   const activity = useRef<HTMLParagraphElement>(null);
+  const slowTimer = useRef<ReturnType<typeof setTimeout>>();
+  const stopSlow = () => clearTimeout(slowTimer.current);
   const retryTimer = useRef<ReturnType<typeof setTimeout>>();
   const retryOrigin = useRef(false);
   const retryAttempt = useRef(0);
@@ -231,14 +232,13 @@ export function App({
             : status?.message));
 
   useEffect(() => {
-    if (data || !loading || autoRetrying || storageWait) return;
-    const timer = setTimeout(
+    slowTimer.current = setTimeout(
       setStorageWait,
       8000,
       "Still loading. The first open after install or an update can take up to 30 seconds.",
     );
-    return () => clearTimeout(timer);
-  }, [data, loading, autoRetrying, storageWait]);
+    return () => clearTimeout(slowTimer.current);
+  }, []);
 
   useEffect(() => {
     if (busy || (status?.savedRevision === undefined && !reconcilingMeasurements))
@@ -447,6 +447,7 @@ export function App({
       if (!active.current || sequence !== requestId.current) return;
       setAutoRetrying(false);
       setStorageWait("");
+      stopSlow();
       retryAttempt.current = 0;
       const savedMeasurements = pendingMeasurementSave.current;
       if (savedMeasurements) {
@@ -544,12 +545,15 @@ export function App({
           return;
         }
         const message = loadFailure(problem, mode);
+        const platform = problem instanceof Error && problem.name === "PlatformReplyError";
         const delay =
-          message === PLATFORM_READ_ERROR ||
-          (mode === "panel" && message === PANEL_BUSY_RETRY_MESSAGE)
+          (platform
+            ? retryAttempt.current < 2
+            : mode === "panel" && message === PANEL_BUSY_RETRY_MESSAGE)
             ? PANEL_RETRY_DELAYS[retryAttempt.current]
             : undefined;
         if (delay !== undefined) {
+          if (!platform) stopSlow();
           retryAttempt.current += 1;
           setAutoRetrying(true);
           setError("");
@@ -567,6 +571,7 @@ export function App({
               });
           }, delay);
         } else {
+          stopSlow();
           setAutoRetrying(false);
           setStorageWait("");
           retryAttempt.current = 0;
@@ -601,6 +606,7 @@ export function App({
   ) {
     const sequence = requestId.current;
     const stale = () => !active.current || sequence !== requestId.current;
+    stopSlow();
     setAutoRetrying(true);
     setStorageWait("");
     setError("");

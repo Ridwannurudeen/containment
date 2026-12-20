@@ -2,16 +2,19 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import type { Request } from "@forge/resolver";
-import { FetchError, ProxyRequestError } from "@forge/api";
+import { FetchError, getAppContext, ProxyRequestError } from "@forge/api";
 import { ForgeSQLAPIError } from "@forge/sql";
 import { createAgentActions } from "../src/actions.ts";
-import { createAmendmentPreview } from "../src/amend.ts";
+import { compareAmendment, createAmendmentPreview } from "../src/amend.ts";
+import { createCaseHandlers } from "../src/case-import.ts";
 import {
   ContainmentService,
   FIXTURE_HOLD_LOT,
+  RELEASE_APPROVAL_REQUIRED,
 } from "../src/containment.ts";
 import {
   Database,
+  StoragePendingError,
   type SqlAdapter,
   type SqlMigration,
   type SqlValue,
@@ -27,7 +30,8 @@ import {
   type JiraTransport,
 } from "../src/jira.ts";
 import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
-import { LabService } from "../src/service.ts";
+import { evidenceError } from "../src/read-auth.ts";
+import { LabService, labView, sampleRecords, SETUP_REQUIRED } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 
@@ -137,6 +141,7 @@ export function createWorld() {
   let failCreateAfter: number | undefined;
   let createdCount = 0;
   let validateRelease: ReturnType<typeof createReleaseValidator>;
+  let issueGate: ((id: string) => Promise<void> | void) | undefined;
 
   const json = (status: number, body: unknown) => ({
     ok: status >= 200 && status < 300,
@@ -246,6 +251,7 @@ export function createWorld() {
 
     const issueMatch = /^\/rest\/api\/3\/issue\/(\d+)(?:\?(.*))?$/.exec(path);
     if (issueMatch) {
+      if (issueGate && !asApp && method === "GET") await issueGate(issueMatch[1]);
       const issue = issues.get(issueMatch[1]);
       if (!issue) return json(404, { errorMessages: ["Not found"] });
       if (method === "GET") {
@@ -424,6 +430,36 @@ export function createWorld() {
     ) as Promise<{ ok: boolean; error?: string; value?: Record<string, unknown> }>;
   };
 
+  const createProdLab = () => {
+    const invocationId = () => "cold-production-invocation";
+    const prodDb = new Database(sql, undefined, { deferSchema: true, invocationId });
+    const prodJira = new Jira(makeTransport(true));
+    const prodService = new LabService(prodDb, prodJira, SAMPLES["mass-v3"]);
+    const prodUser = new Jira(userTransport);
+    return createLabResolver({
+      db: prodDb,
+      readDb: prodDb.readOnly(),
+      readService: new LabService(prodDb.readOnly(), prodUser, SAMPLES["mass-v3"]),
+      user: prodUser,
+      service: prodService,
+      appContext,
+      containment: new ContainmentService(
+        prodDb, prodJira, prodService, prodDb.releaseGuardIntake(),
+      ),
+    });
+  };
+  const invokeProdLab = (
+    name: string,
+    payload: unknown = {},
+    extension: Record<string, unknown> = { project: { id: PROJECT_ID } },
+    actor = MEMBER,
+  ) => {
+    currentActor = actor;
+    return createProdLab()(
+      { call: { functionKey: name, payload }, context: { cloudId: SITE, accountId: actor, extension } },
+      { principal: { accountId: actor } },
+    ) as Promise<{ ok: boolean; error?: string; value?: Record<string, unknown> }>;
+  };
   const resetCounts = () => {
     sql.statements = 0;
     sql.ddl = 0;
@@ -455,6 +491,10 @@ export function createWorld() {
     actions,
     invokeAdmin,
     invokeLab,
+    invokeProdLab,
+    setIssueReadGate: (gate?: (id: string) => Promise<void> | void) => {
+      issueGate = gate;
+    },
     setActor: (a: string) => { currentActor = a; },
     setFailCreateAfter: (n: number) => { failCreateAfter = n; createdCount = 0; },
   };
@@ -545,6 +585,7 @@ async function mapPassingCalibrationWithoutStatus(
 function adminResolver(overrides: {
   user?: object;
   db?: Record<string, unknown>;
+  appContext?: () => unknown;
 } = {}) {
   return createAdminResolver({
     db: {
@@ -558,8 +599,9 @@ function adminResolver(overrides: {
     } as never,
     user: overrides.user as never,
     service: {} as never,
-    appContext: () =>
-      ({ installation: { contexts: [{ cloudId: SITE }] } }) as never,
+    appContext: (overrides.appContext ??
+      (() =>
+        ({ installation: { contexts: [{ cloudId: SITE }] } }) as never)) as never,
     recordsMode: "jira",
     selectable: [],
     prepareStorage: async () => {},
@@ -728,7 +770,7 @@ test("Forge SQL and Forge API error classes map to fixed sentences with the clas
   });
 });
 
-test("one cold panelSnapshot on the sample stays pinned to its Jira, SQL and read-wave costs", async () => {
+test("one cold production-configured panelSnapshot stays pinned to 56 SQL and 28 Jira calls", async () => {
   const w = await coldWorld();
   const records = await w.db.listRecords(SITE);
   const failure = failedCalibration(records);
@@ -737,7 +779,7 @@ test("one cold panelSnapshot on the sample stays pinned to its Jira, SQL and rea
   );
   assert.equal(mappedIds.size, 11);
   w.resetCounts();
-  const reply = await w.invokeLab(
+  const reply = await w.invokeProdLab(
     "panelSnapshot",
     {},
     { project: { id: PROJECT_ID }, issue: { id: failure.issueId! } },
@@ -745,18 +787,277 @@ test("one cold panelSnapshot on the sample stays pinned to its Jira, SQL and rea
   );
   assert.equal(reply.ok, true, reply.error);
   assert.deepEqual(w.counts(), {
-    sql: 54,
+    sql: 56,
     ddl: 0,
     jira: 28,
     appJira: 13,
     userJira: 15,
   });
-  const ISSUE_READ_CONCURRENCY = 6;
-  const pooledReads = mappedIds.size - 1;
-  assert.equal(pooledReads, 10);
-  assert.equal(Math.ceil(pooledReads / ISSUE_READ_CONCURRENCY), 2);
   const issueReads = w
     .calls()
     .filter((line) => line.startsWith("user GET /rest/api/3/issue/"));
   assert.equal(issueReads.length, 14);
+});
+
+test("mapped authorization reads start the panel issue first, then batches of six and four", async () => {
+  const w = await coldWorld();
+  const records = await w.db.listRecords(SITE);
+  const failure = failedCalibration(records);
+  const mappedIds = [...new Set(
+    records.flatMap((entry) => (entry.issueId ? [entry.issueId] : [])),
+  )];
+  assert.equal(mappedIds.length, 11);
+  const panelId = failure.issueId!;
+  const remaining = new Set(mappedIds);
+  const started: string[] = [];
+  const releases: (() => void)[] = [];
+  w.setIssueReadGate((id) => {
+    if (!remaining.delete(id)) return;
+    started.push(id);
+    return new Promise<void>((resolve) => {
+      releases.push(resolve);
+    });
+  });
+  const settle = async (expected: number) => {
+    for (let index = 0; index < 500 && started.length < expected; index++)
+      await Promise.resolve();
+  };
+  w.resetCounts();
+  const pending = w.invokeProdLab(
+    "panelSnapshot",
+    {},
+    { project: { id: PROJECT_ID }, issue: { id: panelId } },
+    MEMBER,
+  );
+  await settle(1);
+  assert.deepEqual(started, [panelId], "the panel issue is read before the pooled mapped order");
+  releases[0]();
+  await settle(7);
+  assert.equal(started.length, 7, "the first pooled wave starts six reads");
+  const firstWave = started.slice(1, 7);
+  assert.equal(new Set(firstWave).size, 6);
+  assert.equal(firstWave.includes(panelId), false);
+  for (let index = 1; index <= 6; index++) releases[index]();
+  await settle(11);
+  assert.equal(started.length, 11, "the second pooled wave waits and starts the remaining four reads");
+  const secondWave = started.slice(7);
+  assert.equal(new Set(secondWave).size, 4);
+  assert.equal(new Set([...firstWave, ...secondWave]).size, 10);
+  for (let index = 7; index < 11; index++) releases[index]();
+  const reply = await pending;
+  assert.equal(reply.ok, true, reply.error);
+});
+
+function caseHandlersWith(readDb: Record<string, unknown>) {
+  return createCaseHandlers({
+    readDb: {
+      getSettingsSnapshot: async () => ({
+        settings: { projectId: PROJECT_ID, policy: "step" },
+        json: "{}",
+      }),
+      listImportedCases: async () => ({ cases: [] }),
+      getImportedCase: async () => undefined,
+      ...readDb,
+    } as never,
+    db: {
+      getImportedCase: async () => undefined,
+      insertImportedCase: async () => assert.fail("listCases cannot insert a case"),
+      updateImportedCase: async () => assert.fail("listCases cannot update a case"),
+    } as never,
+    user: { requirePermission: async () => {} } as never,
+    reviewJira: {
+      caseLabUrl: () => assert.fail("listCases cannot read a review URL"),
+      createCaseReview: async () => assert.fail("listCases cannot create a review"),
+      findCaseReview: async () => assert.fail("listCases cannot find a review"),
+      issue: async () => assert.fail("listCases cannot read a review issue"),
+      addLabel: async () => assert.fail("listCases cannot label a review"),
+    } as never,
+    labPath: () => "/lab",
+    appContext: () => ({} as never),
+  });
+}
+
+function invokeListCases(handlers: ReturnType<typeof caseHandlersWith>) {
+  return handlers.listCases({
+    context: {
+      cloudId: SITE,
+      accountId: "account-admin",
+      extension: { project: { id: PROJECT_ID } },
+    },
+    payload: {},
+  } as never) as Promise<{
+    ok: boolean;
+    error?: string;
+    pending?: string;
+    retryAfterSeconds?: number;
+  }>;
+}
+
+test("listCases maps TypeError and ForgeSQLAPIError to the fixed sentence", async () => {
+  const typed = await invokeListCases(caseHandlersWith({
+    getSettingsSnapshot: async () => {
+      throw new TypeError("RAW_CASE_TYPE_MARKER in getSettingsSnapshot");
+    },
+  }));
+  assert.deepEqual(typed, { ok: false, error: expectedSentence("TypeError") });
+  assert.doesNotMatch(typed.error!, /RAW_CASE_TYPE_MARKER|getSettingsSnapshot/);
+
+  const sql = await invokeListCases(caseHandlersWith({
+    getSettingsSnapshot: async () => {
+      throw new ForgeSQLAPIError(
+        { status: 400, statusText: "Bad Request" },
+        { code: "SQL_EXECUTION_ERROR", message: "RAW_CASE_SQL_MARKER" },
+      );
+    },
+  }));
+  assert.deepEqual(sql, { ok: false, error: expectedSentence("ForgeSQLAPIError") });
+  assert.doesNotMatch(sql.error!, /RAW_CASE_SQL_MARKER|SQL_EXECUTION_ERROR/);
+});
+
+test("listCases keeps setup guidance and storage pending metadata", async () => {
+  const unconfigured = await invokeListCases(caseHandlersWith({
+    getSettingsSnapshot: async () => undefined,
+  }));
+  assert.deepEqual(unconfigured, { ok: false, error: SETUP_REQUIRED });
+
+  const waiting = "Preparing lab storage for first use: 3 of 22 steps are ready. Retry continues setup.";
+  const pending = await invokeListCases(caseHandlersWith({
+    getSettingsSnapshot: async () => {
+      throw new StoragePendingError(waiting, 12);
+    },
+  }));
+  assert.deepEqual(pending, {
+    ok: false,
+    pending: "storage",
+    retryAfterSeconds: 12,
+    error: waiting,
+  });
+});
+
+function sampleSnapshot(resolveIssues: boolean) {
+  const sample = SAMPLES["mass-v3"];
+  const records = sampleRecords(sample).map((record, index) => ({
+    record,
+    ...(resolveIssues
+      ? { issueId: String(10000 + index), issueKey: `LAB-${index + 1}` }
+      : {}),
+    ready: true,
+  }));
+  const lab = sample.lab();
+  lab.instruments = records.flatMap(({ record }) =>
+    record.kind === "instrument" ? [record.data] : [],
+  );
+  lab.calibrations = records.flatMap(({ record }) =>
+    record.kind === "calibration" ? [record.data] : [],
+  );
+  return {
+    settings: { policy: "step" },
+    lab,
+    records,
+    failures: [{ id: sample.failureId, issueId: records[0].issueId }],
+    revision: "fixture-revision",
+  };
+}
+
+test("labView maps malformed calculation input and keeps a deliberate calculation refusal", () => {
+  const snapshot = () =>
+    sampleSnapshot(false) as unknown as Parameters<typeof labView>[0];
+
+  const malformed = snapshot();
+  malformed.lab.checks = [null as never];
+  const malformedView = labView(malformed);
+  const malformedError = (malformedView.lookBacks[0] as { error?: string }).error;
+  assert.equal(malformedError, expectedSentence("TypeError"));
+  assert.doesNotMatch(malformedError!, /Cannot read properties|reading 'assessment'/);
+
+  const refused = snapshot();
+  const target = refused.lab.measurements[0];
+  refused.lab.measurements = refused.lab.measurements.map((row) =>
+    row.id === target.id
+      ? { ...row, decisionRule: { kind: "bogus" } as never }
+      : row,
+  );
+  const refusal = labView(refused);
+  const refusalError = (refusal.lookBacks[0] as { error?: string }).error;
+  assert.equal(
+    refusalError,
+    `measurement ${target.id}: invalid measurement or agreed decision rule`,
+  );
+});
+
+test("preview comparison maps before-report failures and keeps a deliberate refusal", () => {
+  const snapshot = () =>
+    sampleSnapshot(true) as unknown as Parameters<typeof compareAmendment>[0];
+  const target = snapshot().lab.measurements[0];
+  const cleanRow = { ...target };
+
+  const typedSnapshot = snapshot();
+  typedSnapshot.lab.measurements = typedSnapshot.lab.measurements.map((row) =>
+    row.id === target.id
+      ? Object.defineProperty({ ...row }, "decisionRule", {
+          get() {
+            throw new TypeError("RAW_AMEND_TYPE_MARKER");
+          },
+          enumerable: true,
+        })
+      : row,
+  );
+  const typed = compareAmendment(typedSnapshot, [cleanRow], new Map());
+  const typedError = (typed.failures[0] as { error?: string }).error;
+  assert.equal(typedError, expectedSentence("TypeError"));
+  assert.doesNotMatch(typedError!, /RAW_AMEND_TYPE_MARKER|Cannot read/);
+
+  const refusedSnapshot = snapshot();
+  refusedSnapshot.lab.measurements = refusedSnapshot.lab.measurements.map((row) =>
+    row.id === target.id
+      ? { ...row, decisionRule: { kind: "bogus" } as never }
+      : row,
+  );
+  const refused = compareAmendment(refusedSnapshot, [cleanRow], new Map());
+  const refusedError = (refused.failures[0] as { error?: string }).error;
+  assert.equal(
+    refusedError,
+    `measurement ${target.id}: invalid measurement or agreed decision rule`,
+  );
+});
+
+test("verified platform error names omitted by isForgePlatformError map to fixed sentences", async () => {
+  for (const name of [
+    "FUNCTION_ERR",
+    "INVALID_REMOTE_ERR",
+    "INVALID_CONTAINER_SERVICE_ERR",
+  ]) {
+    const error = new Error(`RAW_PLATFORM_${name}_MARKER`);
+    error.name = name;
+    const resolver = adminResolver({
+      user: { requireAdmin: async () => { throw error; } },
+    });
+    const reply = await invokeAdminWith(resolver, "bootstrap");
+    assert.deepEqual(reply, { ok: false, error: expectedSentence(name) });
+    assert.doesNotMatch(reply.error!, /RAW_PLATFORM|MARKER/);
+  }
+});
+
+test("a real SDK runtime context failure becomes a fixed class sentence", async () => {
+  const resolver = adminResolver({
+    user: { requireAdmin: async () => {} },
+    appContext: getAppContext,
+  });
+  const reply = await invokeAdminWith(resolver, "bootstrap");
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, expectedSentence("ForgeRuntimeError"));
+  assert.doesNotMatch(reply.error!, /Forge runtime not found|runtime\.js/);
+});
+
+test("deliberate app messages pass through evidenceError unchanged", () => {
+  for (const message of [
+    RELEASE_APPROVAL_REQUIRED,
+    SETUP_REQUIRED,
+    "Jira administrator permission is required.",
+    "The handler returned no look-back evidence.",
+    "The work item could not be opened.",
+  ]) {
+    const error = new Error(message);
+    assert.equal(evidenceError(error), error);
+  }
 });

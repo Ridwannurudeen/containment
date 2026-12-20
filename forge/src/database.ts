@@ -1,4 +1,5 @@
 import api, { assumeTrustedRoute, getAppContext } from "@forge/api";
+import { readAppContext, sdkCall } from "./read-auth.ts";
 import { errorCodes, ForgeSQLAPIError, sql } from "@forge/sql";
 import { createHash, randomUUID } from "node:crypto";
 import type { LookBackReport, Measurement, Model } from "../../shared/engine.ts";
@@ -578,8 +579,8 @@ export function forgeSqlAdapter(
   client: Pick<typeof sql, "prepare" | "executeDDL"> = sql,
   claimLedger = (slot: number) =>
     claimMigrationLedger(
-      (url, options) => api.asApp().requestJira(assumeTrustedRoute(url), options),
-      getAppContext().installationAri.installationId,
+      (url, options) => sdkCall(() => api.asApp().requestJira(assumeTrustedRoute(url), options)),
+      readAppContext(getAppContext).installationAri.installationId,
       slot,
     ),
 ): SqlAdapter {

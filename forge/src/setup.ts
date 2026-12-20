@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { SAMPLES, type Sample, type SampleId } from "../../shared/sample-lab.ts";
 import type { Database, MappedRecord } from "./database.ts";
 import { JiraError, SAMPLE_LABEL, type Jira, type JiraIssue } from "./jira.ts";
-import { EvidenceUnavailable } from "./read-auth.ts";
+import { evidenceError, EvidenceUnavailable } from "./read-auth.ts";
 import { parseRecord, type LabRecord, type SiteSettings } from "./records.ts";
 import {
   referenceAgreement,
@@ -342,11 +342,12 @@ export class SetupSelfTest {
               message: `The app's read-only run_lookback handler, used by Rovo and MCP, answered for ${answer.issueKey} with ${answer.results} results (evidence ${answer.hash.slice(0, 12)}). This checks the app's own handler only. ${tenantGated}`,
             };
           } catch (error: unknown) {
+            const taskError = evidenceError(error);
             return {
               name: agentRow.name,
               ok: false,
               checked: true,
-              message: `The app's read-only run_lookback handler did not answer: ${error instanceof Error ? error.message : "unknown failure"} Panel and Lab remain available. ${tenantGated}`,
+              message: `The app's read-only run_lookback handler did not answer: ${taskError instanceof Error ? taskError.message : "unknown failure"} Panel and Lab remain available. ${tenantGated}`,
             };
           }
         });

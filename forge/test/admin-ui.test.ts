@@ -2871,3 +2871,62 @@ test("Configure shows the fixed read sentence when its first invoke rejects", as
   );
   assert.doesNotMatch(f.document.body.textContent!, /HOST-ONLY|timed out/);
 });
+
+test("Configure malformed bootstrap replies show the fixed read sentence without decode errors", async () => {
+  for (const reply of [null, {}, { body: null }, { body: { ok: "yes" } }, { body: { ok: false } }]) {
+    const f = await fixture(false, undefined, {}, undefined, (name) =>
+      name === "bootstrap" ? reply : undefined,
+    );
+    assert.equal(
+      f.document.getElementById("error")!.textContent!,
+      "Forge did not return a reply. This can happen on the first open after install or an update.",
+    );
+    assert.doesNotMatch(f.document.body.textContent!, /Cannot use|in operator|reading '|TypeError/);
+  }
+});
+
+test("Configure malformed action replies show the fixed write sentence without decode errors", async () => {
+  const f = await fixture(
+    true,
+    undefined,
+    {},
+    { count: 16, ready: true, id: "mass-v2" },
+    (name) => name === "selfTest" ? { body: { ok: false } } : undefined,
+  );
+  f.button.click();
+  await f.settled();
+  assert.equal(
+    f.document.getElementById("error")!.textContent!,
+    "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+  );
+  assert.doesNotMatch(f.document.body.textContent!, /Cannot use|in operator|reading '|TypeError/);
+});
+
+test("Configure renders a sanitized Self-test probe row without the raw marker", async () => {
+  const marker = "RAW_PROBE_TYPE_MARKER at probeAgent";
+  const row = "The app's read-only run_lookback handler did not answer: Containment stopped on an unexpected reply from Jira or storage (TypeError). Retry; if it repeats, open Configure and run Self-test. Panel and Lab remain available. Rovo chat and MCP Connected apps are tenant-gated and are not checked here.";
+  const f = await fixture(
+    true,
+    undefined,
+    {},
+    { count: 16, ready: true, id: "mass-v2" },
+    (name) =>
+      name === "selfTest"
+        ? {
+            ok: true,
+            value: {
+              ok: true,
+              sampleReady: true,
+              checks: [],
+              optional: [{ name: "Rovo/MCP handlers", ok: false, checked: true, message: row }],
+            },
+          }
+        : undefined,
+  );
+  f.button.click();
+  await f.settled();
+  const integrations = f.document.getElementById("optional-results")!;
+  assert.match(integrations.textContent!, /Rovo\/MCP handlers: needs attention/);
+  assert.ok(integrations.textContent!.includes(row));
+  assert.doesNotMatch(f.document.body.textContent!, new RegExp(marker));
+});

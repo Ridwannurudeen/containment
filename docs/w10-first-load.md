@@ -29,11 +29,20 @@ Mapped classes: `TypeError`, `SyntaxError`, `RangeError`, `ReferenceError`, `Eva
 | `@forge/sql` query and DDL failures | `ForgeSQLAPIError` (extends `ForgeSQLError` extends `Error`) | Yes: counting SQL adapter throws `ForgeSQLAPIError` | Mapped, class name `ForgeSQLAPIError` |
 | `@forge/sql` migration helpers | `MigrationExecutionError`, `MigrationCheckPointError`, base `ForgeSQLError` (`name === "ForgeSQLError"`) | No: not exported from the package root and not raised by this app's resumable adapter, which calls `prepare` and `executeDDL` directly | Not mapped; listed here |
 | `@forge/api` Jira proxy and authentication rejections | `HttpError` and its exported subclasses (`NotAllowedError`, `ExternalEndpointNotAllowedError`, `ProductEndpointNotAllowedError`, `RequestProductNotAllowedError`, `InvalidWorkspaceRequestedError`, `NeedsAuthenticationError`, `InvalidRemoteError`, `InvalidContainerServiceError`, `ProxyRequestError`, `SendEmailError`) | Yes: Jira transport rejects with `ProxyRequestError` | Mapped, report the concrete subclass class name |
-| `@forge/api` fetch and platform failures | `FetchError`; platform error names (`FUNCTION_ERR`, `REQUEST_EGRESS_ALLOWLIST_ERR`, `FUNCTION_FETCH_ERR`, `NEEDS_AUTHENTICATION_ERR`, `INVALID_REMOTE_ERR`, `INVALID_CONTAINER_SERVICE_ERR`, `PROXY_ERR`, `SEND_EMAIL_ERR`, `API_NOT_READY_ERR`) | Yes: Jira transport rejects with `FetchError` | Mapped through `FetchError` and `isForgePlatformError` |
-| `@forge/api` direct request code | `ApiNotReadyError` (`API_NOT_READY_ERR`), not exported from the package root | No direct construction through the root export | Mapped by `isForgePlatformError` name check |
+| `@forge/api` fetch and platform failures | `FetchError`; platform error names (`FUNCTION_ERR`, `REQUEST_EGRESS_ALLOWLIST_ERR`, `FUNCTION_FETCH_ERR`, `NEEDS_AUTHENTICATION_ERR`, `INVALID_REMOTE_ERR`, `INVALID_CONTAINER_SERVICE_ERR`, `PROXY_ERR`, `SEND_EMAIL_ERR`, `API_NOT_READY_ERR`) | Yes: Jira transport rejects with `FetchError`; plain Errors carrying those verified names | Mapped explicitly by a local name set covering all nine names; `@forge/api` 8.5.1 `isForgePlatformError` omits `FUNCTION_ERR`, `INVALID_REMOTE_ERR` and `INVALID_CONTAINER_SERVICE_ERR`, so the package helper is not used. `FetchError` and `HttpError` subclasses report their fixed class name. |
+| `@forge/api` direct request code | `ApiNotReadyError` (`API_NOT_READY_ERR`) | Yes: plain Error with that name | Mapped by the explicit nine-name check with label `API_NOT_READY_ERR` |
+| `@forge/api` runtime boundary | Plain `Error` such as "Forge runtime not found." from `out/api/runtime.js:111`, and other unnamed SDK failures | Yes: real `getAppContext` outside Forge through `bootstrap` | Normalized at the SDK boundary by `sdkFailure` in `read-auth.ts`: `readAppContext` wraps every context provider and `sdkCall` wraps `@forge/api` transports in `index.ts`, `database.ts` and `privacy.ts`. The reply uses the fixed sentence with label `ForgeRuntimeError`; deliberate app messages stay unchanged. |
 | App guidance text (`Jira returned an invalid ... response`, `Jira could not reserve storage preparation`, `SQL did not return a clock ...`, `StoragePendingError`, `JiraError`, `EvidenceUnavailable`) | App-owned sentences | Yes | Not mapped; these are app messages and keep their existing text |
 
 No resolver test outside the named service-level `jira-shapes.test.ts` cases pins a raw built-in message; those two tests (`revertRelease` and `lab.run`) call the services directly and stay green, so fail-closed is kept.
+
+### Nested error surfaces
+
+Three reply paths caught errors inside a successful reply or bypassed `failureReply`; each now applies `evidenceError` before serializing while keeping deliberate messages:
+
+- `case-import.ts`: every case handler, including `listCases`, maps the caught error through `evidenceError`. `StoragePendingError` keeps `pending: "storage"` and `retryAfterSeconds`; setup guidance (`SETUP_REQUIRED`, space guidance) and case validation messages are plain app Errors and pass unchanged.
+- `setup.ts`: the Configure Self-test Rovo/MCP handler probe catches its error, maps it through `evidenceError`, then builds the check message. Deliberate diagnostics such as `The handler returned no look-back evidence.` and `The requested evidence is unavailable.` pass unchanged; a `TypeError` or `ForgeSQLAPIError` becomes the fixed sentence in the check row.
+- `service.ts` `labView` and `amend.ts` `compareAmendment`: caught calculation errors are mapped through `evidenceError` before filling the nested `lookBacks[].error` and `failures[].error` fields. Deliberate engine refusals (for example `CalibrationError` messages) pass unchanged.
 
 ## Client mapping: `PlatformReplyError`
 
@@ -42,11 +51,20 @@ A rejected `invoke` is wrapped in `PlatformReplyError` with fixed text in `forge
 - Reads: `Forge did not return a reply. This can happen on the first open after install or an update.`
 - Writes and actions: `Forge did not confirm this action. Refresh to see whether it finished before trying again.`
 
-`saveMeasurements` keeps `MeasurementSaveOutcomeUnknown` for every rejection and its 30 s timeout. A reply with `ok: false` keeps its existing text and is not wrapped. In the bridge, a read request is one whose name ends with `Snapshot` (`panelSnapshot`, `labSnapshot`) or begins with `stored`, `whatIf`, `onset`, `preview`, `list` or `openC` (`storedEvidence`, `whatIf`, `onsetCandidates`, `previewAmendment`, `previewCase`, `previewCaseAmendment`, `listCases`, `openCase`, `openCaseReview`); every other request uses the write sentence. In admin, reads begin with `boot`, `proj`, `preflight` or `preview` (`bootstrap`, `projectDetails`, `preflightWorkflow`, `previewInvestigation`); every other request uses the write sentence.
+`saveMeasurements` keeps `MeasurementSaveOutcomeUnknown` for every rejection, its 30 s timeout, and any malformed reply. A reply with `ok: false` and a string `error` keeps its text verbatim and is not wrapped. Both clients validate the resolved envelope and body before reading properties: a null, primitive, missing or malformed body (including missing `value` on an ok reply or non-string error on a failed reply) becomes the fixed read or write sentence instead of a JavaScript decode TypeError.
+
+The bridge also maps navigation, context and attachment failures:
+
+- `router.open` and `router.navigate` rejections: the fixed write sentence (`PlatformReplyError`).
+- `view.getContext` rejection in `cloudId`: the fixed read sentence (`PlatformReplyError`); a context without `cloudId` keeps `The site id is unavailable.`
+- `view.getContext` rejection in `attachRecord`: `The record could not be attached. Print or download it instead.` (shared constant with the Impact view fallback).
+- In `impact-record.ts` `attachRecord`, each `requestJira` call and each JSON decode is guarded separately and becomes `The record could not be attached. Print or download it instead.` Deliberate permission, size, HTTP status, listing and duplicate guidance pass unchanged. The attachment upload is never repeated.
+
+In the bridge, a read request is one whose name ends with `Snapshot` (`panelSnapshot`, `labSnapshot`) or begins with `stored`, `whatIf`, `onset`, `preview`, `list` or `openC` (`storedEvidence`, `whatIf`, `onsetCandidates`, `previewAmendment`, `previewCase`, `previewCaseAmendment`, `listCases`, `openCase`, `openCaseReview`); every other request uses the write sentence. In admin, reads begin with `boot`, `proj`, `preflight` or `preview` (`bootstrap`, `projectDetails`, `preflightWorkflow`, `previewInvestigation`); every other request uses the write sentence.
 
 ## Automatic retry for reads only
 
-`App.tsx` `load` retries `panelSnapshot` and `labSnapshot` when the failure is a `PlatformReplyError`, using the existing `PANEL_RETRY_DELAYS` (2 s, 4 s, 8 s; four attempts in total). The setup-lease busy sentence stays panel-only exactly as before. Mutations do not pass through the retry path and are never repeated. `holdLot` and the other writes show the fixed write sentence on the first rejection.
+`App.tsx` `load` retries `panelSnapshot` and `labSnapshot` when the caught error carries the structured `PlatformReplyError` name, using at most three attempts including the initial request (retry delays 2 s and 4 s). A resolved `ok: false` refusal whose text equals the read sentence is a plain `Error`, so it stops immediately and shows that refusal. The setup-lease busy rule stays separate and keeps its existing bounded schedule (2 s, 4 s, 8 s; four attempts in total). Mutations do not pass through the retry path and are never repeated. `holdLot` and the other writes show the fixed write sentence on the first rejection.
 
 ## Design-note gate: writes a snapshot call can make
 
@@ -63,15 +81,16 @@ Conclusion: a duplicate `panelSnapshot` or `labSnapshot` is lease-guarded or ide
 
 ## Slow-load line
 
-After 8 s with no data yet and a load still waiting or auto-retrying, the existing status paragraph reads `Still loading. The first open after install or an update can take up to 30 seconds.` It disappears as soon as data arrives or the load stops waiting. The existing `Loading Look-back…`, `Loading lab…`, `Updating evidence…` and storage countdown strings are unchanged while inside the first 7.9 s or during storage recovery waits.
+The slow-load timer starts once when the page first opens with no data and measures elapsed time across platform backoff and retry attempts, so an immediate platform rejection that is followed by a pending retry still shows the slow-load line at 8 s. When it fires, the existing status paragraph reads `Still loading. The first open after install or an update can take up to 30 seconds.` Storage countdown strings take priority over this line while storage recovery is counting down. The line clears when data arrives, on terminal failure (including the storage recovery cap), or on unmount; a setup-lease retry keeps its own separate schedule and cancels the slow-load timer. The existing `Loading Look-back…`, `Loading lab…` and `Updating evidence…` strings are unchanged before 8 s.
 
 ## Offline cost pin
 
-Measured on the mass-v3 sample through the real lab resolver over counting fakes (same harness style as `judge-integration.test.ts`; counts are identical before and after the admin run look-back):
+Measured on the mass-v3 sample through a fresh production-configured lab resolver over counting fakes (same harness style as `judge-integration.test.ts`). The fixture seeds separately, then builds the measured dependencies like `index.ts`: `new Database(sql, undefined, { deferSchema: true, invocationId })`, read-only views, fresh service and containment. Because `database.ts` checks `__migrations` and `asfound_schema` on each invocation, the cold production start-up costs 2 more SQL statements than the shared warm fixture:
 
 | Measure | Pinned count |
 | --- | --- |
-| SQL statements (`adapter.execute`) in one cold `panelSnapshot` | 54 |
+| SQL statements (`adapter.execute`) in one cold production-configured `panelSnapshot` | 56 |
+| SQL statements in the shared warm fixture (retained as warm reference, not the gate pin) | 54 |
 | DDL statements during that snapshot | 0 |
 | Jira requests total | 28 |
 | Jira requests as the app | 13 |
@@ -79,11 +98,13 @@ Measured on the mass-v3 sample through the real lab resolver over counting fakes
 | Mapped Jira issue reads for authorization | 11 (panel issue first, then remaining 10 in the pooled reader) |
 | Serial read waves at `ISSUE_READ_CONCURRENCY = 6` | 2 (6 then 4 of the remaining 10) |
 
+The read-wave test records the actual mapped authorization request starts behind completion barriers and asserts the panel issue is first, then a wave of six, then a wave of four. Setting `ISSUE_READ_CONCURRENCY` to 1 makes that test fail at the first wave assertion.
+
 Read order is not changed.
 
 ## UI budget
 
-Cap for this lane: +450 gzip bytes. The new UI text is one read sentence, one write sentence, the slow-load line and the small retry/state logic. Final measured growth: 433 gzip bytes (`193,725` baseline to `194,158` on Node 24.22.3, zlib level 9). `check:ui-budget` passes 1,243 bytes under its budget.
+Cap for this lane including fix round 1: +600 gzip bytes. The new UI text is one read sentence, one write sentence, the slow-load line and the small retry/state and reply-validation logic; navigation and context rejections reuse the fixed platform sentences and the attachment failure text is shared with the Impact view fallback. Final measured growth after fix round 1: 575 gzip bytes (`193,725` baseline to `194,300` on Node 24.22.3, zlib level 9; lookback initial 146,599 + admin initial 47,701). `check:ui-budget` passes 1,101 bytes under its budget.
 
 ## Judge guide strings
 
@@ -108,12 +129,18 @@ The templated workflow fragments (`has no status named`, `has no statuses named`
 
 ## Files
 
-- `forge/src/read-auth.ts`: engine, Forge SQL and platform error mapping in `evidenceError`.
+- `forge/src/read-auth.ts`: engine, Forge SQL and explicit nine-name platform mapping in `evidenceError`; SDK boundary normalization in `sdkFailure`, `readAppContext` and `sdkCall`.
+- `forge/src/index.ts`, `forge/src/database.ts`, `forge/src/privacy.ts`, `forge/src/mcp.ts`, `forge/src/amend.ts`, `forge/src/case-import.ts`: SDK context and transport boundaries wrapped; nested error surfaces mapped before serializing.
+- `forge/src/case-import.ts`: case handler failures mapped through `evidenceError` while keeping storage pending metadata and deliberate case and setup guidance.
+- `forge/src/setup.ts`: Self-test handler probe error mapped before building the check row.
+- `forge/src/service.ts`: `labView` nested look-back error mapped; engine refusals unchanged.
 - `forge/ui/src/platform-reply.ts`: `PlatformReplyError` and the two fixed sentences.
-- `forge/ui/src/bridge.ts`: wrap rejected `invoke`; keep `MeasurementSaveOutcomeUnknown`.
-- `forge/static/admin.ts`: wrap rejected `invoke` in `request` with read/write classification.
-- `forge/ui/src/App.tsx`: read retry on `PlatformReplyError` for panel and Lab; 8 s slow-load line.
-- `forge/test/error-surface.test.ts`: resolver-level fixed sentences, plain error inventory tests, offline cost pin.
-- `forge/ui/test/bridge.test.ts`: bridge wrap, read/write sentences, `MeasurementSaveOutcomeUnknown` unchanged.
-- `forge/test/admin-ui.test.ts`: rejected Configure invoke assertions now expect the fixed write and read sentences.
-- `forge/ui/test/first-load.test.tsx`: end-to-end bridge plus App UI tests for retry, write no-retry, Lab retry and the slow-load line.
+- `forge/ui/src/bridge.ts`: rejected `invoke` wrap; envelope and body validation; navigation, context and attachment failure mapping; `MeasurementSaveOutcomeUnknown` preserved; `saveMeasurements` uncertainty preserved.
+- `forge/ui/src/impact-record.ts`: attachment Jira request and JSON decoding guards with fixed failure text; deliberate guidance unchanged; upload never repeated.
+- `forge/static/admin.ts`: rejected `invoke` wrap, envelope and body validation with read/write classification.
+- `forge/ui/src/App.tsx`: platform retry discriminator and three-attempt limit for panel and Lab; separate setup-lease schedule; slow-load line tracked across platform backoff and attempts.
+- `forge/test/error-surface.test.ts`: resolver-level fixed sentences, nested surfaces, plain error inventory tests, case handler tests, production-configured cold cost pin and barrier-controlled read waves.
+- `forge/test/setup.test.ts`: Self-test probe failure sanitization tests.
+- `forge/ui/test/bridge.test.ts`: bridge wrap, malformed replies, navigation and context mapping, attachment guards, `MeasurementSaveOutcomeUnknown` unchanged.
+- `forge/test/admin-ui.test.ts`: rejected Configure invoke assertions expect the fixed write and read sentences; malformed reply and sanitized Self-test row rendering tests.
+- `forge/ui/test/first-load.test.tsx`: end-to-end bridge plus App UI tests for retry limits, malformed replies, navigation mapping, reject-then-hang slow-load line, resolved refusal stop and write no-retry.

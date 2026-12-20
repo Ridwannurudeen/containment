@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
+import { ForgeSQLAPIError } from "@forge/sql";
 import { ContainmentService, type WorkflowProtection } from "../src/containment.ts";
 import {
   Database,
@@ -391,6 +392,34 @@ describe("admin setup diagnostics", () => {
     assert.match(row(failed)!.message, /tenant-gated and are not checked here/);
     assert(external(failed).every(({ ok, checked }) => !ok && checked === false));
     assert.equal(failed.ok, true);
+  });
+  test("Self-test probe failures never show raw engine or SQL text and keep deliberate diagnostics", async () => {
+    const sentence = (kind: string) =>
+      `Containment stopped on an unexpected reply from Jira or storage (${kind}). Retry; if it repeats, open Configure and run Self-test.`;
+    let failure: Error = new TypeError("RAW_PROBE_TYPE_MARKER at probeAgent");
+    const app = fixture("jira", SAMPLES["mass-v3"], async () => {
+      throw failure;
+    });
+    const row = async () =>
+      (await app.run()).optional.find(({ name }) => name === "Rovo/MCP handlers")!;
+    const typed = await row();
+    assert.equal(typed.ok, false);
+    assert.equal(typed.checked, true);
+    assert.ok(typed.message.includes(`did not answer: ${sentence("TypeError")} Panel and Lab remain available.`));
+    assert.doesNotMatch(typed.message, /RAW_PROBE_TYPE_MARKER|at probeAgent|Cannot read/);
+
+    failure = new ForgeSQLAPIError(
+      { status: 400, statusText: "Bad Request" },
+      { code: "SQL_EXECUTION_ERROR", message: "RAW_PROBE_SQL_MARKER" },
+    );
+    const sql = await row();
+    assert.equal(sql.ok, false);
+    assert.ok(sql.message.includes(`did not answer: ${sentence("ForgeSQLAPIError")} Panel and Lab remain available.`));
+    assert.doesNotMatch(sql.message, /RAW_PROBE_SQL_MARKER|SQL_EXECUTION_ERROR/);
+
+    failure = new Error("The handler returned no look-back evidence.");
+    const deliberate = await row();
+    assert.match(deliberate.message, /did not answer: The handler returned no look-back evidence\. Panel and Lab remain available\./);
   });
   test("inspecting the installed validator alone cannot establish workflow protection", async () => {
     const app = fixture();

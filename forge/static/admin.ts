@@ -162,12 +162,27 @@ async function request<T>(
   name: string,
   payload?: Record<string, unknown>,
 ): Promise<T> {
-  const response = await invoke<Reply<T>>(name, payload).catch(() => {
+  let reply: Reply<T>;
+  try {
+    const response = await invoke<Reply<T>>(name, payload);
+    const envelope = response as { body?: unknown } | null | undefined;
+    const body = (envelope?.body ?? envelope) as
+      | (Reply<T> & { ok?: unknown; error?: unknown; value?: unknown })
+      | null
+      | undefined;
+    if (
+      !body ||
+      (body.ok === true
+        ? !("value" in body)
+        : body.ok !== false || typeof body.error !== "string")
+    )
+      throw 0;
+    reply = body as Reply<T>;
+  } catch {
     throw new PlatformReplyError(
       ADMIN_READ_REQUEST.test(name) ? PLATFORM_READ_ERROR : PLATFORM_WRITE_ERROR,
     );
-  });
-  const reply = "body" in response ? response.body : response;
+  }
   if (!reply.ok) {
     if (reply.pending === "storage")
       throw new StoragePendingError(reply.error, reply.retryAfterSeconds);

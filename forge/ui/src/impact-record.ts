@@ -262,6 +262,13 @@ export const ATTACHMENTS_UNLISTED =
 export const ATTACH_DENIED =
   "You cannot attach files to this work item: Browse projects and Create attachments are required. Print or download the record instead.";
 
+export const ATTACH_FAILED = "The record could not be attached. Print or download it instead.";
+
+const attachCall = <T,>(run: () => Promise<T>): Promise<T> =>
+  run().catch(() => {
+    throw new Error(ATTACH_FAILED);
+  });
+
 /**
  * Attaches the record file to the work item as the current user, after
  * checking Browse projects and Create attachments on that item. Jira's own
@@ -278,23 +285,27 @@ export async function attachRecord(
     throw new Error(
       `The record is too large to attach (${file.size} bytes; at most ${MAX_RECORD_BYTES}). Download it instead.`,
     );
-  const checked = await requestJira(
-    `/rest/api/3/mypermissions?issueId=${issueId}&permissions=BROWSE_PROJECTS,CREATE_ATTACHMENTS`,
+  const checked = await attachCall(() =>
+    requestJira(
+      `/rest/api/3/mypermissions?issueId=${issueId}&permissions=BROWSE_PROJECTS,CREATE_ATTACHMENTS`,
+    ),
   );
   if (!checked.ok)
     throw new Error(
       `Jira did not report your permissions (HTTP ${checked.status}). Print or download the record instead.`,
     );
-  const { permissions } = (await checked.json()) as {
-    permissions?: Record<string, { havePermission?: boolean }>;
-  };
+  const permissions = (await attachCall(() =>
+    checked.json() as Promise<{
+      permissions?: Record<string, { havePermission?: boolean }>;
+    } | null>,
+  ))?.permissions;
   if (
     !permissions?.BROWSE_PROJECTS?.havePermission ||
     !permissions.CREATE_ATTACHMENTS?.havePermission
   )
     throw new Error(ATTACH_DENIED);
-  const item = await requestJira(
-    `/rest/api/3/issue/${issueId}?fields=attachment`,
+  const item = await attachCall(() =>
+    requestJira(`/rest/api/3/issue/${issueId}?fields=attachment`),
   );
   if (item.status === 403 || item.status === 404)
     throw new Error(ATTACH_DENIED);
@@ -302,21 +313,22 @@ export async function attachRecord(
     throw new Error(
       `Jira did not list this work item's attachments (HTTP ${item.status}). Print or download the record instead.`,
     );
-  const { fields } = (await item.json()) as {
-    fields?: { attachment?: { filename?: string }[] };
-  };
+  const fields = (await attachCall(() =>
+    item.json() as Promise<{
+      fields?: { attachment?: { filename?: string }[] };
+    } | null>,
+  ))?.fields;
   if (!Array.isArray(fields?.attachment)) throw new Error(ATTACHMENTS_UNLISTED);
   if (fields.attachment.some((entry) => entry.filename === file.name))
     throw new Error(ALREADY_ATTACHED);
   const form = new FormData();
   form.append("file", file);
-  const response = await requestJira(
-    `/rest/api/3/issue/${issueId}/attachments`,
-    {
+  const response = await attachCall(() =>
+    requestJira(`/rest/api/3/issue/${issueId}/attachments`, {
       method: "POST",
       body: form,
       headers: { Accept: "application/json", "X-Atlassian-Token": "no-check" },
-    },
+    }),
   );
   if (response.status === 403) throw new Error(ATTACH_DENIED);
   if (response.status === 413)

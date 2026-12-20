@@ -1,6 +1,6 @@
 import type { AgentTool, createAgentActions } from "./actions.ts";
 import type { JiraTransport } from "./jira.ts";
-import { evidenceError, trustedSite, type InstallationContext } from "./read-auth.ts";
+import { evidenceError, readAppContext, trustedSite, type InstallationContext } from "./read-auth.ts";
 
 export function readOnlyJira(request: JiraTransport): JiraTransport {
   return (path, options) => {
@@ -32,7 +32,7 @@ export function createAgentHandler(
         !/^ari:cloud:jira::site\/[A-Za-z0-9-]+$/.test(runtime.installContext)
       )
         throw new Error("Agent tools require a verified Jira installation.");
-      const site = trustedSite(runtime, appContext());
+      const site = trustedSite(runtime, readAppContext(appContext));
       if (!payload || typeof payload !== "object" || Array.isArray(payload))
         throw new Error("Invalid tool inputs.");
       const input = { ...payload } as Record<string, unknown>;

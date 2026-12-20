@@ -29,6 +29,7 @@ import {
   authorizeLabRead,
   evidenceError,
   EvidenceUnavailable,
+  readAppContext,
   trustedSite,
   type InstallationContext,
 } from "./read-auth.ts";
@@ -376,12 +377,13 @@ export function compareAmendment(
       );
       assertFiniteEvidence(before);
     } catch (error: unknown) {
+      const mapped = evidenceError(error);
       return [
         {
           failureId: failure.id,
           error:
-            error instanceof Error
-              ? error.message
+            mapped instanceof Error
+              ? mapped.message
               : "The look-back could not be computed.",
         },
       ];
@@ -633,7 +635,7 @@ export interface AmendmentDependencies {
 export function createAmendmentPreview(dependencies: AmendmentDependencies) {
   return async ({ context, payload }: Request<unknown>) => {
     try {
-      const site = trustedSite(context, dependencies.appContext());
+      const site = trustedSite(context, readAppContext(dependencies.appContext));
       if (typeof context.accountId !== "string" || !context.accountId.trim())
         throw new EvidenceUnavailable();
       const settings = await dependencies.readDb.getSettings(site);
