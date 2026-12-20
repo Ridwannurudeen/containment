@@ -18,4 +18,4 @@ Selected source matches from `rg -n`:
 
 The scratch mutation renamed only the rendered `Load corrected export` button, leaving the same phrase in the comment at `Lab.tsx:182`. The test failed at `lab.loadCorrectedExportButton` and passed after byte-for-byte restoration.
 
-The existing `/^Retrying/i` branch is pinned to the countdown's static wording. The current countdown at `forge/static/admin.ts:508` places a status message before that wording, so the complete countdown does not match the anchored pattern. Jira chrome and browser behavior require live verification.
+The Configure wait recognizes cooldown countdowns from `forge/static/admin.ts:508` and both storage progress messages from `forge/src/database.ts:473-477`. The regression test renders the source templates and checks that the runner keeps polling through those states until the fields enable. Jira chrome and browser behavior require live verification.

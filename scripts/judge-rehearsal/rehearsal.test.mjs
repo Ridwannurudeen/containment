@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { openAdminFrame } from "./rehearse.mjs";
 import {
   EXPECTATIONS,
   HASHES,
@@ -666,6 +667,7 @@ test("selectors map is well formed and carries the labels read from source", asy
 const sourceFiles = {
   html: "forge/static/index.html",
   admin: "forge/static/admin.ts",
+  database: "forge/src/database.ts",
   app: "forge/ui/src/App.tsx",
   panel: "forge/ui/src/Panel.tsx",
   lab: "forge/ui/src/Lab.tsx",
@@ -681,7 +683,7 @@ const sourceFiles = {
   manifest: "forge/manifest.yml",
 };
 
-test("rehearsal selectors and app-text regexes match their source", async () => {
+test("rehearsal selectors and app-text regexes match their source", async (t) => {
   const { selectors } = await import("./selectors.mjs");
   const root = new URL("../../", import.meta.url);
   const sources = Object.fromEntries(await Promise.all(
@@ -821,8 +823,40 @@ test("rehearsal selectors and app-text regexes match their source", async () => 
   ]) checkPattern(failedPanel, file, label, `<h1>${label}</h1>`);
 
   checkPattern(/^Loading lab settings/i, "html", "Loading lab settings…", "Loading lab settings…");
-  // The runner's anchored retry pattern matches the static suffix of the countdown.
-  checkPattern(/^Retrying/i, "admin", "Retrying in 1 s…", 'status.textContent = `${label} Retrying in ${remaining} s…`;');
+  const progress = sources.database.match(/\nconst base =\nremaining > 0\n\? `([^`]+)`\n: "([^"]+)";\n/);
+  const cooldown = sources.database.match(/\nretryAfterSeconds !== undefined\n\? `([^`]+)`\n: base,/);
+  const countdown = sources.admin.match(/\nstatus\.textContent = `(\${label}[^`]+)`;\n/);
+  assert.ok(progress && cooldown && countdown, "Configure storage status templates are present in database.ts and admin.ts");
+  const bareProgress = [
+    progress[1].replace("${Math.max(0, total - remaining)}", "3").replace("${total}", "5"),
+    progress[2],
+  ];
+  const renderCountdown = (label) => countdown[1].replace("${label}", label).replace("${remaining}", "30");
+  const storageStatuses = [
+    ...bareProgress.map((base) => renderCountdown(cooldown[1].replace("${base}", base).replace("${retryAfterSeconds}", "30"))),
+    ...bareProgress,
+    renderCountdown("Waiting for storage."),
+  ];
+  const readyStatus = "Guided setup ready";
+  await t.test("Configure keeps polling through storage setup until fields enable", async () => {
+    let poll = 0;
+    const locators = {
+      "#admin #settings-form": { count: async () => 1 },
+      "#problem": { evaluate: async (read) => read({ hidden: true }) },
+      "#settings-fields": { evaluate: async (read) => read({ disabled: poll < storageStatuses.length }) },
+      "#status": { innerText: async () => storageStatuses[Math.min(poll, storageStatuses.length - 1)] },
+    };
+    const admin = { locator: (selector) => locators[selector] };
+    const page = {
+      frames: () => [admin],
+      waitForTimeout: async () => { poll += 1; },
+    };
+    assert.equal(await openAdminFrame(page, { timeouts: { load: 1000, configureLoad: 1000 } }), admin);
+    assert.equal(poll, storageStatuses.length, "Configure returned before the fields became enabled");
+  });
+  const storagePending = /(?:^|\s)Retrying in \d+ s…$|^(?:Preparing lab storage for first use:|Finishing lab storage setup\.)/i;
+  for (const status of storageStatuses) checkPattern(storagePending, "admin", status);
+  assert.doesNotMatch(readyStatus, storagePending);
   checkPattern(/^Checking the release workflow/i, "admin", "Checking the release workflow…", 'status.textContent = "Checking the release workflow…";');
   checkPattern(/^Stopped/, "admin", "Stopped: setup problem", '? `Stopped: ${error.message}`', ': "Stopped";');
   checkPattern(/Guided setup ready/i, "admin", "Guided setup ready. Open the failed calibration to begin.", 'status.textContent = "Guided setup ready. Open the failed calibration to begin.";');
