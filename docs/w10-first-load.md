@@ -184,3 +184,7 @@ The shared invoke decoder checks the success envelope and action-specific contra
 - RC-07. Draft notice receipts require a current draft id and key. Lots without drafts still load. The mass-v3 and thermal tests exercise the unchanged row and the successful draft receipt with a refused refresh.
 
 The regression tests verify a single write per submission in these cases.
+
+## Residual risk
+
+- RC-08. Hold and approval receipts without an evidence hash carry only lot id, held and approved. If an earlier success receipt were returned for a later Repair hold or Approve release, the lot panel would confirm the action even though the following refresh shows it did not take effect. The review reproduced this only by substituting the earlier receipt at the bridge; there is no evidence the resolver returns an old receipt. Planned hardening: when the post-write refresh succeeds, base the confirmation on the refreshed lot state rather than the receipt.
