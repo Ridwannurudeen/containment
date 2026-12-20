@@ -1,6 +1,6 @@
 # Containment shot list (draft for owner review)
 
-Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `22b7c92` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
+Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `1cf385d`. Verify the installed build against P1 before recording. Use [recording-sequence.md](recording-sequence.md) for clicks, expected text and retake points. Nothing is recorded, uploaded or submitted without the owner's go.
 
 ## Delivery spec
 
@@ -48,25 +48,25 @@ One place for every number the edit uses. No other values.
 
 ## Capture order
 
-The sample is one-way from R4 onward: Draft notice (R4), approval (R6), import (R9), withdrawal (R13), repair and approval (R14) and release (R16) each happen once per sample. Rehearse R0 to R17 in full on site A. Record on a fresh site B with OBS running continuously from R2 to R17, dropping a marker at each R-number, so every one-shot action is captured on its first execution; R12 and the Rovo prompts can be repeated in place. Keep a fresh site C prepared to R0 as the spare. If a take fails on site B after a one-shot action, move to site C and restart at R0, with a new Rovo conversation. Do not use **Reset sample lab** for recovery during filming: it retains customer-notice drafts in Jira (`forge/static/index.html:225-228`), so old drafts would appear beside new ones, and the rebuilt sample uses new work-item keys. For a second rehearsal on site A after the walkthrough, finish **Reset sample lab** before clicking **Run guided setup** again.
+The sample is one-way from R4 onward: Draft notice (R4), approval (R6), import (R9), withdrawal (R13), repair and approval (R14) and release (R16) each happen once per sample. Rehearse R0 to R17 in full on site A. Record on a fresh site B with OBS running continuously from R2 to R17, dropping a marker at each R-number, so every one-shot action is captured on its first execution; R12 and the Rovo prompts can be repeated in place. Keep a fresh site C prepared to R0 as the spare. If a take fails on site B after a one-shot action, move to site C and restart at R0, with a new Rovo conversation. Do not use **Reset sample lab** for recovery during filming: it retains customer-notice drafts in Jira (`forge/static/index.html:225-228`), so old drafts would appear beside new ones, and the rebuilt sample uses new work-item keys. For a second rehearsal on site A, use the Reset instructions in the recording sequence. At R14, confirm the fictional technician is still the holder before approving the renewed hold.
 
 | Order | Take | Used in | State required | Action |
 |---|---|---|---|---|
 | R0 | Setup | O3 (optional) | Fresh site, settings per pre-flight | **Run guided setup**; capture the four steps reaching Done. Then run **Self-test** off camera. If **Self-test** shows `Workflow protection is unverified. Run guided setup (install) again to record the release status ids.`, click **Run guided setup** again and rerun **Self-test**. |
 | R1 | Balance | B2 | Physical props | Weight on pan, display settles on 100.080 g. Three takes. |
 | R2 | Look-back baseline | B3, B4 | Baseline | Failed calibration, **Look-back** panel, counts, Traceability chain, Lots and customers. |
-| R3 | Test yourself | O4, F3 | Baseline | All three cards, **Reveal answer** each, **Reset challenge**. |
-| R4 | Draft notice | B4 | Baseline | **Review containment**, **Draft notice** on GP-26Q2, open the Jira draft. One-shot. |
+| R3 | Test yourself | O4, F3 | Baseline | Under **Test yourself**, click **Show the challenge**. For O4, in **2. Swap two readings** choose **No, the totals stay the same**, then **Reveal answer**. For F3, on each of the three cards choose a prediction before **Reveal answer**. Then click **Reset challenge**. |
+| R4 | Draft notice | B4 | Baseline | **Review containment**, **Draft notice** on GP-26Q2, **Open draft <KEY>**. One-shot. |
 | R5 | Pre-approval refusal | O2 only | GP-26Q4 held, not approved | Release transition in Jira, refusal. Slate this take "BEFORE APPROVAL". Never used in B1 or B8. |
 | R6 | Approval | B5 | GP-26Q4 held | Lot **Look-back**, **Approve release**. One-shot. |
 | R7 | Rovo state 1 | B11 | Approved, original evidence | New Rovo conversation with **Containment look-back**; ask the prompt. Keep this conversation open. |
-| R8 | Three outcomes | B10, F4, O5 | Approved, original evidence | **Edit lab**, **CSV import**, **Compare all three outcomes side by side**; then the three single preset buttons for F4; then the 151 explorer if merged. |
+| R8 | Three outcomes | B10, F4, O5 | Approved, original evidence | **Edit lab**, **CSV import**, **Compare all three outcomes side by side**; then the three single preset buttons for F4; then the 151 explorer if O5 is approved. |
 | R9 | Correction | B6 | Approved, original evidence | **Load corrected export**, **Preview import**, **Import 2 measurements**, **Return to failed calibration**. One-shot. |
 | R10 | After the correction | B7, B8 (S23) | Corrected | Counts, consequence sentence, **What the correction changed**: Decision summary and its renew line, Totals, Affected lots, Approvals made stale. |
 | R11 | Rovo state 2 | B11 | Corrected, approval stale | Same Rovo conversation, same prompt. |
 | R12 | Stale refusal | B1, B8 | Corrected, approval stale | Two takes. R12a tight on the transition dialog and status for B1. R12b wide, one continuous take for B8: the failed calibration's Lots and customers row for GP-26Q4 ("Held · older evidence, a new hold is needed"), select GP-26Q4, its own Look-back showing "Release requirements are outstanding.", then the Jira transition, refusal and unchanged status. Repeat until both are clean; a refusal changes nothing. |
 | R13 | Withdrawal | B9 | Corrected | **Withdraw draft**, Jira draft with the label, **Impact record**, **Show the record**. One-shot. |
-| R14 | Re-hold and approve | B9 | Corrected | Lot **Look-back**, **Repair hold**, **Approve release**. One-shot. |
+| R14 | Re-hold and approve | B9 | Corrected | Lot **Look-back**, **Repair hold**, confirm the fictional holder, then **Approve release**. One-shot. |
 | R15 | Rovo state 3 | B11 | Renewed approval, not released | Same Rovo conversation, same prompt. |
 | R16 | Release | B9 | Renewed approval | Jira release transition succeeds; status moves to the release status. One-shot. |
 | R17 | Onset preview | B12 | Released, Graph consent granted | **Measurement timeline**, **Linked onset candidates**, hold on the Graph line, **Teamwork Graph: two links away** marker, preview 16 to 11, **Clear preview**. |
@@ -79,8 +79,8 @@ Times are edit times on the 30 fps timeline. Frame numbers are global and inclus
 
 | Shot | In | Sec | Source | Screen and zoom | Action | On-screen text or graphic | Audio cue |
 |---|---|---:|---|---|---|---|---|
-| S01 | 0:00 (f0) | 1.0 | R12a | Jira lot `Lot: GP-26Q4`, full frame | Static | Lower third from f30: "Fictional sample lot" | Music bed starts low at f0 |
-| S02 | 0:01 (f30) | 4.0 | R12a | Full frame, then punch-in 1.2x on the status and transition control | Cursor to the release transition, press, refusal appears | Jira's refusal as captured | Soft click f+1 after press; low single tone f+1 after the refusal appears |
+| S01 | 0:00 (f0) | 1.0 | R12a | Jira lot `Lot: GP-26Q4`, full frame | Static | Fictional sample data tag | Music bed starts low at f0 |
+| S02 | 0:01 (f30) | 4.0 | R12a | Full frame, then punch-in 1.2x on the status and transition control | Cursor to the release transition, press, refusal appears | Jira's refusal as captured. Lower third from f30: "Fictional sample lot" | Soft click f+1 after press; low single tone f+1 after the refusal appears |
 | S03 | 0:05 (f150) | 3.0 | R12a | Punch-in 1.33x on the first sentence of the refusal, "Release requirements are outstanding.", and the unchanged status | Hold | Refusal text | Bed continues |
 | S04 | 0:08 (f240) | 6.0 | Card | Question card | Static, card in over 8 frames | Line 1: "The totals didn't change: 49, 8, 8." (numbers in Cascadia Mono). Line 2: "So why did Jira stop the shipment?" | Music thins to the pad, never silent |
 
@@ -123,7 +123,7 @@ O2 (optional, +3 s) sits between S13 and S14: R5, refusal before approval, lower
 |---|---|---:|---|---|---|---|---|
 | S16 | 1:24 (f2520) | 5.0 | R9 | Failed calibration Look-back toolbar, then Lab | **Edit lab**, **CSV import** tab | App text | Click f+1 on each press |
 | S17 | 1:29 (f2670) | 5.0 | R9 | CSV import controls, then the top of the preview panel | **Load corrected export**, **Preview import** | "2 measurements ready to import"; the step-4 verdict line: "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8." | Click f+1 |
-| S18 | 1:34 (f2820) | 9.0 | R9 | Punch-in 1.33x on **Saved evidence vs Proposed evidence**, the two changed rows | Hold | 100034 to 100015 mg; 100015 to 100034 mg | Bed |
+| S18 | 1:34 (f2820) | 9.0 | R9 | Punch-in 1.33x on **Saved evidence vs Proposed evidence** and **Changed measurements**, GP-BAL01-03 and GP-BAL01-20 | Hold | 100,034 to 100,015 mg; 100,015 to 100,034 mg | Bed |
 | S19 | 1:43 (f3090) | 5.0 | R9 | Import button, then the Return control | **Import 2 measurements**, **Return to failed calibration** | App text | Click f+1; short swell f+1 after the save completes |
 
 ### B7. Same totals, decision changed (1:48 to 2:18)
@@ -151,9 +151,9 @@ S22a is the thumbnail frame. O8 (optional, owner question 4) replaces S20 with t
 |---|---|---:|---|---|---|---|---|
 | S25 | 2:37 (f4710) | 5.0 | R13 | Failed calibration Look-back, notice area, 1.2x | **Withdraw draft** (shows the draft's key). Do the optional **Open obsolete draft** off the cut, or not at all. | App text | Click f+1 |
 | S26 | 2:42 (f4860) | 4.0 | R13 | Jira draft work item, labels field and description start | Hold | `asfound-notice-withdrawn` | Bed |
-| S27 | 2:46 (f4980) | 8.0 | R13 | **Impact record**, **Show the record**, one keyboard Page Down per section to **Withdrawn customer drafts** | Hold 3 s on the two revision rows | "Original Lab revision", "Superseding Lab revision" | Bed |
-| S28 | 2:54 (f5220) | 6.0 | R14 | Jira `Lot: GP-26Q4`, Look-back source block | **Repair hold**; the fictional technician's new hold appears | App text | Click f+1 |
-| S29 | 3:00 (f5400) | 6.0 | R14 | Same block, 1.2x | **Approve release** | "Current approval covers this source." | Click f+1 |
+| S27 | 2:46 (f4980) | 8.0 | R13 | **Impact record**, **Show the record**, one keyboard Page Down per section to **Withdrawn customer drafts**, stopping at **Superseding Lab revision** and keeping **Stored evidence** out of frame | Hold 3 s on the two revision rows | "Original Lab revision", "Superseding Lab revision" | Bed |
+| S28 | 2:54 (f5220) | 6.0 | R14 | Jira `Lot: GP-26Q4`, Look-back source block | **Repair hold**; wait for "Hold recorded for this source. Release needs second-person approval." | App text | Click f+1 |
+| S29 | 3:00 (f5400) | 6.0 | R14 | Same block, 1.2x | **Approve release** as the reviewer | "Current approval covers this source." | Click f+1 |
 | S30 | 3:06 (f5580) | 6.0 | R16 | Jira status and transition control | Release transition; status moves to the release status | Status lozenge | Resolving chord f+1 after the status changes |
 
 ### B10. Three outcomes (3:12 to 3:40)
@@ -164,15 +164,15 @@ S22a is the thumbnail frame. O8 (optional, owner question 4) replaces S20 with t
 | S32 | 3:18 (f5940) | 16.0 | R8 | Three columns; punch-in 1.2x and a slow left-to-right pan, 5 s held per column, 0.5 s moves between them | Hold per column | Headings Fail, Indeterminate, Conform; "Totals after exchange" | Soft tick f+1 as each column settles |
 | S33 | 3:34 (f6420) | 6.0 | R8 | "Read-only: nothing is saved." and the Conform column's customer line, 1.33x | Hold | App text | Bed |
 
-O5 replaces S33 and the last 2 s of S32 (8 s) if the explorer is merged and the owner approves the 151 line.
+O5 replaces S33 and the last 2 s of S32 (8 s) if the owner approves the 151 line.
 
 ### B11. Rovo (3:40 to 4:02)
 
 | Shot | In | Sec | Source | Screen and zoom | Action | On-screen text or graphic | Audio cue |
 |---|---|---:|---|---|---|---|---|
 | S34 | 3:40 (f6600) | 7.0 | R7 | Rovo chat, reply cropped to its key sentence, 1.33x | Hold | Lower third: "Rovo agent: Containment look-back. State 1: original evidence" | Bed |
-| S35 | 3:47 (f6810) | 8.0 | R11 | Same framing | Hold | "State 2: corrected evidence" | Bed |
-| S36 | 3:55 (f7050) | 7.0 | R15 | Same framing | Hold | "State 3: renewed approval" | Bed |
+| S35 | 3:47 (f6810) | 8.0 | R11 | Same framing | Hold | "Rovo agent: Containment look-back. State 2: corrected evidence" | Bed |
+| S36 | 3:55 (f7050) | 7.0 | R15 | Same framing | Hold | "Rovo agent: Containment look-back. State 3: renewed approval" | Bed |
 
 F3 replaces S34 to S36 with R3 (Test yourself) if Rovo is not captured live.
 
@@ -206,15 +206,15 @@ Settings and data
 - [ ] P4. Configure: **Step change** policy, **Post as the app**, release status **Done**, **QA approver group (optional)** blank, **Additional release statuses (optional)** blank (`docs/release/judge-guide.md:85-86`).
 - [ ] P5. **Run guided setup** shows all four steps Done and "Guided setup ready. Open the failed calibration to begin."
 - [ ] P6. **Self-test** reports 71 of 71 engine reference rows matching and **Workflow protection** verified.
-- [ ] P7. Native Rovo: the **Containment look-back** agent appears in Rovo chat and answers once in a scratch conversation. Rovo credits are available. Start a new conversation for R7.
-- [ ] P8. Teamwork Graph consent granted as the organization administrator before R0, and Self-test's **Teamwork Graph** row is not empty. Required for B12. If it cannot be granted, use F5.
-- [ ] P9. O5 is in the build: `w3-swap-atlas` (the 151-exchange explorer) and `w3-impact-baseline` are merged at `22b7c92`. The review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:86`) is part of the Impact record S27 pages through; the offline verifier is `scripts/impact-verifier/verify.mjs`.
+- [ ] P7. **Live only.** Native Rovo: the **Containment look-back** agent appears in Rovo chat and answers once in a scratch conversation. Rovo credits are available. Start a new conversation for R7.
+- [ ] P8. **Live only.** Confirm organization administrator consent and the actual **Teamwork Graph: two links away** candidate in **Linked onset candidates** on site A. **Self-test** may run a browser probe, which does not establish that the two link candidate appears in the panel. If the live candidate is missing, use F5.
+- [ ] P9. The 151-exchange explorer and Impact review-scope comparison are present at `1cf385d`. The review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:86`) is part of the Impact record S27 pages through; the offline verifier is `scripts/impact-verifier/verify.mjs`.
 - [ ] P10. Choose **Dismiss walkthrough** (`forge/ui/src/Walkthrough.tsx:61`) and confirm it stays dismissed when moving between the failed calibration, the lot and the Lab in the same browser tab. It is stored for the browser session only (`forge/ui/src/Walkthrough.tsx:23-25`, `:48`). The rail header reads `Step N of 7: <step>. Next action: <action>` (`:64`), or the saved-onset headline (`forge/ui/src/walkthrough-state.ts:266-268`); `Show walkthrough` (`forge/ui/src/Walkthrough.tsx:56`) brings it back.
 
 Screen
 
 - [ ] P11. Chrome full screen, no address bar, no extensions, no bookmarks bar. Windows Focus or Do Not Disturb on. Mail, chat and update prompts closed.
-- [ ] P12. Keep the printed Impact record's **Confirmed by (Atlassian account ids)** audit list (`forge/ui/src/Impact.tsx:627`) closed and out of frame. The panel's Stored evidence section shows only a count, `Confirmed by N Jira users` (`forge/ui/src/Panel.tsx:948`), with no raw ids.
+- [ ] P12. Keep the record's **Stored evidence** section (`forge/ui/src/Impact.tsx:609-638`) out of frame. The one **Show the record** disclosure renders the **Confirmed by (Atlassian account ids)** list (`:627`) inline under **Stored evidence**, after **Withdrawn customer drafts** and **Assumptions**. Stop S27 at **Superseding Lab revision**. The panel's own Stored evidence section shows only a count, `Confirmed by N Jira users` (`forge/ui/src/Panel.tsx:948`), with no raw ids.
 - [ ] P13. 10 s test capture: `ffprobe` shows 30 fps constant; a 1.33x punch-in on the counts is sharp; the panel renders in the light theme; no site name, URL, avatar or personal data is visible after the top crop.
 
 Machine
