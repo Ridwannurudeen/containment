@@ -666,14 +666,8 @@ test("a correction that leaves only an unapproved hold stale does not claim no d
 
 // ---- Post-release correction escalation (calibration summary and attribution) ----
 
-type CurrentWithRelease = Omit<CurrentEvidence, "staleHolds"> & {
-  staleHolds: readonly { lotId: string; generation?: string; released?: boolean }[];
-  releaseStatus?: string;
-};
-type SummaryWithEscalation = ReturnType<typeof decisionDelta> & { escalation?: string };
-
-const ESCALATION_STEPS =
-  "Escalate to Quality. Check whether the lot shipped, review affected customer drafts in the source calibrations and reassess the hold against the current evidence. Withdraw obsolete drafts where available.";
+const RELEASE_ESCALATION =
+  "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
 
 test("a released lot whose approval this correction made stale shows the escalation state instead of renewal guidance", () => {
   const { before, after, changes } = heroSides();
@@ -681,15 +675,14 @@ test("a released lot whose approval this correction made stale shows the escalat
     changes,
     staleApprovals: [staleApproval("GP-26Q4", before)],
   });
-  const onScreen: CurrentWithRelease = {
+  const onScreen: CurrentEvidence = {
     hash: after.hash,
     revision: after.revision,
-    releaseStatus: "Done",
     staleHolds: [{ lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true }],
   };
-  const summary = decisionDelta(correction, onScreen) as SummaryWithEscalation;
-  const expected = `GP-26Q4 is already in Done. Its hold or approval covers older evidence. ${ESCALATION_STEPS}`;
-  assert.equal(summary.escalation, expected);
+  const summary = decisionDelta(correction, onScreen);
+  const expected = `GP-26Q4: ${RELEASE_ESCALATION}`;
+  assert.deepEqual(summary.escalation, [expected]);
   assert.equal(summary.renew, undefined);
   // The record's own clause stays, whatever the current state.
   assert.match(
@@ -709,7 +702,7 @@ test("a released lot whose approval this correction made stale shows the escalat
   assert.ok(escalation, "the escalation review state is shown");
   assert.equal(escalation.textContent, expected);
   assert.equal(escalation.dataset.state, "released-stale");
-  assert.equal(delta.querySelector(".decision-delta-renew"), null);
+  assert.ok(!delta.querySelector(".decision-delta-renew"));
   assert.equal(
     (delta.textContent ?? "").includes("renew the hold and approval before release"),
     false,
@@ -723,10 +716,9 @@ test("an unreleased stale lot keeps the renewal guidance and gets no escalation 
     staleApprovals: [staleApproval("GP-26Q4", before)],
   });
   for (const released of [undefined, false] as const) {
-    const onScreen: CurrentWithRelease = {
+    const onScreen: CurrentEvidence = {
       hash: after.hash,
       revision: after.revision,
-      releaseStatus: "Done",
       staleHolds: [
         {
           lotId: "GP-26Q4",
@@ -735,7 +727,7 @@ test("an unreleased stale lot keeps the renewal guidance and gets no escalation 
         },
       ],
     };
-    const summary = decisionDelta(correction, onScreen) as SummaryWithEscalation;
+    const summary = decisionDelta(correction, onScreen);
     assert.equal(summary.escalation, undefined);
     assert.equal(
       summary.renew,
@@ -746,7 +738,7 @@ test("an unreleased stale lot keeps the renewal guidance and gets no escalation 
     );
     const delta = summaryOf(view.getByRole("region", { name: "What the correction changed" }));
     assert.ok(delta.querySelector(".decision-delta-renew"));
-    assert.equal(delta.querySelector(".decision-delta-escalation"), null);
+    assert.ok(!delta.querySelector(".decision-delta-escalation"));
     cleanup();
   }
 });
@@ -758,13 +750,12 @@ test("a released lot with current valid approval receives no escalation", () => 
     staleApprovals: [staleApproval("GP-26Q4", before)],
   });
   // Renewed approval on the corrected evidence is no longer a stale hold.
-  const renewed: CurrentWithRelease = {
+  const renewed: CurrentEvidence = {
     hash: after.hash,
     revision: after.revision,
-    releaseStatus: "Done",
     staleHolds: [],
   };
-  const summary = decisionDelta(correction, renewed) as SummaryWithEscalation;
+  const summary = decisionDelta(correction, renewed);
   assert.equal(summary.escalation, undefined);
   assert.equal(summary.renew, undefined);
   // A correction that made no approval stale never escalates, even on a released lot.
@@ -772,9 +763,8 @@ test("a released lot with current valid approval receives no escalation", () => 
   const quietSummary = decisionDelta(quiet, {
     hash: after.hash,
     revision: after.revision,
-    releaseStatus: "Done",
     staleHolds: [{ lotId: "GP-26Q4", generation: "any", released: true }],
-  } as CurrentWithRelease) as SummaryWithEscalation;
+  });
   assert.equal(quietSummary.escalation, undefined);
   assert.equal(quietSummary.renew, undefined);
 });
@@ -785,17 +775,16 @@ test("a stale approval that is not visible in the current view gets no guidance"
     changes,
     staleApprovals: [staleApproval("GP-26Q4", before)],
   });
-  const cases: CurrentWithRelease[] = [
-    { hash: after.hash, revision: after.revision, releaseStatus: "Done", staleHolds: [] },
+  const cases: CurrentEvidence[] = [
+    { hash: after.hash, revision: after.revision, staleHolds: [] },
     {
       hash: after.hash,
       revision: after.revision,
-      releaseStatus: "Done",
       staleHolds: [{ lotId: "GP-26Q3", generation: "fixture-hold-GP-26Q4", released: true }],
     },
   ];
   for (const current of cases) {
-    const summary = decisionDelta(correction, current) as SummaryWithEscalation;
+    const summary = decisionDelta(correction, current);
     assert.equal(summary.escalation, undefined);
     assert.equal(summary.renew, undefined);
     // The record's own facts are unchanged by what the viewer cannot see now.
@@ -809,20 +798,16 @@ test("released and unreleased stale approvals stay independently represented", (
     changes,
     staleApprovals: [staleApproval("GP-26Q2", before), staleApproval("GP-26Q4", before)],
   });
-  const mixed: CurrentWithRelease = {
+  const mixed: CurrentEvidence = {
     hash: after.hash,
     revision: after.revision,
-    releaseStatus: "Done",
     staleHolds: [
       { lotId: "GP-26Q2", generation: "fixture-hold-GP-26Q2" },
       { lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true },
     ],
   };
-  const summary = decisionDelta(correction, mixed) as SummaryWithEscalation;
-  assert.equal(
-    summary.escalation,
-    `GP-26Q4 is already in Done. Its hold or approval covers older evidence. ${ESCALATION_STEPS}`,
-  );
+  const summary = decisionDelta(correction, mixed);
+  assert.deepEqual(summary.escalation, [`GP-26Q4: ${RELEASE_ESCALATION}`]);
   assert.equal(
     summary.renew,
     "On the evidence shown now, GP-26Q2's hold or approval is still for older evidence: renew the hold and approval before release.",
@@ -833,11 +818,11 @@ test("released and unreleased stale approvals stay independently represented", (
       { lotId: "GP-26Q2", generation: "fixture-hold-GP-26Q2", released: true },
       { lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true },
     ],
-  } as CurrentWithRelease) as SummaryWithEscalation;
-  assert.equal(
-    both.escalation,
-    `GP-26Q2 and GP-26Q4 are already in Done. Their holds or approvals cover older evidence. Escalate to Quality. Check whether the lots shipped, review affected customer drafts in the source calibrations and reassess the holds against the current evidence. Withdraw obsolete drafts where available.`,
-  );
+  });
+  assert.deepEqual(both.escalation, [
+    `GP-26Q2: ${RELEASE_ESCALATION}`,
+    `GP-26Q4: ${RELEASE_ESCALATION}`,
+  ]);
   assert.equal(both.renew, undefined);
   const view = render(<CorrectionChanges corrections={[correction]} current={mixed} />);
   const delta = summaryOf(view.getByRole("region", { name: "What the correction changed" }));
@@ -849,31 +834,19 @@ test("escalation follows the same evidence, lot and approval-generation checks a
   const { before, after, changes } = heroSides();
   const approval = staleApproval("GP-26Q4", before);
   const correction = correctionOf(before, after, { changes, staleApprovals: [approval] });
-  const base: CurrentWithRelease = {
+  const base: CurrentEvidence = {
     hash: after.hash,
     revision: after.revision,
-    releaseStatus: "Done",
     staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation, released: true }],
   };
-  const shown = decisionDelta(correction, base) as SummaryWithEscalation;
-  assert.match(shown.escalation ?? "", /^GP-26Q4 is already in Done\. Its hold or approval covers older evidence\./);
-  // Without a release status name the state stays truthful and unnamed.
-  const unnamed = decisionDelta(correction, {
-    hash: after.hash,
-    revision: after.revision,
-    staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation, released: true }],
-  } as CurrentWithRelease) as SummaryWithEscalation;
-  assert.match(
-    unnamed.escalation ?? "",
-    /^GP-26Q4 is already in a release status\. Its hold or approval covers older evidence\./,
-  );
-  const cases: { name: string; current: CurrentWithRelease }[] = [
+  const shown = decisionDelta(correction, base);
+  assert.deepEqual(shown.escalation, [`GP-26Q4: ${RELEASE_ESCALATION}`]);
+  const cases: { name: string; current: CurrentEvidence }[] = [
     {
       name: "exact restoration of the approved evidence",
       current: {
         hash: before.hash,
         revision: before.revision,
-        releaseStatus: "Done",
         staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation, released: true }],
       },
     },
@@ -897,7 +870,7 @@ test("escalation follows the same evidence, lot and approval-generation checks a
     },
   ];
   for (const entry of cases) {
-    const summary = decisionDelta(correction, entry.current) as SummaryWithEscalation;
+    const summary = decisionDelta(correction, entry.current);
     assert.equal(summary.escalation, undefined, entry.name);
     assert.equal(summary.renew, undefined, entry.name);
   }
@@ -909,9 +882,8 @@ test("escalation follows the same evidence, lot and approval-generation checks a
   const restoredSummary = decisionDelta(restored, {
     hash: before.hash,
     revision: before.revision,
-    releaseStatus: "Done",
     staleHolds: [],
-  } as CurrentWithRelease) as SummaryWithEscalation;
+  });
   assert.equal(restoredSummary.escalation, undefined);
   assert.equal(restoredSummary.renew, undefined);
 });

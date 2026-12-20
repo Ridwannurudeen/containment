@@ -4,7 +4,6 @@ import {
   totalsEqual,
   type CorrectionView,
 } from "../../src/reversal.ts";
-import { releaseStatusesOf, type SiteSettings } from "../../src/records.ts";
 import { NO_CUSTOMER } from "./impact-record.ts";
 import { number } from "./lookback.ts";
 
@@ -27,8 +26,6 @@ export interface CurrentEvidence {
     /** True when the lot issue's observed Jira status is a configured release status. */
     released?: boolean;
   }[];
-  /** The release status name to show for a released lot, when one name is configured. */
-  releaseStatus?: string;
 }
 
 export interface DecisionDeltaSummary {
@@ -37,8 +34,8 @@ export interface DecisionDeltaSummary {
   headline: string;
   /** Present only when this correction is the evidence on screen and a lot it made stale is still stale. */
   renew?: string;
-  /** Present only when this correction is the evidence on screen and a lot it made stale is already in a release status. */
-  escalation?: string;
+  /** One review message per lot whose matching stale approval is in a release status. */
+  escalation?: string[];
   readings: string[];
   lots: string[];
   approvals: string[];
@@ -71,35 +68,8 @@ const verb = (items: readonly string[], one: string, many: string) =>
 const amount = (value: number, unit: string) =>
   unit ? `${number(value)} ${unit}` : number(value);
 
-/** The configured release status name to show when exactly one name is configured. */
-export function releaseStatusName(
-  settings: Pick<SiteSettings, "releaseStatus" | "additionalReleaseStatuses">,
-): string {
-  const names = releaseStatusesOf(settings);
-  return names.length === 1 ? names[0] : "a release status";
-}
-
-/**
- * The review state when a lot is already in a release status and its approval
- * covers older evidence: the observed state, then what the reviewer does next.
- * With `nameLots` the summary names each lot; otherwise it says "This lot".
- */
-export function escalationGuidance(
-  lots: readonly string[],
-  releaseStatus = "a release status",
-  nameLots = false,
-): { headline: string; steps: string; text: string } {
-  const one = lots.length === 1;
-  const headline = nameLots
-    ? one
-      ? `${lots[0]} is already in ${releaseStatus}. Its hold or approval covers older evidence.`
-      : `${list(lots)} are already in ${releaseStatus}. Their holds or approvals cover older evidence.`
-    : one
-      ? `This lot is already in ${releaseStatus}. Its hold or approval covers older evidence.`
-      : `These lots are already in ${releaseStatus}. Their holds or approvals cover older evidence.`;
-  const steps = `Escalate to Quality. Check whether the ${one ? "lot" : "lots"} shipped, review affected customer drafts in the source calibrations and reassess the ${one ? "hold" : "holds"} against the current evidence. Withdraw obsolete drafts where available.`;
-  return { headline, steps, text: `${headline} ${steps}` };
-}
+export const RELEASE_ESCALATION =
+  "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
 
 /** Up to `SHOWN` lines, then one line pointing to the rest in the record below. */
 function capped(lines: string[], rest: string) {
@@ -211,7 +181,7 @@ export function decisionDelta(
       : undefined;
   const escalation =
     releasedNow.length > 0
-      ? escalationGuidance(releasedNow, current?.releaseStatus, true).text
+      ? releasedNow.map((lot) => `${lot}: ${RELEASE_ESCALATION}`)
       : undefined;
 
   return {
@@ -283,15 +253,16 @@ export function DecisionDelta({
       {summary.renew ? (
         <p className="decision-delta-renew">{summary.renew}</p>
       ) : null}
-      {summary.escalation ? (
+      {summary.escalation?.map((message) => (
         <p
+          key={message}
           className="advisory decision-delta-escalation"
           role="note"
           data-state="released-stale"
         >
-          {summary.escalation}
+          {message}
         </p>
-      ) : null}
+      ))}
       <dl className="decision-delta-grid">
         {columns.map((column) => (
           <div key={column.title}>

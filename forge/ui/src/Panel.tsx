@@ -31,8 +31,8 @@ import { Challenge, challengeApplies } from "./Challenge.tsx";
 import { CorrectionChanges } from "./Reversal.tsx";
 import {
   decisionDelta,
-  escalationGuidance,
-  releaseStatusName,
+  RELEASE_ESCALATION,
+  type DecisionDeltaSummary,
   type CurrentEvidence,
 } from "./DecisionDelta.tsx";
 import { consequence, date, modelAgreement, needsReview, number, ONSETS } from "./lookback.ts";
@@ -96,21 +96,15 @@ const GATE_TEXT: Record<GateStatus, string> = {
 };
 
 /** What the saved evidence requires once the lot is already in a release status. */
-const RELEASED_GATE_TEXT: Record<Exclude<GateStatus, "stale">, string> = {
+const RELEASED_GATE_TEXT: Record<GateStatus, string> = {
   clear: GATE_TEXT.clear,
   "no-hold":
     "This flagged lot has no hold. Place a hold and have a different person approve the current evidence.",
   "awaiting-approval": "A different person must approve the hold.",
   approved: GATE_TEXT.approved,
+  stale: RELEASE_ESCALATION,
   repair: "Repair the hold.",
 };
-
-/** What the saved evidence requires for the lot's disposition, aware of an observed release status. */
-function gateText(gate: GateStatus, released: boolean, releaseStatus: string, lotId: string) {
-  if (!released) return GATE_TEXT[gate];
-  if (gate === "stale") return escalationGuidance([lotId], releaseStatus).text;
-  return RELEASED_GATE_TEXT[gate];
-}
 
 const VERDICTS: Overall[] = [
   "still conforms",
@@ -346,7 +340,7 @@ function Timeline({
                       }`
                     : graph === "unchecked"
                       ? "Teamwork Graph items could not be checked; Jira links only."
-                      : "Teamwork Graph unavailable; Jira links only."}
+                      : "The investigation is complete using Jira links. Teamwork Graph adds hierarchy context when available."}
               </p>
             )}
             {graphHierarchyUnavailable && (
@@ -1084,7 +1078,7 @@ export function LookBack({
   imported?: boolean;
   onset?: OnsetAction;
   /** Saved correction decision summary shown under the consequence line. */
-  decision?: { headline: string; renew?: string; escalation?: string };
+  decision?: Pick<DecisionDeltaSummary, "headline" | "renew" | "escalation">;
   /** Orientation shown under the consequence headline. */
   intro?: ReactNode;
 }) {
@@ -1143,15 +1137,16 @@ export function LookBack({
               {decision.renew ? ` ${decision.renew}` : ""}{" "}
               <a href="#correction-record">See what the correction changed</a>
             </p>
-            {decision.escalation ? (
+            {decision.escalation?.map((message) => (
               <p
+                key={message}
                 className="decision-escalation advisory"
                 role="note"
                 data-state="released-stale"
               >
-                {decision.escalation}
+                {message}
               </p>
-            ) : null}
+            ))}
           </>
         )}
         <p className="model-agreement">{modelAgreement(report)}</p>
@@ -1223,7 +1218,14 @@ export function LookBack({
           selectedId={selected?.measurementId ?? ""}
           onSelect={setSelectedId}
           candidates={investigationState.context?.onsetCandidates}
-          graph={investigationState.graph}
+          graph={
+            investigationState.graph === "unavailable" &&
+            (!investigationState.context ||
+              investigationState.refreshing ||
+              investigationState.contextError)
+              ? undefined
+              : investigationState.graph
+          }
           graphHierarchyUnavailable={
             investigationState.graphHierarchyUnavailable
           }
@@ -1524,12 +1526,12 @@ export function Panel({
       ? `The evidence changed since the hold or approval was recorded. Renewal is unavailable from the historical source. ${review}`
       : actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
         ? released
-          ? "The evidence changed since the hold or approval was recorded. The hold or approval covers older evidence. Review the current evidence below and use Repair hold to place a new hold on the corrected evidence."
+          ? "Review the current evidence below and use Repair hold to place a new hold."
           : "The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval."
         : actionable && lot.sources.some(({ clearable }) => clearable)
           ? "The held source no longer flags this lot. Use Clear stale hold below once every other cause has current approval."
           : released
-            ? "The evidence changed since the hold or approval was recorded. The hold or approval covers older evidence. Ask someone who can view every source calibration for this lot to review the hold."
+            ? "Ask someone who can view every source calibration for this lot to review the hold against the current evidence."
             : "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval.";
     const approval = {
       none: "No second-person approval is visible in this view.",
@@ -1583,10 +1585,7 @@ export function Panel({
           )}
           {escalating && !unknownReview && (
             <section className="advisory" role="note" data-state="released-stale">
-              <p>
-                <strong>{escalationGuidance([lot.lotId], lot.status).headline}</strong>
-              </p>
-              <p>{escalationGuidance([lot.lotId], lot.status).steps}</p>
+              <p>{RELEASE_ESCALATION}</p>
               <p className="muted">
                 {staleSources.length === 1 ? "Source needing action: " : "Sources needing action: "}
                 {staleSources.map((entry) => entry.calibrationId).join(", ")}.
@@ -1639,13 +1638,13 @@ export function Panel({
             <p>
               {entry.clearable
                 ? "This source no longer flags the lot. Clear its stale hold once every other cause has current approval."
+                : released && entry.approval === "stale"
+                ? "Repair the hold on the current evidence, then a different person approves it."
                 : entry.approval ? {
                 none: "Place a hold and ask a different person to approve this source.",
                 awaiting: "A different person needs to approve this source.",
                 current: "Current approval covers this source.",
-                stale: released
-                  ? "Its hold or approval is for older evidence. Repair the hold on the corrected evidence, then a different person approves it."
-                  : "Review this source again. Its hold or approval is for older evidence.",
+                stale: "Review this source again. Its hold or approval is for older evidence.",
                 repair: "Repair this source's hold before approval.",
                 "resume-approval": actionable
                   ? "Use Approve release to finish."
@@ -1798,14 +1797,9 @@ export function Panel({
   const currentEvidence: CurrentEvidence = {
     hash: data.report.hash,
     revision: data.revision,
-    releaseStatus: releaseStatusName(data.settings),
     staleHolds: (data.containment?.holds ?? [])
       .filter((hold) => hold.gate === "stale")
-      .map((hold) => ({
-        lotId: hold.lotId,
-        generation: hold.generation,
-        ...(hold.released ? { released: true as const } : {}),
-      })),
+      .map(({ lotId, generation, released }) => ({ lotId, generation, released })),
   };
   const latestCorrection = data.containment?.corrections?.at(-1);
   const latestDecision =
@@ -1843,7 +1837,6 @@ export function Panel({
             (entry) => entry.lotId === lotId,
           );
           const released = state?.released === true;
-          const releaseStatus = releaseStatusName(data.settings);
           const releasedStale = released && state?.gate === "stale";
           const clearedDraft = state?.obsoleteNotice?.mayWithdraw || state?.obsoleteNotice?.resumeRevision ||
             (!state?.noticeIssueId && state?.withdrawals?.length &&
@@ -1856,7 +1849,7 @@ export function Panel({
                   data-gate={state.gate}
                   data-state={releasedStale ? "released-stale" : undefined}
                 >
-                  {gateText(state.gate, released, releaseStatus, lotId)}
+                  {(released ? RELEASED_GATE_TEXT : GATE_TEXT)[state.gate]}
                 </p>
               )}
               {releasedStale && (
@@ -1881,7 +1874,7 @@ export function Panel({
               {state?.held && (
                 <p>
                   {releasedStale
-                    ? `Already in ${releaseStatus} · approval covers older evidence`
+                    ? "Hold recorded."
                     : state.approved
                       ? "Held · second-person approval recorded"
                       : state.gate === "stale"
