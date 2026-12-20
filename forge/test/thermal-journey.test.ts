@@ -14,6 +14,7 @@ import {
 } from "../../shared/sample-lab.ts";
 import {
   ContainmentService,
+  FIXTURE_HOLD_LOT,
   RELEASE_APPROVAL_REQUIRED,
   type ContainmentView,
 } from "../src/containment.ts";
@@ -27,9 +28,11 @@ import {
   createAdminResolver,
   createLabResolver,
   createReleaseValidator,
+  workflowInput,
 } from "../src/index.ts";
 import { Jira, type JiraIssue, type JiraTransport } from "../src/jira.ts";
 import { LabService, sampleOf, type PanelView } from "../src/service.ts";
+import { WorkflowSetup, type WorkflowSetupResult } from "../src/workflow.ts";
 
 const SITE = "site-thermal-journey";
 const PROJECT_ID = "10000";
@@ -213,7 +216,7 @@ function createWorld({
           summary: String(fields.summary ?? ""),
           description: fields.description as JiraIssue["fields"]["description"],
           labels: (fields.labels as string[]) ?? [],
-          status: { name: "Open" },
+          status: { id: "10003", name: "Open" },
           issuelinks: [],
           duedate: (fields.duedate as string | undefined) ?? null,
           created: "2026-07-14T09:00:00.000Z",
@@ -244,7 +247,7 @@ function createWorld({
       if (method === "GET") {
         const properties: Record<string, unknown> = {};
         for (const [k, v] of issue._props) properties[k] = v;
-        return json(200, { id: issue.id, key: issue.key, fields: issue.fields, properties });
+        return json(200, { id: issue.id, key: issue.key, fields: { ...issue.fields, issuetype: { id: ISSUE_TYPE_ID } }, properties });
       }
       if (method === "PUT") {
         const fields = (body?.fields as Record<string, unknown>) ?? {};
@@ -323,7 +326,7 @@ function createWorld({
           });
           if (!verdict.result) return json(400, { errorMessages: [verdict.errorMessage] });
         }
-        issue.fields.status = { name: id === "21" ? "Held" : "Done" };
+        issue.fields.status = id === "21" ? { id: "10002", name: "Held" } : { id: "10001", name: "Done" };
         return json(204, undefined);
       }
     }
@@ -341,7 +344,19 @@ function createWorld({
   const userJira = new Jira(userTransport);
   const service = new LabService(db, appJira, undefined, optional);
   const containment = new ContainmentService(db, appJira, service);
-  const appContext = () => ({ installation: { contexts: [{ cloudId: SITE }] } }) as never;
+  const appContext = () => ({
+    installation: { contexts: [{ cloudId: SITE }] },
+    appAri: { appId: "fixture-app" },
+    environmentAri: { environmentId: "fixture-environment" },
+  }) as never;
+  const workflows = new WorkflowSetup(userTransport);
+  const installed: WorkflowSetupResult = {
+    installed: true,
+    message: "Installed",
+    transitionCount: 1,
+    releaseStatusIds: ["10001"],
+    coverage: { id: "fixture-coverage", transitions: [{ id: "31", statusId: "10001" }] },
+  };
   validateRelease = createReleaseValidator({
     appContext,
     jira: appJira,
@@ -358,7 +373,18 @@ function createWorld({
     selectable,
     prepareStorage: async () => { await db.ensureSchema("cases"); },
     preflightWorkflow: async () => ({ compatible: true, message: "Workflow is ready." }),
-    installGate: async () => ({ message: "Installed" }),
+    installGate: async () => installed,
+    verifyGate: (site, access, target) =>
+      containment.verifyWorkflowProtection(
+        site,
+        target,
+        access,
+        async () => installed,
+        (settings, issueId, coverage, beforePost) =>
+          workflows.observeReleaseRefusal(
+            workflowInput(settings, appContext()), issueId, coverage, beforePost,
+          ),
+      ),
     selfTest: async () => ({
       ok: true,
       sampleReady: true,
@@ -705,6 +731,10 @@ test("Reset switches between mass-v3 and thermal in both directions with no orph
   await resetSampleFully(w);
   assertResetClean(w);
 
+  const settings = await w.db.getSettings(SITE);
+  assert.ok(settings);
+  const preflight = await w.invokeAdmin("preflightWorkflow", settings);
+  assert.equal(preflight.value?.compatible, true, preflight.error);
   await createSampleFully(w, "mass-v3");
   assert.equal(sampleOf(await w.db.listRecords(SITE)), SAMPLES["mass-v3"]);
   assert.deepEqual((await runLookBack(w)).counts, {
@@ -714,6 +744,23 @@ test("Reset switches between mass-v3 and thermal in both directions with no orph
     "not made worse": 0,
     "not accepted at release": 0,
   });
+  const heldLot = (await w.db.listRecords(SITE)).find(
+    ({ record }) => record.kind === "lot" && record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(heldLot?.issueId);
+  const before = w.issues.get(heldLot.issueId)!.fields.status;
+  assert.equal(before.name, "Held");
+  const installation = await w.invokeAdmin("installReleaseGate");
+  assert.equal(installation.value?.installed, true, installation.error);
+  const bootstrap = await w.invokeAdmin("bootstrap");
+  assert.equal(bootstrap.ok, true, bootstrap.error);
+  const generation = (bootstrap.value!.sample as { generation: string }).generation;
+  const verification = await w.invokeAdmin("verifyReleaseGate", {
+    generation, projectId: PROJECT_ID, issueTypeId: ISSUE_TYPE_ID, releaseStatus: "Done",
+  });
+  assert.equal(verification.value?.verified, true, JSON.stringify(verification));
+  assert.match(String(verification.value?.message), /refused "Done".*status stayed "Held"/);
+  assert.deepEqual(w.issues.get(heldLot.issueId)!.fields.status, before);
 });
 
 const thermalEnabled = OPTIONAL_SAMPLES.includes("thermal");

@@ -17,7 +17,7 @@
       <p id="status" role="status" aria-live="polite" aria-atomic="true">
         Loading lab settings…
       </p>
-      <section id="preview-investigation" aria-labelledby="preview-title">
+      <section id="preview-investigation" aria-labelledby="preview-title" data-mass hidden>
         <h2 id="preview-title">Preview the investigation</h2>
         <p id="preview-help" class="subtle">
           See the engine's look-back for the fictional mass-v3 sample without
@@ -112,8 +112,8 @@
               The Jira group name, not its ID. Case and surrounding spaces are
               ignored. When set, only members of
               this group can approve releases and onsets, and a misspelled name
-              refuses every approval. Leave blank for the one-person sample
-              walkthrough. Membership is not re-checked after approval.
+              refuses every approval.<span data-mass hidden> Leave blank for the one-person sample
+              walkthrough.</span> Membership is not re-checked after approval.
               A saved onset whose approval group differs from the current setting
               stops narrowing the suspect window. Lots are assessed against the
               unnarrowed suspect window. Clearing the QA group also makes an
@@ -159,8 +159,10 @@
           </p>
           <div class="actions">
             <button id="save" type="submit">Save settings</button>
+            <button id="check-workflow" type="button">Check release workflow</button>
             <button
               id="prepare-walkthrough"
+              data-mass hidden
               class="primary"
               type="button"
               aria-describedby="setup-rail-help"
@@ -168,11 +170,11 @@
               Run guided setup
             </button>
           </div>
-          <p id="setup-rail-help" class="subtle">
+          <p id="setup-rail-help" class="subtle" data-mass hidden>
             Runs these steps in order with the fictional mass-v3 sample and
             stops at the first one that needs attention.
-          </p>
-          <ol id="setup-rail" class="steps" aria-label="Guided setup steps">
+           You can check the workflow before saving. Running guided setup checks it before making changes.</p>
+          <ol id="setup-rail" class="steps" aria-label="Guided setup steps" data-mass hidden>
             <li>Save settings: <span class="rail-state">Not started</span></li>
             <li>
               Create mass-v3 sample &amp; fictional hold:
@@ -228,7 +230,7 @@
       </section>
       <section id="start-here" aria-labelledby="start-title">
         <h2 id="start-title">Start here</h2>
-        <details id="start-here-guide">
+        <details id="start-here-guide" data-mass hidden>
           <summary>Step-by-step guide (8 steps)</summary>
         <ol class="steps">
           <li>
@@ -301,14 +303,14 @@
           </li>
         </ol>
         </details>
-        <p>
+        <p id="record-help">
           To record a new failure, open Lab in the saved space, select a
           calibration, set Result to Fail and save. You can also move its work
           item to an existing Failed status. In Lab, open the calibration you
           just failed using its Open button, then open its Look-back panel.
           Use Explore onset to compare model assumptions and select a
           measurement to inspect the arithmetic.
-          After the numbered path, you can edit a value in Lab and save to
+          You can edit a value in Lab and save to
           update the panel; use Refresh if live updates are unavailable.
         </p>
         <button id="self-test" type="button" disabled>Self-test</button>
@@ -334,13 +336,16 @@
         <p>
           Install the second-person check on every transition to the saved
           release statuses in this space's selected workflow. Existing workflow
-          rules are preserved. Finish optional sample setup before using
+          rules are preserved.<span data-mass hidden> Finish optional sample setup before using
           Verify on held sample lot to record Jira refusal and unchanged
-          status. Workflow protection remains unverified until that check passes.
+          status.</span> Workflow protection remains unverified<span data-mass hidden> until that check passes</span>.
         </p>
         <button id="install-gate" type="button" disabled>
           Install release gate
         </button>
+        <p id="gate-verification-help" data-mass hidden>This check attempts release on the fictional held sample lot. Run it before approving that lot. Jira must refuse release and leave its status unchanged to verify workflow protection.</p>
+        <button id="verify-gate" type="button" aria-describedby="gate-verification-help" data-mass hidden>Verify on held sample lot</button>
+        <p id="gate-protection" role="status" aria-live="polite"></p>
         <details>
           <summary>Manual workflow setup</summary>
           <ol class="steps">

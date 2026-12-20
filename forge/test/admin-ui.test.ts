@@ -1318,7 +1318,7 @@ test("Self-test lists the computed reference-row agreement first", async () => {
   const message = (matched: number) =>
     `${matched} of 71 reference rows match. Computed now.`;
   let matched = 71;
-  const f = await fixture(true, undefined, {}, undefined, (name) =>
+  const f = await fixture(true, undefined, {}, { count: 16, ready: true, id: "mass-v3" }, (name) =>
     name === "selfTest"
       ? {
           ok: true,
@@ -2091,7 +2091,7 @@ test("Configure disclosure toggles meet the 24 px target above 480 px and previe
   const lotsHash = css.match(/\.lots-table \.hash\s*\{([^}]*)\}/);
   assert.ok(lotsHash && /overflow-wrap:\s*anywhere/.test(lotsHash[1]), "evidence hashes inside the lots table still wrap anywhere");
   assert.ok(css.indexOf(".lots-table .hash") > css.indexOf(".lots-table td {", css.indexOf(".lots-table th,")), "the hash rule comes after the lots table cell rule");
-  const f = await fixture(true);
+  const f = await fixture(true, undefined, {}, { count: 16, ready: true, id: "mass-v3" });
   (f.document.getElementById("preview-investigation-button") as HTMLButtonElement).click();
   await f.settled();
   const lots = f.document.querySelector("#preview-lots")!;
@@ -2203,7 +2203,7 @@ test("stale settings show Reload from both save entry points and do not resubmit
     const saved: Record<string, unknown> = {};
     const extra = { settingsVersion: stale };
     const payloads: unknown[] = [];
-    const f = await fixture(true, undefined, saved, undefined, (name, payload) => {
+    const f = await fixture(true, undefined, saved, { count: 16, ready: true, id: "mass-v3" }, (name, payload) => {
       if (name !== "saveSettings") return;
       payloads.push(structuredClone(payload));
       return (payload as { settingsVersion: string }).settingsVersion === current
@@ -2252,7 +2252,7 @@ test("saved optional settings are restored into Configure on a fresh load", asyn
 
 test("invalid optional status lists are refused by both Save settings and the setup rail", async () => {
   const payloads: unknown[] = [];
-  const f = await fixture(true, undefined, {}, undefined, (name, payload) => {
+  const f = await fixture(true, undefined, {}, { count: 16, ready: true, id: "mass-v3" }, (name, payload) => {
     if (name === "saveSettings") {
       payloads.push(payload);
       return { ok: true, value: { message: "Settings saved." } };
@@ -2494,7 +2494,7 @@ test("the Teamwork Graph probe waits for a ready sample in Jira records mode", a
 });
 
 test("Preview the investigation shows the engine's sample look-back before setup, labelled as fictional and not enforcing release", async () => {
-  const f = await fixture(false);
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
   const button = f.document.getElementById("preview-investigation-button") as HTMLButtonElement;
   const report = f.document.getElementById("preview-report") as HTMLDivElement;
   assert.equal(button.textContent!.trim(), "Preview the investigation");
@@ -2604,7 +2604,7 @@ test("Preview the investigation renders resolver text without executing markup",
   payload.correction.exchange = [injected, injected];
   payload.correction.report.customers = [{ customer: injected, lots: ["GP-26Q3"] }];
   payload.correction.report.hash = injected;
-  const f = await fixture(true, undefined, {}, undefined, (name) =>
+  const f = await fixture(true, undefined, {}, { count: 16, ready: true, id: "mass-v3" }, (name) =>
     name === "previewInvestigation" ? { ok: true, value: payload } : undefined,
   );
   (f.document.getElementById("preview-investigation-button") as HTMLButtonElement).click();
@@ -2625,7 +2625,7 @@ test("Preview the investigation renders resolver text without executing markup",
 });
 
 test("Try the correction toggles between the before view and a side-by-side fictional before and after comparison", async () => {
-  const f = await fixture(false);
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
   const previewButton = f.document.getElementById("preview-investigation-button") as HTMLButtonElement;
   const report = f.document.getElementById("preview-report") as HTMLDivElement;
   previewButton.click();
@@ -2733,7 +2733,7 @@ test("Try the correction toggles between the before view and a side-by-side fict
 });
 
 test("Preview the correction reaches the unchanged-totals insight in one click from first open and leads with What changes", async () => {
-  const f = await fixture(false);
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
   const button = f.document.getElementById("preview-correction-button") as HTMLButtonElement;
   const report = f.document.getElementById("preview-report") as HTMLDivElement;
   assert.equal(button.textContent!.trim(), "Preview the correction");
@@ -2810,7 +2810,7 @@ test("Try the correction keeps a customer name containing a comma in one sentenc
     for (const group of report.customers)
       if (group.customer === "Fictional Customer B") group.customer = renamed;
   }
-  const f = await fixture(true, undefined, {}, undefined, (name) =>
+  const f = await fixture(true, undefined, {}, { count: 16, ready: true, id: "mass-v3" }, (name) =>
     name === "previewInvestigation" ? { ok: true, value: payload } : undefined,
   );
   (f.document.getElementById("preview-investigation-button") as HTMLButtonElement).click();
@@ -2870,4 +2870,194 @@ test("Try the correction works when the release workflow preflight refuses setup
     [],
   );
   assert.equal(f.calls.filter((name) => name === "previewInvestigation").length, 1);
+});
+
+function assertThermalConfigure(f: Awaited<ReturnType<typeof fixture>>) {
+  const { document } = f;
+  for (const id of [
+    "preview-investigation", "preview-investigation-button", "preview-correction-button",
+    "prepare-walkthrough", "setup-rail-help", "setup-rail", "start-here-guide",
+    "verify-gate", "gate-verification-help",
+  ]) {
+    assert.ok(document.getElementById(id)?.closest("[hidden]"), id);
+  }
+  const visible = document.body.cloneNode(true) as HTMLElement;
+  for (const hidden of visible.querySelectorAll("[hidden]")) hidden.remove();
+  assert.doesNotMatch(visible.textContent!, /mass-v3|GP-26Q4|14 July|one-person sample|numbered path|Verify on held sample lot/i);
+  assert.match(visible.textContent!, /Manual workflow setup/);
+  assert.match(visible.textContent!, /misspelled name\s+refuses every approval/);
+  assert.match(visible.textContent!, /unverified/i);
+  for (const id of ["save", "check-workflow", "install-gate", "self-test"]) {
+    const button = document.getElementById(id) as HTMLButtonElement;
+    assert.ok(!button.closest("[hidden]"), id);
+    assert.equal(button.disabled, false, id);
+  }
+  assert.equal(document.getElementById("check-workflow")!.hasAttribute("aria-describedby"), false);
+}
+
+const thermalSamples = (["mass-v3", "mass-v2", "thermal"] as const).map(
+  (id) => ({ id, name: SAMPLES[id].name }),
+);
+
+test("Configure follows the empty-site thermal choice and clears the previous mass preview", async () => {
+  const payloads: unknown[] = [];
+  const f = await fixture(true, undefined, {}, { count: 0, ready: false, id: "mass-v3" }, (name, payload) => {
+    if (name === "saveSettings") return { ok: true, value: { message: "Saved." } };
+    if (name === "createSample") {
+      payloads.push(payload);
+      return { ok: true, value: { done: true, message: "Created." } };
+    }
+  }, undefined, { samples: thermalSamples });
+  const button = (id: string) => f.document.getElementById(id) as HTMLButtonElement;
+  button("preview-correction-button").click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Correction preview on/);
+  const choice = f.document.getElementById("sample-choice") as HTMLSelectElement;
+  choice.value = "thermal";
+  choice.dispatchEvent(new f.dom.window.Event("change"));
+  assertThermalConfigure(f);
+  assert.equal(f.status.textContent, "");
+  assert.equal(f.document.getElementById("preview-report")?.childElementCount, 0);
+  const calls = f.calls.slice();
+  for (const id of ["prepare-walkthrough", "preview-investigation-button", "preview-correction-button", "verify-gate"])
+    button(id).dispatchEvent(new f.dom.window.Event("click"));
+  assert.deepEqual(f.calls, calls);
+  button("check-workflow").click();
+  await f.settled();
+  assert.equal(f.calls.at(-1), "preflightWorkflow");
+  button("save").click();
+  await f.settled();
+  assert.equal(choice.value, "thermal");
+  assertThermalConfigure(f);
+  button("create").click();
+  await f.settled();
+  assert.deepEqual(payloads.map((payload) => ({ ...(payload as object) })), [{ sample: "thermal", projectId: "1" }]);
+  choice.value = "mass-v3";
+  choice.dispatchEvent(new f.dom.window.Event("change"));
+  assert.equal(button("prepare-walkthrough").hidden, false);
+  assert.equal(f.document.getElementById("check-workflow")!.getAttribute("aria-describedby"), "setup-rail-help");
+  button("preview-correction-button").click();
+  await f.settled();
+  assert.equal(f.calls.filter((name) => name === "previewInvestigation").length, 2);
+});
+
+for (const sample of [
+  { count: 0, ready: false, creating: true, id: "thermal", operation: "thermal-op" },
+  { count: 3, ready: false, id: "thermal" },
+  { count: 0, ready: false, resetRequired: true, id: "thermal" },
+  { count: 13, ready: true, id: "thermal" },
+  { count: 0, ready: false, resetting: true, id: "thermal", resetOperation: "thermal-reset" },
+]) {
+  test(`Configure uses the persisted thermal identity with the picker option switched off (${JSON.stringify(sample)})`, async () => {
+    const f = await fixture(true, undefined, {}, sample, undefined, undefined, {
+      samples: SELECTABLE_SAMPLES.filter((id) => id !== "thermal").map((id) => ({ id, name: SAMPLES[id].name })),
+    });
+    assertThermalConfigure(f);
+    const choice = f.document.getElementById("sample-choice") as HTMLSelectElement;
+    assert.equal(choice.value, "");
+    assert.equal(choice.disabled, true);
+    assert.equal(f.calls.includes("createSample"), false);
+  });
+}
+
+test("Configure resumes a saved thermal Create without mass-v3 setup", async () => {
+  const sample = { count: 0, ready: false, creating: true, id: "thermal", operation: "thermal-op" };
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name !== "createSample") return;
+    assert.deepEqual({ ...(payload as object) }, { operation: "thermal-op" });
+    Object.assign(sample, { count: 13, ready: true, creating: false, operation: undefined });
+    return { ok: true, value: { done: true, message: "Created." } };
+  }, undefined, { samples: thermalSamples });
+  assert.equal(f.calls.filter((name) => name === "createSample").length, 1);
+  assertThermalConfigure(f);
+});
+
+test("thermal Self-test separates the build check from sample evidence and keeps coverage and failures", async () => {
+  let agree = true;
+  const f = await fixture(true, undefined, {}, { count: 13, ready: true, id: "thermal" }, (name) => {
+    if (name !== "selfTest") return;
+    return {
+      ok: true,
+      value: {
+        ok: agree, sampleReady: true, checks: [],
+        reference: {
+          name: "Reference arithmetic",
+          ok: agree,
+          message: agree ? "71 of 71 reference rows match. This build recomputed mass-v3." : "70 of 71 reference rows match. Reinstall and retry.",
+        },
+        optional: [{
+          name: "Workflow protection", ok: false, checked: true,
+          message: "Workflow protection is unverified. Run guided setup (install) again to record the release status ids.",
+        }],
+      },
+    };
+  });
+  f.button.click();
+  await f.settled();
+  assert.match(f.results.textContent!, /Reference arithmetic: passed/);
+  assert.doesNotMatch(f.results.textContent!, /71|mass-v3/);
+  for (const id of ["optional-results", "gate-protection"]) {
+    const text = f.document.getElementById(id)!.textContent!;
+    assert.match(text, /unverified.*Install release gate/);
+    assert.doesNotMatch(text, /guided setup/);
+  }
+  agree = false;
+  f.button.click();
+  await f.settled();
+  assert.match(f.results.textContent!, /needs attention.*70 of 71 reference rows match. Reinstall and retry/);
+});
+
+test("resetting a thermal site restores mass-v3 guided setup through all four Done states", async () => {
+  const sample = { count: 13, ready: true, id: "thermal", generation: "thermal-gen" };
+  const f = await fixture(true, undefined, {}, sample, (name, payload) => {
+    if (name === "resetSample") {
+      assert.deepEqual({ ...(payload as object) }, { confirmation: "RESET", generation: "thermal-gen" });
+      Object.assign(sample, { count: 0, ready: false, id: "mass-v3", generation: "" });
+      return { ok: true, value: { done: true, message: "Reset." } };
+    }
+    if (name === "createSample") {
+      assert.deepEqual({ ...(payload as object) }, { sample: "mass-v3", projectId: "1" });
+      Object.assign(sample, { count: 18, ready: true, generation: "mass-gen" });
+      return { ok: true, value: { done: true, message: "Created." } };
+    }
+    if (name === "installReleaseGate")
+      return { ok: true, value: { installed: true, transitionCount: 1, message: "Installed." } };
+    if (name === "verifyReleaseGate") return verifiedReply;
+  });
+  assertThermalConfigure(f);
+  const confirmation = f.document.getElementById("confirmation") as HTMLInputElement;
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(new f.dom.window.Event("input"));
+  (f.document.getElementById("reset") as HTMLButtonElement).click();
+  await f.settled();
+  const r = rail(f);
+  assert.equal(r.prepare.hidden, false);
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  assert.deepEqual(r.resolvers(), ["createSample", "installReleaseGate", "verifyReleaseGate"]);
+});
+
+test("retrying a failed bootstrap keeps mass-v3 sections hidden while saved thermal loads", async () => {
+  let bootstrapCalls = 0;
+  let finishBootstrap!: () => void;
+  const waiting = new Promise<void>((resolve) => { finishBootstrap = resolve; });
+  const f = await fixture(true, undefined, {}, { count: 13, ready: true, id: "thermal" }, async (name) => {
+    if (name !== "bootstrap") return;
+    if (++bootstrapCalls === 1) return { ok: false, error: "Settings unavailable." };
+    await waiting;
+  });
+  const preview = f.document.getElementById("preview-investigation")!;
+  const prepare = f.document.getElementById("prepare-walkthrough")!;
+  assert.equal(preview.hidden, false, "preview is available after the failed load");
+  try {
+    (f.document.getElementById("retry") as HTMLButtonElement).click();
+    assert.equal(bootstrapCalls, 2);
+    assert.equal(preview.hidden, true, "preview must wait for the retried bootstrap");
+    assert.equal(prepare.hidden, true, "guided setup must wait for the retried bootstrap");
+  } finally {
+    finishBootstrap();
+    await f.settled();
+  }
+  assertThermalConfigure(f);
 });
