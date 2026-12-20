@@ -2386,6 +2386,65 @@ test("an invalid hidden status opens Configure and focuses the field before any 
   assert.ok(f.document.activeElement === type, "a later hidden error does not steal focus");
 });
 
+for (const [id, resolver] of [
+  ["save", "saveSettings"],
+  ["check-workflow", "preflightWorkflow"],
+  ["prepare-walkthrough", "preflightWorkflow"],
+]) {
+  test(`Retry after ${id} opens Configure and focuses a newly invalid hidden status without sending requests`, async () => {
+    const message = "The action failed. Retry the action.";
+    const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3" },
+      (name) => name === resolver ? { ok: false, error: message } : undefined);
+    const s = settingsPayloads(f, []);
+    const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+    assert.ok(advanced);
+    advanced.open = true;
+    s.edit(s.additional, "Shipped");
+    advanced.open = false;
+
+    const before = f.calls.length;
+    (f.document.getElementById(id) as HTMLButtonElement).click();
+    await f.settled();
+    assert.deepEqual(f.calls.slice(before), [resolver]);
+    assert.equal(f.document.getElementById("error")!.textContent, message);
+    assert.equal(advanced.open, false);
+
+    s.edit(s.release, "Shipped");
+    const retry = f.document.getElementById("retry") as HTMLButtonElement;
+    assert.equal(retry.textContent, "Retry");
+    retry.click();
+    await f.settled();
+    assert.deepEqual(f.calls.slice(before), [resolver]);
+    assert.equal(advanced.open, true);
+    assert.ok(f.document.activeElement === s.additional);
+  });
+}
+
+test("guided setup Retry still reloads after uncertain verification when the draft is invalid", async () => {
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3" }, (name) => {
+    if (name === "installReleaseGate")
+      return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate installed." } };
+    if (name === "verifyReleaseGate")
+      return { ok: false, error: "Transition outcome unavailable. Inspect the fictional lot." };
+  });
+  const s = settingsPayloads(f, []);
+  const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+  assert.ok(advanced);
+  (f.document.getElementById("prepare-walkthrough") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(f.document.getElementById("error")!.textContent!, /Transition outcome unavailable/);
+
+  advanced.open = true;
+  s.edit(s.additional, "Shipped");
+  advanced.open = false;
+  s.edit(s.release, "Shipped");
+  assert.equal(s.additional.validity.valid, false);
+  const before = f.calls.length;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.deepEqual(f.calls.slice(before), ["bootstrap"]);
+});
+
 test("a saved policy or comment choice opens the Configure disclosure", async () => {
   for (const saved of [{ policy: "linear" }, { writeBack: "none" }]) {
     const f = await fixture(true, undefined, saved);

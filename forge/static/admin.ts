@@ -617,8 +617,9 @@ async function action(
   work: () => Promise<void>,
   pending: string,
   focus?: () => HTMLButtonElement,
+  validate?: () => boolean,
 ): Promise<void> {
-  if (busy) return;
+  if (busy || (validate && !validate())) return;
   busy = true;
   problem.hidden = true;
   status.textContent = pending;
@@ -642,7 +643,7 @@ async function action(
     retry.textContent = reloadOnly ? "Reload" : "Retry";
     retryAction = reloadOnly
       ? () => action(() => load(true), "Reloading lab settings…", () => saveButton)
-      : () => action(work, pending, focus);
+      : () => action(work, pending, focus, validate);
     errorText.setAttribute("tabindex", "-1");
     errorText.focus();
   } finally {
@@ -694,11 +695,13 @@ async function preflightWorkflow(): Promise<string> {
   if (result.compatible !== true) throw new Error(result.message);
   return result.message;
 }
+function validWorkflowDraft(): boolean {
+  return form.reportValidity() && !!project.value;
+}
 checkWorkflow.addEventListener("click", () => {
-  if (!form.reportValidity() || !project.value) return;
   void action(async () => {
     status.textContent = await preflightWorkflow();
-  }, "Checking the release workflow…", () => checkWorkflow);
+  }, "Checking the release workflow…", () => checkWorkflow, validWorkflowDraft);
 });
 async function save(): Promise<string> {
   clearSelfTest();
@@ -712,10 +715,10 @@ async function save(): Promise<string> {
 }
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!form.reportValidity()) return;
   void action(async () => {
     status.textContent = await save();
-  }, "Saving settings…", () => openInvestigation.hidden ? create : openInvestigation);
+  }, "Saving settings…", () => openInvestigation.hidden ? create : openInvestigation,
+  () => form.reportValidity());
 });
 
 function progress(
@@ -865,7 +868,7 @@ verifyGate.addEventListener("click", () => {
   }, "Checking the held sample lot's release transition…");
 });
 prepare.addEventListener("click", () => {
-  if (prepare.hidden || !form.reportValidity() || !project.value) return;
+  if (prepare.hidden) return;
   let step = 0;
   let verifyAttempted = false;
   const begin = (index: number) => {
@@ -942,7 +945,8 @@ prepare.addEventListener("click", () => {
     } finally {
       railRunning = false;
     }
-  }, "Running guided setup…", () => (setupVerified && !openFailure.hidden ? openFailure : prepare));
+  }, "Running guided setup…", () => (setupVerified && !openFailure.hidden ? openFailure : prepare),
+  () => verifyAttempted || (!prepare.hidden && validWorkflowDraft()));
 });
 selfTest.addEventListener("click", () => {
   void action(async () => {
