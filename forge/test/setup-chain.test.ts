@@ -3804,6 +3804,121 @@ test("second run: an event item with a conflicting record identity label is excl
   assert.equal(reply.error!.includes(malformed.key), false);
 });
 
+async function setupOnlyWorld(
+  options: WorldOptions = SECOND_RUN_OPTIONS,
+): Promise<World> {
+  const world = createWorld({ ...options });
+  await configuredForCreate(world);
+  let created = await world.invokeAdmin("createSample", {
+    sample: "mass-v3",
+    projectId: options.projectId,
+  });
+  assert.equal(created.ok, true, created.error);
+  while (created.value && created.value.done !== true) {
+    const operation = created.value.operation;
+    assert.equal(typeof operation, "string");
+    created = await world.invokeAdmin("createSample", { operation });
+    assert.equal(created.ok, true, created.error);
+  }
+  assert.equal(sampleIssues(world).length, 22);
+  return world;
+}
+
+function eventSampleIssue(world: World, eventId: string): FakeIssue {
+  const found = sampleIssues(world).find((issue) => {
+    const value = issue._props.get("asfound-event");
+    return (
+      value !== null &&
+      typeof value === "object" &&
+      (value as { id?: unknown }).id === eventId
+    );
+  });
+  assert.ok(found, `the earlier setup created event ${eventId}`);
+  return found;
+}
+
+function firstSampleKey(world: World): string {
+  const first = sampleIssues(world)[0];
+  assert.ok(first, "the earlier setup created sample items");
+  return first.key;
+}
+
+test("second run: Create excludes a swapped event payload from the earlier-installation count and example", async () => {
+  const first = await setupOnlyWorld();
+  const maintenance = eventSampleIssue(first, "EV-0512-MAINT");
+  const tag = eventSampleIssue(first, "EV-0714-TAG");
+  assert.notEqual(maintenance.id, tag.id);
+  maintenance._props.set(
+    "asfound-event",
+    structuredClone(tag._props.get("asfound-event")),
+  );
+  const exampleKey = firstSampleKey(first);
+  assert.notEqual(exampleKey, maintenance.key);
+  const before = snapshotSampleIssues(first);
+  const second = createWorld({ ...SECOND_RUN_OPTIONS }, first.state);
+  const marker = second.calls.length;
+  const reply = await attemptCreate(second);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, `${earlierStopMessage(21, exampleKey)}${ambiguousNote(1)}`);
+  assert.equal(reply.error!.includes(maintenance.key), false);
+  assert.deepEqual(snapshotSampleIssues(second), before);
+  assert.deepEqual(issueOrWorkflowWrites(second.calls.slice(marker)), []);
+});
+
+test("second run: Create asks for inspection only for an isolated foreign event item", async () => {
+  const first = await setupOnlyWorld();
+  const maintenance = eventSampleIssue(first, "EV-0512-MAINT");
+  const tag = eventSampleIssue(first, "EV-0714-TAG");
+  maintenance._props.set(
+    "asfound-event",
+    structuredClone(tag._props.get("asfound-event")),
+  );
+  const isolatedId = maintenance.id;
+  const isolatedKey = maintenance.key;
+  for (const issue of sampleIssues(first))
+    if (issue.id !== isolatedId) first.state.issues.delete(issue.id);
+  assert.deepEqual(
+    sampleIssues(first).map((issue) => issue.id),
+    [isolatedId],
+    "only the swapped event item remains",
+  );
+  const before = snapshotSampleIssues(first);
+  const second = createWorld({ ...SECOND_RUN_OPTIONS }, first.state);
+  const marker = second.calls.length;
+  const reply = await attemptCreate(second);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, ambiguousStopMessage(1, isolatedKey));
+  assert.equal(reply.error!.includes("Delete"), false);
+  assert.deepEqual(snapshotSampleIssues(second), before);
+  assert.deepEqual(issueOrWorkflowWrites(second.calls.slice(marker)), []);
+});
+
+test("second run: Create excludes a duplicated event identity from the earlier-installation count and example", async () => {
+  const first = await setupOnlyWorld();
+  const original = eventSampleIssue(first, "EV-0512-MAINT");
+  const duplicate = await craftSampleItem(first, {
+    labels: original.fields.labels.filter((label) => label !== "asfound-sample-v1"),
+    properties: [
+      {
+        key: "asfound-event",
+        value: structuredClone(original._props.get("asfound-event")),
+      },
+    ],
+  });
+  assert.equal(sampleIssues(first).length, 23);
+  const exampleKey = firstSampleKey(first);
+  assert.notEqual(exampleKey, duplicate.key);
+  const before = snapshotSampleIssues(first);
+  const second = createWorld({ ...SECOND_RUN_OPTIONS }, first.state);
+  const marker = second.calls.length;
+  const reply = await attemptCreate(second);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, `${earlierStopMessage(22, exampleKey)}${ambiguousNote(1)}`);
+  assert.equal(reply.error!.includes(duplicate.key), false);
+  assert.deepEqual(snapshotSampleIssues(second), before);
+  assert.deepEqual(issueOrWorkflowWrites(second.calls.slice(marker)), []);
+});
+
 test("judging clock keeps step 1 and the gate unchanged at both window edges", { timeout: 120_000 }, async () => {
   const answers: ClockAnswer[] = [];
   for (const date of CLOCK_DATES) {

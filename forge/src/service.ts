@@ -37,8 +37,11 @@ import {
   PRIVATE_LOT_CUSTOMER,
   SAMPLE_LABEL,
   CHECK_PROPOSAL_LABEL,
+  eventSetupMirror,
   sampleEventProperty,
+  verifiedEventIssue,
   normalizeJiraGroupName,
+  type EventSetup,
   type JiraIssue,
 } from "./jira.ts";
 import {
@@ -1503,11 +1506,16 @@ export class LabService {
   ): Promise<string | undefined> {
     const unknown = await this.jira.findSampleItems(settings.projectId);
     if (!unknown.length) return undefined;
+    const eventSetups: EventSetup[] = [];
+    for (const issue of unknown) {
+      const setup = eventSetupMirror(issue, settings.projectId);
+      if (setup) eventSetups.push(setup);
+    }
     const blocking: { issue: JiraIssue; stateful: boolean }[] = [];
     const ambiguous: JiraIssue[] = [];
     for (const issue of unknown) {
       const keys = await this.jira.propertyKeys(issue.id);
-      const verdict = this.classifySampleItem(issue, keys, settings);
+      const verdict = this.classifySampleItem(issue, keys, settings, eventSetups);
       if (verdict === "notice") continue;
       if (verdict === "ambiguous") {
         ambiguous.push(issue);
@@ -1533,6 +1541,7 @@ export class LabService {
     issue: JiraIssue,
     keys: readonly string[],
     settings: SiteSettings,
+    eventSetups: readonly EventSetup[],
   ): { stateful: boolean } | "notice" | "ambiguous" {
     const labels = issue.fields.labels;
     const properties = issue.properties ?? {};
@@ -1641,7 +1650,8 @@ export class LabService {
         !hasLookback &&
         !hasContainment &&
         !hasEventSetup &&
-        !hasCheckProposal
+        !hasCheckProposal &&
+        verifiedEventIssue(issue, eventSetups)
       )
         return { stateful: true };
       return "ambiguous";

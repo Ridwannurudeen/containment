@@ -92,7 +92,7 @@ function recordProperty(record: LabRecord): LabRecord {
     : record;
 }
 
-interface EventSetupEntry {
+export interface EventSetupEntry {
   event: SampleEvent;
   label: string;
   pending: boolean;
@@ -101,7 +101,7 @@ interface EventSetupEntry {
   recovered?: true;
 }
 
-interface EventSetup {
+export interface EventSetup {
   version: 1;
   standardIssueId: string;
   projectId: string;
@@ -293,27 +293,66 @@ function storedEventSetup(
   };
 }
 
+function eventOwnershipMatches(
+  issue: JiraIssue,
+  setup: EventSetup,
+  entry: EventSetupEntry,
+): boolean {
+  return (
+    issue.id !== setup.standardIssueId &&
+    (entry.issueId === undefined || issue.id === entry.issueId) &&
+    issue.properties?.asfound === undefined &&
+    issue.fields.project.id === setup.projectId &&
+    issue.fields.labels.includes(SAMPLE_LABEL) &&
+    issue.fields.labels.includes("asfound-event") &&
+    issue.fields.labels.includes(entry.label) &&
+    isDeepStrictEqual(issue.properties?.["asfound-event"], {
+      version: 1,
+      ...entry.event,
+    })
+  );
+}
+
 function assertEventOwnership(
   issue: JiraIssue,
   setup: EventSetup,
   entry: EventSetupEntry,
 ): void {
-  if (
-    issue.id === setup.standardIssueId ||
-    (entry.issueId !== undefined && issue.id !== entry.issueId) ||
-    issue.properties?.asfound !== undefined ||
-    issue.fields.project.id !== setup.projectId ||
-    !issue.fields.labels.includes(SAMPLE_LABEL) ||
-    !issue.fields.labels.includes("asfound-event") ||
-    !issue.fields.labels.includes(entry.label) ||
-    !isDeepStrictEqual(issue.properties?.["asfound-event"], {
-      version: 1,
-      ...entry.event,
-    })
-  )
+  if (!eventOwnershipMatches(issue, setup, entry))
     throw new Error(
       "The sample event work item no longer identifies this owned event.",
     );
+}
+
+export function eventSetupMirror(
+  standard: JiraIssue,
+  projectId: string,
+): EventSetup | undefined {
+  const input = standard.properties?.["asfound-event-setup"];
+  if (input === undefined) return undefined;
+  try {
+    return eventSetup(standard, projectId, input);
+  } catch {
+    // A malformed mirror cannot verify any event identity.
+    return undefined;
+  }
+}
+
+export function verifiedEventIssue(
+  issue: JiraIssue,
+  setups: readonly EventSetup[],
+): boolean {
+  let matches = 0;
+  for (const setup of setups)
+    for (const entry of setup.events)
+      if (
+        !entry.pending &&
+        !entry.removed &&
+        entry.issueId !== undefined &&
+        eventOwnershipMatches(issue, setup, entry)
+      )
+        matches += 1;
+  return matches === 1;
 }
 
 export class JiraError extends Error {
