@@ -348,14 +348,67 @@ test("first open collapses the Start here guide, hides the release gate, gates S
   assert.equal(f.calls.includes("selfTest"), false, "a first-open click does not run Self-test");
   assert.equal(f.results.hidden, true);
   assert.equal(doc.getElementById("problem")!.hidden, true);
-  const primary = [...doc.querySelectorAll("button.primary")].filter((b) => !b.closest("[hidden]"));
   assert.deepEqual(
-    primary.map((b) => b.id),
+    primaryActions(f),
     ["prepare-walkthrough"],
     "the guided setup action is the single primary action on first open",
   );
   assert.equal((doc.getElementById("save") as HTMLButtonElement).classList.contains("primary"), false);
   assert.equal((doc.getElementById("create") as HTMLButtonElement).classList.contains("primary"), false);
+});
+
+function primaryActions(f: Awaited<ReturnType<typeof fixture>>): string[] {
+  return [...f.document.querySelectorAll("button.primary")]
+    .filter((button) => !button.closest("[hidden]"))
+    .map((button) => button.id);
+}
+
+test("admin footer includes relative Privacy and Terms placeholders", async () => {
+  const f = await fixture(false);
+  assert.deepEqual(
+    [...f.document.querySelectorAll("footer a[href]")].map((link) => [
+      link.textContent,
+      link.getAttribute("href"),
+    ]),
+    [["Privacy", "./privacy.html"], ["Terms", "./terms.html"]],
+  );
+});
+
+test("guided setup offers fresh-space recovery advice", async () => {
+  const f = await fixture(false);
+  assert.match(f.document.getElementById("setup-rail-help")!.textContent!, /If setup stalls, use a fresh space\./);
+});
+
+test("a ready mass-v3 sample keeps one primary until Jira refusal is verified", async () => {
+  let verified = false;
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3" }, (name) => {
+    if (name === "installReleaseGate")
+      return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured." } };
+    if (name === "verifyReleaseGate")
+      return verified ? verifiedReply : { ok: true, value: { verified: false, message: "Workflow protection is unverified." } };
+  });
+  const r = rail(f);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  verified = true;
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+  assert.ok(f.document.activeElement === r.openFailure);
+
+  const release = f.document.getElementById("release-status") as HTMLInputElement;
+  release.value = "Dispatch";
+  release.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+});
+
+test("alternative sample paths retain a single primary action", async () => {
+  const ready = await fixture(true);
+  assert.deepEqual(primaryActions(ready), ["open-investigation"]);
+  const empty = await fixture(false, undefined, {}, { count: 0, ready: false }, undefined, undefined, { defaultSample: "thermal" });
+  assert.deepEqual(primaryActions(empty), ["save"]);
 });
 
 test("saved settings without a sample reveal the release gate with Install enabled and Verify disabled", async () => {
@@ -803,9 +856,11 @@ test("reopened Setup points an administrator to the saved refusal after sample a
   const protection = f.document.getElementById("gate-protection")!;
   assert.match(protection.textContent!, /Run Self-test.*recorded Jira refusal/i);
   assert.doesNotMatch(protection.textContent!, /install/i);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
   f.button.click();
   await f.settled();
   assert.equal(protection.textContent, receipt);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
   f.mutation.run = async (name) => {
     assert.equal(name, "runLookBack");
     return { ok: true, value: { counts: previewValue.report.counts, policy: "step", hash: previewValue.report.hash } };
@@ -816,8 +871,29 @@ test("reopened Setup points an administrator to the saved refusal after sample a
   f.button.click();
   await f.settled();
   assert.equal(protection.textContent, receipt);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
   assert.equal(f.calls.filter((name) => name === "selfTest").length, 2);
   assert.equal(f.calls.includes("verifyReleaseGate"), false);
+});
+
+test("Self-test cannot promote a saved refusal after settings change during its refresh", async () => {
+  const extra = { settingsVersion: "a".repeat(64) };
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3" }, (name) => {
+    if (name !== "selfTest") return;
+    extra.settingsVersion = "b".repeat(64);
+    return {
+      ok: true,
+      value: {
+        ok: true, sampleReady: true, checks: [], reference: passedReference,
+        optional: [{ name: "Workflow protection", ok: true, checked: true, message: "Prior verified refusal." }],
+      },
+    };
+  }, undefined, extra);
+  f.button.click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Settings changed.*run Self-test again/i);
+  assert.doesNotMatch(f.document.getElementById("gate-protection")!.textContent!, /Prior verified refusal/);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
 });
 
 test("saved settings are restored rather than preselected", async () => {
@@ -3673,7 +3749,9 @@ for (const configured of [false, true]) {
     ["#setup-rail-help", [`
             Runs these steps in order with the fictional mass-v3 sample and
             stops at the first one that needs attention.
-          `, ` You can check the workflow before saving. Running guided setup checks it before making changes.`]],
+          `, ` You can check the workflow before saving. Running guided setup checks it before making changes.
+            If setup stalls, use a fresh space.
+          `]],
     ["#gate-title + p", [`
           Install the second-person check on every transition to the saved
           release statuses in this space's selected workflow. Existing workflow

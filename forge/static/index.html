@@ -220,7 +220,9 @@
           <p id="setup-rail-help" class="subtle" data-mass hidden>
             Runs these steps in order with the fictional mass-v3 sample and
             stops at the first one that needs attention.
-          <br> You can check the workflow before saving. Running guided setup checks it before making changes.</p>
+          <br> You can check the workflow before saving. Running guided setup checks it before making changes.
+            If setup stalls, use a fresh space.
+          </p>
           <ol id="setup-rail" class="steps" aria-label="Guided setup steps" data-mass hidden>
             <li>Save settings: <span class="rail-state">Not started</span></li>
             <li>
@@ -245,7 +247,7 @@
           <select id="sample-choice" disabled></select>
         </div>
         <div class="actions">
-          <button id="open-investigation" class="primary" type="button" hidden>
+          <button id="open-investigation" type="button" hidden>
             Open investigation
           </button>
           <button id="create" type="button" disabled>Create sample lab</button>
@@ -435,9 +437,15 @@
         </p>
         <ul id="conflict-list" class="steps"></ul>
       </section>
-      <p class="evidence">
-        Computed evidence; disposition by a qualified person.
-      </p>
+      <footer>
+        <p class="evidence">
+          Computed evidence; disposition by a qualified person.
+        </p>
+        <div class="legal-links">
+          <a id="privacy-link">Privacy</a>
+          <a id="terms-link">Terms</a>
+        </div>
+      </footer>
     </main>
   </body>
 </html>

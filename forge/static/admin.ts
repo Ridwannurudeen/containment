@@ -34,6 +34,13 @@ function element<T extends HTMLElement>(id: string): T {
   if (!found) throw new Error(`Missing admin control ${id}`);
   return found as T;
 }
+const LEGAL_PLACEHOLDER_PATHS = {
+  "privacy-link": "./privacy.html",
+  "terms-link": "./terms.html",
+};
+for (const [id, path] of Object.entries(LEGAL_PLACEHOLDER_PATHS))
+  element<HTMLAnchorElement>(id).setAttribute("href", path);
+
 const root = element("admin");
 const form = element<HTMLFormElement>("settings-form");
 const fields = element<HTMLFieldSetElement>("settings-fields");
@@ -85,6 +92,7 @@ let dirty = false;
 let retryAction: (() => Promise<void>) | undefined;
 let projectRequest = 0;
 let railRunning = false;
+let setupVerified = false;
 
 function evidenceReady(sample: Bootstrap["sample"]): boolean {
   return !sample.resetting && !sample.resetRequired && sample.ready;
@@ -163,6 +171,13 @@ function controls(loading = false): void {
   openFailure.disabled = busy || !state || !!state.sample.resetting;
   openInvestigation.hidden = !state || !evidenceReady(state.sample) || !investigationProject();
   openInvestigation.disabled = busy || openInvestigation.hidden;
+  const primary = !hide
+    ? setupVerified && !openFailure.hidden
+      ? openFailure
+      : prepare
+    : openInvestigation.hidden ? saveButton : openInvestigation;
+  for (const button of [prepare, openFailure, openInvestigation, saveButton])
+    button.classList.toggle("primary", button === primary);
   retry.disabled = busy;
   installGate.disabled = busy || !state?.settings || dirty;
   verifyGate.disabled =
@@ -442,6 +457,7 @@ async function graphProbe(check: OptionalCheck): Promise<OptionalCheck> {
 }
 
 function clearSelfTest(): void {
+  setupVerified = false;
   if (!railRunning) clearRail();
   gateProtection.textContent =
     "Run Self-test to check workflow protection and any recorded Jira refusal.";
@@ -641,6 +657,7 @@ form.addEventListener("input", () => {
 });
 project.addEventListener("change", () => {
   dirty = true;
+  clearSelfTest();
   void action(async () => {
     await projectDetails();
     status.textContent = "";
@@ -829,6 +846,7 @@ verifyGate.addEventListener("click", () => {
       },
     );
     gateProtection.textContent = result.message;
+    setupVerified = result.verified;
     status.textContent = "";
   }, "Checking the held sample lot's release transition…");
 });
@@ -836,7 +854,6 @@ prepare.addEventListener("click", () => {
   if (prepare.hidden || !form.reportValidity() || !project.value) return;
   let step = 0;
   let verifyAttempted = false;
-  let verified = false;
   const begin = (index: number) => {
     step = index;
     railStates[index].textContent = "In progress";
@@ -847,7 +864,8 @@ prepare.addEventListener("click", () => {
       await load(true);
       return;
     }
-    clearRail();
+    clearSelfTest();
+    controls();
     railRunning = true;
     let preflightPassed = false;
     try {
@@ -899,7 +917,7 @@ prepare.addEventListener("click", () => {
       );
       gateProtection.textContent = result.message;
       if (result.verified !== true) throw new Error(result.message);
-      verified = true;
+      setupVerified = true;
       railStates[3].textContent = "Done";
       status.textContent = "Guided setup ready. Open the failed calibration to begin.";
     } catch (error: unknown) {
@@ -910,14 +928,14 @@ prepare.addEventListener("click", () => {
     } finally {
       railRunning = false;
     }
-  }, "Running guided setup…", () => (verified ? openFailure : prepare));
+  }, "Running guided setup…", () => (setupVerified && !openFailure.hidden ? openFailure : prepare));
 });
 selfTest.addEventListener("click", () => {
   void action(async () => {
     clearSelfTest();
+    const previous = state;
     const result = await request("selfTest");
-    if (state) {
-      const generation = state.sample.generation;
+    if (previous) {
       try {
         await load(true);
       } catch (error: unknown) {
@@ -926,8 +944,13 @@ selfTest.addEventListener("click", () => {
           "Sample progress could not be read. Choose Retry to reload setup.";
         throw error;
       }
-      if (state.sample.generation !== generation) {
+      const current = state;
+      if (!current || current.sample.generation !== previous.sample.generation) {
         status.textContent = "The sample changed. Review the current setup and run Self-test again.";
+        return;
+      }
+      if (current.settingsVersion !== previous.settingsVersion) {
+        status.textContent = "Settings changed. Review the current setup and run Self-test again.";
         return;
       }
     }
@@ -951,8 +974,13 @@ selfTest.addEventListener("click", () => {
       const text = prepare.hidden
         ? check.message.replace("Run guided setup (install) again", "Use Install release gate")
         : check.message;
-      if (check.name === "Workflow protection")
+      if (check.name === "Workflow protection") {
         gateProtection.textContent = text;
+        setupVerified =
+          check.ok && check.checked !== false && result.ok && result.sampleReady &&
+          !!state?.settingsVersion && state.sample.id === "mass-v3" &&
+          !!state.sample.generation && !state.sample.optionalSetup && evidenceReady(state.sample);
+      }
       const item = document.createElement("li");
       const name = document.createElement("strong");
       name.textContent = `${check.name}: ${check.checked === false ? "not checked" : check.inconclusive ? "not confirmed" : check.ok ? "ready" : "needs attention"}`;
