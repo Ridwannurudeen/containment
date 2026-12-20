@@ -5,7 +5,7 @@ Click-by-click recording plan for Tuesday's filming, in the order the owner reco
 - **Core cut:** 3:50 (230.0 s, 6,900 frames, 52 shots S01 to S52, 14 beats B1 to B14).
 - **Optional inserts:** O1 to O4 add at most 25.0 s, to the 4:15 hard cap (255.0 s, 7,650 frames). Insert takes never change the core shot ids or timecodes; where an insert is used it shifts later shots by its own length, as listed in the shot list.
 - **Sample:** Mass chain v3 on the judged Containment build, live in Jira. Record the installed Forge version and product commit in `NOTES.md` before the first take.
-- **Source pins:** labels below were checked against `forge/static` and `forge/ui/src` at `beac0dd` and the lane commits named in the script: `feat-pick` `93183c0` and `a0e7796`, `esc-lot` `1359486`, `esc-cal` `d6f4b43` with its shared-wording amendment, and `rovo-lot` `1ace0fa`. Re-pin to the exact judged commit at pre-flight P1 and re-run the label check before recording.
+- **Source pins:** labels below were checked against `forge/static` and `forge/ui/src` at `876426a` (with the `w3-film-story` fixes merged) and the lane commits named in the script: `feat-pick` `93183c0` and `a0e7796`, `esc-lot` `1359486`, `esc-cal` `d6f4b43` with its shared-wording amendment, and `rovo-lot` `1ace0fa`. Re-pin to the exact judged commit at pre-flight P1 and re-run the label check before recording.
 - **Live only:** Rovo, Teamwork Graph, `Get started` style admin entry points and the two-person investigation are captured only on the judged build. Never stage, mock or reuse footage from another state.
 - **Keys:** keep the failed calibration, lot and draft work item keys in the take log (`NOTES.md`). Keys change when a sample is recreated or reset.
 
@@ -26,7 +26,7 @@ Click-by-click recording plan for Tuesday's filming, in the order the owner reco
 | 11 | R9 | Corrected evidence, approval stale | S24 to S28 | 9 |
 | 12 | R10 | Corrected evidence, Rovo state 2 | S45 | 4 |
 | 13 | R11 | Corrected evidence, stale refusal tight and wide | S01 to S03, S05 source, S29 | 10 |
-| 14 | R12 | Corrected evidence, withdraw draft and renewed refusal | S30 to S33 | 10 |
+| 14 | R12 | Corrected evidence, withdrawal, preserved draft, renewed refusal and Impact record | S30 to S33 | 10 |
 | 15 | R13 | Corrected and withdrawn, repair hold and approve | S35, S36 | 6 |
 | 16 | R14 | Renewed approval, Rovo state 3 | S46 | 3 |
 | 17 | R15 | Renewed approval, release transition | S37 | 5 |
@@ -58,7 +58,7 @@ R2 to R16 are one continuous OBS recording on site B, with a marker dropped at e
   5. Off camera: click `Self-test`. Wait for `Reference arithmetic: passed` with `71 of 71 reference rows match.` and `Workflow protection: ready`. If `Workflow protection is unverified. Run guided setup (install) again to record the release status ids.` appears, click `Run guided setup` again and rerun `Self-test`. Confirm `Investigation ready. Core setup self-test passed.`
 - **On screen.** The four guided setup steps all showing `Done` and the status `Guided setup ready. Open the failed calibration to begin.` (O3 copy). Self-test output is pre-flight evidence (P5, P6), not film.
 - **Sanitize.** No account ids, no site names, no install links. Frame the guided setup rail and status only; keep the `Software space` selector (space name) out of frame, crop the Jira top bar, keep Chrome full screen, and never show an install link, app id or URL.
-- **Covers.** O3 only (optional; start of B3 before S07, +3.0 s, 90 frames; shifts S07 onward). No core shot id.
+- **Covers.** O3 only (optional; start of B3 before S07, core-relative 0:23.0, f690; with all inserts 0:23.0 to 0:26.0, f690 to f779, +3.0 s, 90 frames; shifts S07 onward). No core shot id.
 - **Recovery.** If setup stops at a step, follow the on-page fix and rerun `Run guided setup`; rerun `Self-test` afterwards. On the recording site never use `Reset sample lab` for recovery; move to spare site C.
 
 #### R17. Judge-selected control: choose two readings (take with guided pick 03 ↔ 17)
@@ -68,13 +68,13 @@ R2 to R16 are one continuous OBS recording on site B, with a marker dropped at e
   1. On `Lab settings`, in the `Preview the investigation` section, click `Preview the correction`. Wait for the status `Correction preview on: the fictional exchange is applied in memory only. Nothing is held or released in Jira.`
   2. Expand `Choose two readings`. Hold on the disclosure `Preview only, nothing saved. Uses the original fictional sample under Step change.` and the guided buttons `03 ↔ 18 (control)`, `03 ↔ 17`, `03 ↔ 20 (canonical example)`.
   3. **S17 (03 ↔ 18 control):** click `03 ↔ 18 (control)`. The feedback reads `Readings selected. Recalculate exchange to see the result.` Click `Recalculate exchange`. Wait for `Exchange ready: GP-BAL01-03 ↔ GP-BAL01-18.` Hold on the comparison: `Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate`, no customer enters or leaves review, `Fictional Customer B and Fictional Customer C stay in review`.
-  4. **S18 (guided pick 03 ↔ 17):** click `03 ↔ 17`. The feedback reads `Readings selected. Recalculate exchange to see the result.` Click `Recalculate exchange`. Wait for `Exchange ready: GP-BAL01-03 ↔ GP-BAL01-17.` Hold on the result and the census line `Of 151 exchanges, 97 keep every verdict, 52 change which readings are flagged, and 16 change the shipped customer list. The 16 are included in the 52.` Result: totals unchanged; `Fictional Customer B leaves review. Fictional Customer C stays in review.`
+  4. **S18 (guided pick 03 ↔ 17):** click `03 ↔ 17`. The feedback reads `Readings selected. Recalculate exchange to see the result.` Click `Recalculate exchange`. Wait for `Exchange ready: GP-BAL01-03 ↔ GP-BAL01-17.` Hold on the result and the census line `Of 151 exchanges, 97 keep every verdict, 52 change which readings are flagged, and 16 change which shipped customers need review. The 16 are included in the 52.` Result: totals unchanged; `Fictional Customer B leaves review. Fictional Customer C stays in review.`
   5. **S19 (03 ↔ 20 canonical example):** click `03 ↔ 20 (canonical example)`. The feedback reads `Readings selected. Recalculate exchange to see the result.` Click `Recalculate exchange`. Wait for `Exchange ready: GP-BAL01-03 ↔ GP-BAL01-20.` Hold on the result and the second-person line `Renewing a hold after any saved exchange other than 03 ↔ 20 needs a second person.` Result: totals unchanged; Fictional Customer B leaves review, Fictional Customer C stays.
   6. Repeat any pick in place; zero sample writes.
 - **On screen.** S16: expanded `Choose two readings`, three guided buttons, disclosure line. S17: 03 ↔ 18 comparison. S18: 03 ↔ 17 comparison and the 151, 52 and 16 census line. S19: 03 ↔ 20 comparison and the second-person line. Lower third in edit: `Judge-selected preview: fictional sample, nothing saved.`
 - **Sanitize.** No account ids, no site names, no install links. Frame the preview section only; keep the `Software space` selector and its space name out of frame, no address bar, no URL, no install link or app id.
 - **Covers.** S16 (B6, 1:01.0, f1830, 3.5 s, 105 frames); S17 (B6, 1:04.5, f1935, 4.5 s, 135 frames); S18 (B6, 1:09.0, f2070, 6.0 s, 180 frames); S19 (B6, 1:15.0, f2250, 6.0 s, 180 frames).
-- **Recovery.** Repeatable in place. If the guided buttons or lines are absent, use F4 (cut B6 and use the saved investigation's Lab presets; report the missing feature). The `03 ↔ 17` guided pick is required for S18.
+- **Recovery.** Repeatable in place. If the guided buttons or lines are absent, use F4: cut B6 (20.0 s) and use the saved investigation's existing `Preview a reading exchange` presets 03 ↔ 18, 03 ↔ 14 and 03 ↔ 20 in Lab for 12.0 s with matching fallback narration and captions; Fictional Customer B leaves review only on 03 ↔ 20, while both B and C remain on 03 ↔ 18 and 03 ↔ 14. Give the other 8.0 s back to B8 holds and report the missing feature. The `03 ↔ 17` guided pick is required for S18.
 
 ### Group B: Physical balance (independent)
 
@@ -82,7 +82,7 @@ R2 to R16 are one continuous OBS recording on site B, with a marker dropped at e
 
 - **Prerequisite state.** Physical props ready (P19): 100 g weight and balance with plain asset tags over every maker plate and logo; display can show `100.080 g` (or use the labelled F8 overlay, never a different real reading presented as the sample). Independent of Jira state; site B may be settling or ready.
 - **Click path.** No screen click. Place the weight on the pan; let the display settle on `100.080 g`. Record a close-up on the pan and display, display in the upper third. Three takes.
-- **On screen.** The balance display reading `100.080 g`; plain asset tags; no fictional tag on S06 (the fictional tag rule covers S01 to S04 and S07 to S52 only). Lower third added in edit: `Fictional sample reading: +80 mg as-found error.`
+- **On screen.** The balance display reading `100.080 g`; plain asset tags; no fictional tag on S06 (the fictional tag rule covers S01 to S04 and S07 to S52 only). Lower third added in edit from 0:15.0 (f450): `Fictional sample reading: +80 mg as-found error.`
 - **Sanitize.** No account ids, no site names, no install links. No computer or Jira screen in frame; cover all maker plates and logos; no personal labels, papers, emails or URLs.
 - **Covers.** S06 (B2, 0:13.5, f405, 9.5 s, 285 frames).
 - **Recovery.** Retake independently. If the physical display cannot show 100.080 g, use F8 (labelled overlay on the real balance, or cut S06 to 4.5 s and give 5 s to B3).
@@ -116,14 +116,14 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
   3. **For F5 (11.0 s fallback for Rovo):** click `Show the challenge`; choose a prediction on each of the three cards (`1. Move the onset to 14 July`, `2. Swap two readings`, `3. Who leaves the review list?`) before clicking `Reveal answer` on each; wait for each engine answer; then click `Reset challenge`.
 - **On screen.** `Test yourself`, `Show the challenge`, card `2. Swap two readings`, the chosen `No, the totals stay the same`, and the revealed engine answer. For F5, all three cards with a chosen prediction and revealed answer.
 - **Sanitize.** No account ids, no site names, no install links. Same panel crop as R2; no URL, no address bar, no user name or avatar.
-- **Covers.** O4 only (optional; after B13 before B14, +6.0 s, 180 frames; shifts S49 onward) and under F5 supplies the S44 to S46 window (B13, 3:05.5 to 3:16.5, 11.0 s) instead of Rovo. No core shot id in the normal cut.
+- **Covers.** O4 only (optional; after B13 before B14, core-relative 3:28.0, f6240; with all inserts 3:47.0 to 3:53.0, f6810 to f6989, +6.0 s, 180 frames; shifts S49 onward) and under F5 supplies the S44 to S46 window (B13, 3:05.5 to 3:16.5, 11.0 s) instead of Rovo. No core shot id in the normal cut.
 - **Recovery.** Read-only; click `Reset challenge` and repeat in place before R4.
 
 #### R4. Draft notice with human edit (one-shot write)
 
 - **Prerequisite state.** Baseline original evidence, no draft for GP-26Q2 yet. GP-26Q4 still held and unapproved. On the failed calibration's `Look-back` panel. This is the first one-shot write; it sets the draft to unsent until R12a.
 - **Click path.**
-  1. In the Investigation toolbar click `Review containment`; the page scrolls to `Lots and customers`.
+  1. On the failed calibration's `Look-back` panel, click **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**.
   2. In the `GP-26Q2` row click `Draft notice` (accessible label `Draft notice for lot GP-26Q2`). Wait for the status `Customer notice drafted for human review and sending.`
   3. Click `Open draft <KEY>`. The Jira work item `Draft customer notice: GP-26Q2` opens. Cut to the work item title, description and status area.
   4. In the description, type the short human note `Please confirm the lot numbers before sending.` and save it. Leave the draft unsent and hold on the saved note.
@@ -141,7 +141,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
   3. Hold on the refusal `Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.` and the unchanged Jira status.
 - **On screen.** Jira `Lot: GP-26Q4`, the fictional holder line, the transition attempt, the refusal and the unchanged status. Lower third in edit: `Before approval`.
 - **Sanitize.** No account ids, no site names, no install links. Crop the Jira top bar (avatar and account menu), keep any transition actor name or avatar out of frame or blur it, no address bar or URL.
-- **Covers.** O2 only (optional; inside B5 before S14, +4.0 s, 120 frames; shifts S14 onward). No core shot id.
+- **Covers.** O2 only (optional; inside B5 before S14, core-relative 0:54.5, f1635; with all inserts 0:57.5 to 1:01.5, f1725 to f1844, +4.0 s, 120 frames; shifts S14 onward). No core shot id.
 - **Recovery.** The refusal changes nothing; repeat the transition in place while GP-26Q4 remains unapproved. If R5 is skipped or R6 has already recorded approval, drop O2; never fake it.
 
 #### R6. Approve the original hold (one-shot write; second person)
@@ -168,7 +168,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 - **On screen.** Rovo chat reply, cropped to its key sentence at 1.33x in edit. Lower third in edit: `Rovo agent: Containment look-back. State 1: original evidence`. Show what the reply actually says.
 - **Sanitize.** No account ids, no site names, no install links. Crop out the chat profile, avatar, account name and any email, crop the Jira/Rovo site header and URL, keep Chrome full screen, and hide other chat history in the sidebar.
 - **Covers.** S44 (B13, 3:05.5, f5565, 3.5 s, 105 frames).
-- **Recovery.** If the live Rovo answer is unavailable, use F5: R3 `Test yourself` extended to 11.0 s replaces S44 to S46. If the conversation is lost after the correction, move to spare site C, restart at R0 and start a new conversation.
+- **Recovery.** If the live Rovo answer is unavailable, use F5: R3 `Test yourself` extended to 11.0 s replaces S44 to S46 with matching narration and captions; F5 removes the Best Agents inclusion gate 6 video proof, so re-check that gate before selecting it. If the conversation is lost after the correction, move to spare site C, restart at R0 and start a new conversation.
 
 #### R8. Correction: preview and import the corrected export (one-shot write)
 
@@ -221,24 +221,24 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 - **Click path (R11b, wide, one continuous take for B9).**
   1. Start on GP-26Q4's own `Containment` panel marked `Lot` showing the stale line and `Release requirements are outstanding.`
   2. With the lot status in frame, open Jira's status menu and choose the release transition to `Done`; confirm if prompted. Read the refusal; hold 3 s on `Release requirements are outstanding.` and the unchanged status.
-  3. Keep recording: R12a to R12c follow immediately in this same continuous OBS file. Do not stop OBS, reset or reorder.
+  3. Keep recording: R12a to R12d follow immediately in this same continuous OBS file, in order: R12a withdrawal, R12b preserved draft, R12c renewed refusal and R12d Impact record. Do not stop OBS, reset or reorder.
 - **On screen.** The stale line, `Release requirements are outstanding.` before the trace, Jira's Containment refusal, the unchanged status before and after, the transition dialog. R11a supplies S01 to S03 (and S05 is the S02 picture reversed 15 frames in edit, no separate take). R11b supplies S29.
 - **Sanitize.** No account ids, no site names, no install links. Crop the Jira top bar (site name and avatar), keep any actor name or avatar in the transition dialog out of frame or blur it, no address bar or URL, no install link.
 - **Covers.** R11a: S01 (B1, 0:00.0, f0, 1.0 s, 30 frames); S02 (B1, 0:01.0, f30, 4.5 s, 135 frames); S03 (B1, 0:05.5, f165, 2.0 s, 60 frames); S05 (B2, 0:13.0, f390, 0.5 s, 15 frames) is S02 reversed, picture only. R11b: S29 (B9, 1:57.0, f3510, 8.5 s, 255 frames).
 - **Recovery.** Refusals change nothing; retake the transition in place. Any line showing `The release gate could not verify current evidence...`, a refusal ending in `Verification reference ...`, or `Jira did not confirm the check outcome...` is the F9 catch or setup-probe path, not proof: fix setup and retake; never cut it in.
 
-#### R12. Withdraw the draft, evidence frames and renewed refusal
+#### R12. Withdraw the draft, preserved draft, renewed refusal and Impact record
 
-- **Prerequisite state.** Corrected evidence, approval stale, draft unsent and not yet withdrawn; R11b finished with OBS still recording. R12a withdrawal is the one-shot write. R12b views and R12c refusal change nothing. All of R11b and R12a to R12c stay in the same continuous OBS file with no reset, reordering or re-enactment.
+- **Prerequisite state.** Corrected evidence, approval stale, draft unsent and not yet withdrawn; R11b finished with OBS still recording. R12a withdrawal is the one-shot write. R12b views, R12c refusal and R12d Impact record change nothing. All of R11b and R12a to R12d stay in the same continuous OBS file in this order with no reset, reordering or re-enactment.
 - **Click path.**
   1. **R12a:** Return to the failed calibration's `Look-back` panel and in the GP-26Q2 notice area click `Withdraw draft <KEY>` (shows the draft's key). Wait for `Customer notice withdrawn. The Jira draft and its edits are preserved.` Hold (S30).
   2. **R12b:** Click `Open withdrawn draft <KEY>` on GP-26Q2 to open the Jira draft work item `Draft customer notice: GP-26Q2`. Show the label field `asfound-notice-withdrawn`, the preserved original text and the human note added in R4 (S31).
   3. **R12c:** Return to the Jira lot `Lot: GP-26Q4` with its status and transition control visible. Open the status menu, choose the release transition to `Done`, confirm if prompted. The refusal appears and the status stays unchanged. Hold (S32).
-  4. **R12b (record):** Back on the failed calibration, click `Impact record` in the Investigation toolbar, then click `Show the record`. Scroll one section at a time (keyboard Page Down, single notches) to `Withdrawn customer drafts`; hold on `Original Lab revision` and `Superseding Lab revision`. Stop there; keep `Stored evidence` out of frame (S33).
+  4. **R12d:** Back on the failed calibration, click `Impact record` in the Investigation toolbar, then click `Show the record`. Scroll one section at a time (keyboard Page Down, single notches) to `Withdrawn customer drafts`; hold on `Original Lab revision` and `Superseding Lab revision`. Stop there; keep `Stored evidence` out of frame (S33).
 - **On screen.** S30: `Withdraw draft <KEY>` and `Customer notice withdrawn. The Jira draft and its edits are preserved.` S31: Jira draft work item with `asfound-notice-withdrawn`, preserved text and human note. S32: Jira `Lot: GP-26Q4`, status and transition control, refusal, unchanged status; lower third in edit `Still refused after withdrawal`. S33: `Withdrawn customer drafts`, `Original Lab revision`, `Superseding Lab revision`.
 - **Sanitize.** No account ids, no site names, no install links. Crop the Jira top bar, keep the Impact record's `Stored evidence` and `Confirmed by (Atlassian account ids)` out of frame, no address bar or URL, blur any personal name shown in the draft labels or history.
-- **Covers.** S30 (B9, 2:05.5, f3765, 4.0 s, 120 frames; R12a); S31 (B9, 2:09.5, f3885, 3.0 s, 90 frames; R12a and R12b); S32 (B9, 2:12.5, f3975, 3.0 s, 90 frames; R12c); S33 (B9, 2:15.5, f4065, 3.5 s, 105 frames; R12a and R12b).
-- **Recovery.** If withdrawal is unclear, click `Refresh` on the GP-26Q2 row before clicking again, or follow `Resume withdrawal for <KEY>` if offered for that same draft. Reopen the withdrawn draft and Impact record for read-only retakes. To refilm the withdrawal click after it has landed, restart on spare site C from R0, draft GP-26Q2 and import the correction before withdrawing.
+- **Covers.** S30 (B9, 2:05.5, f3765, 4.0 s, 120 frames; R12a); S31 (B9, 2:09.5, f3885, 3.0 s, 90 frames; R12b); S32 (B9, 2:12.5, f3975, 3.0 s, 90 frames; R12c); S33 (B9, 2:15.5, f4065, 3.5 s, 105 frames; R12d).
+- **Recovery.** If withdrawal is unclear, click `Refresh` on the GP-26Q2 row before clicking again, or follow `Resume withdrawal for <KEY>` if offered for that same draft. Reopen the withdrawn draft and Impact record for read-only retakes. To refilm the withdrawal click after it has landed, restart on spare site C from R0, draft GP-26Q2 and import the correction before withdrawing. If no clean R12c refusal exists, use F2: cut S32 (3.0 s) and give its 3 s to S33 (now 6.5 s); remove the second-refusal narration sentence `We try again. Still blocked.`, caption cue 36 and the `Still refused after withdrawal` lower third from the edit and `copy.json`. Do not fake or repeat the first refusal as the second; report the missing live proof.
 
 #### State C4: Corrected evidence, draft withdrawn, approval and hold stale
 
@@ -284,7 +284,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 
 - **Prerequisite state.** After R15 release, Jira status `Done`. Live only (P8): organization administrator consent and the actual `Teamwork Graph: two links away` candidate in `Linked onset candidates` confirmed on site A/build. If the live candidate is missing, use F6.
 - **Click path.**
-  1. On GP-26Q4's `Containment` panel marked `Lot`, click `Open source calibration <KEY>` to return to the failed calibration. Open its `Look-back` panel.
+  1. On GP-26Q4's `Containment` panel marked `Lot`, click **Open source calibration <KEY>** to return to the failed calibration. Open its `Look-back` panel.
   2. Scroll to `Measurement timeline` and `Linked onset candidates`. Hold on the full Graph line: `Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.`
   3. Identify the two 14 July markers in the candidate list: one labelled `Direct Jira link` and one labelled `Teamwork Graph: two links away` (the maintenance follow-up). Choose the `Teamwork Graph: two links away` marker.
   4. Hold on the preview line `Requiring review: 16 to 11.` for 2.0 s (S47).
@@ -298,20 +298,20 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 
 #### R18. Separate two-person investigation (two real accounts)
 
-- **Prerequisite state.** Separate fresh site D with the judged build (P11). Two distinct real authorized Jira accounts, Person A and Person B, each in its own Chrome profile with a neutral display name. Prepared 03 ↔ 17 CSV built from `docs/validation/original-export.csv` with `GP-BAL01-03` value `100011` mg and `GP-BAL01-17` value `100034` mg (was 100034 and 100011 mg), so the preview reads `2 measurements ready to import`. Do not use `Load corrected export` here: that preset swaps GP-BAL01-03 and GP-BAL01-20 (03 ↔ 20 canonical). Use the prepared CSV pasted or chosen in `CSV contents`. Never sign both accounts into one browser profile; one continuous recording per browser session: Person A's session captures R18a to R18f, Person B's session captures R18g.
+- **Prerequisite state.** Separate fresh site D with the judged build (P11). Two distinct real authorized Jira accounts, Person A and Person B, each in its own Chrome profile with a neutral display name. This is separate evidence of the second-person rule, not independent evidence. Prepare the 03 ↔ 17 CSV by extracting only the header line and lines 29 and 43 from `docs/validation/original-export.csv` and swapping the two value cells; the whole file is three lines: `id,instrumentId,at,value,lot`; `GP-BAL01-03,BAL-01,2026-06-25T09:00:00.000Z,100011,GP-26Q2`; `GP-BAL01-17,BAL-01,2026-10-01T09:00:00.000Z,100034,GP-26Q4`. Do not edit the full 71-row export: it has 71 data rows, and the parser maps every supplied row and the import button counts them all. Do not use `Load corrected export` here: that preset swaps GP-BAL01-03 and GP-BAL01-20 (03 ↔ 20 canonical). Paste the three lines into `CSV contents` (the text area) or save them as a file and select it in `CSV file` (the file input); confirm the preview heading reads `2 measurements ready to import` and the button reads `Import 2 measurements`. Never sign both accounts into one browser profile; one continuous recording per browser session: Person A's session captures R18a to R18f, Person B's session captures R18g.
 - **Click path (Person A session; one continuous recording).**
   1. **R18a:** Person A opens the Jira lot `Lot: GP-26Q4`, expands the `Containment` panel marked `Lot`, source block `CAL-REF100G-NOV-FAILED`, and clicks `Approve release` on the fictional technician's original hold. Wait for `Second-person approval recorded for this source. Release needs current approval of every outstanding cause.` and `Current approval covers this source.` Hold (S39).
-  2. **R18b:** On the failed calibration, click `Edit lab`, then the `CSV import` tab. Paste or choose the prepared 03 ↔ 17 CSV in `CSV contents` (or `CSV file`). Click `Preview import`. Hold on the preview verdict line (totals 49 / 8 / 8 with 16 results need review; Fictional Customer B leaves review, Fictional Customer C stays in review; GP-26Q2 1 to 0 and GP-26Q4 7 to 8; confirm on first take). Click `Import 2 measurements` (heading `2 measurements ready to import`), then `Return to failed calibration` (S40).
+  2. **R18b:** On the failed calibration, click `Edit lab`, then the `CSV import` tab. Paste the three-line prepared 03 ↔ 17 CSV into `CSV contents` or select the saved file in `CSV file`. Click `Preview import`. Confirm the heading `2 measurements ready to import` and the `Import 2 measurements` button. Hold on the preview verdict line (totals 49 / 8 / 8 with 16 results need review; Fictional Customer B leaves review, Fictional Customer C stays in review; GP-26Q2 1 to 0 and GP-26Q4 7 to 8; confirm on first take). Click `Import 2 measurements`, then `Return to failed calibration` (S40).
   3. **R18c:** On the Jira lot `Lot: GP-26Q4` with transition control visible, Person A opens the status menu and chooses the release transition to `Done`; confirm if prompted. The stale-evidence refusal appears and the status stays unchanged. Hold (S41).
   4. **R18d:** Person A returns to the lot's `Containment` panel marked `Lot` and clicks `Repair hold` in the source block. Wait for `Hold recorded for this source. Release needs second-person approval.` and `A different person needs to approve this source.` The new hold belongs to Person A because this is not the designated solo exchange; hold (S42).
   5. **R18e:** Person A's `Approve release` is disabled with the reason `You placed this hold, so a different person must approve it.` Hold on the disabled button and reason (S42).
   6. **R18f:** Person A attempts the release transition again in Jira; the refusal appears and the status stays unchanged. Hold (S42).
 - **Click path (Person B session; one continuous recording).**
   7. **R18g:** Person B signs in (off camera before recording starts), opens the lot's `Containment` panel marked `Lot` on GP-26Q4, and clicks `Approve release`. Wait for `Current approval covers this source.` and `Second-person approval recorded for this source. Release needs current approval of every outstanding cause.` Then complete the release transition in Jira to `Done`; hold on the `Done` status (S43).
-- **On screen.** S39: Person A lot panel approval, `Current approval covers this source.` S40: Lab `CSV import`, prepared CSV in `CSV contents`, preview verdict line, `Import 2 measurements`, `Return to failed calibration`. S41: Jira refusal, unchanged status. S42: `Repair hold`, `Hold recorded for this source. Release needs second-person approval.`, disabled `Approve release` with `You placed this hold, so a different person must approve it.`, second refusal and unchanged status. S43: Person B approval `Current approval covers this source.`, release transition complete, `Done`. Lower third in edit across S39 to S43: `Separate investigation: two people, exchange 03 ↔ 17, two Jira accounts.`
+- **On screen.** S39: Person A lot panel approval, `Current approval covers this source.` S40: Lab `CSV import`, prepared three-line CSV in `CSV contents` or selected in `CSV file`, heading `2 measurements ready to import`, `Import 2 measurements` button, preview verdict line, `Return to failed calibration`. S41: Jira refusal, unchanged status. S42: `Repair hold`, `Hold recorded for this source. Release needs second-person approval.`, disabled `Approve release` with `You placed this hold, so a different person must approve it.`, second refusal and unchanged status. S43: Person B approval `Current approval covers this source.`, release transition complete, `Done`. Lower third in edit across S39 to S43: `Separate investigation: two people, exchange 03 ↔ 17, two Jira accounts.`
 - **Sanitize.** No account ids, no site names, no install links. Use neutral display names for Person A and Person B; never show their emails, account ids, profile menus or avatars (crop the Jira top bar); site D has a neutral project name and no site name or URL in frame; no address bar; no install link; CSV content contains only sample ids, values, dates and lots.
 - **Covers.** S39 (B12, 2:47.5, f5025, 3.0 s, 90 frames; R18a); S40 (B12, 2:50.5, f5115, 3.5 s, 105 frames; R18b); S41 (B12, 2:54.0, f5220, 2.5 s, 75 frames; R18c); S42 (B12, 2:56.5, f5295, 5.0 s, 150 frames; R18d, R18e, R18f); S43 (B12, 3:01.5, f5445, 4.0 s, 120 frames; R18g). S38 is the chapter card, not a take.
-- **Recovery.** No state editing or staging. If one-shot R18a, R18b or R18g fails after its write lands, do not reuse the same state: use F3 (cut S38 to S43) unless a fresh separate sample/site is already available; report the missing live proof. Never use one account for both people.
+- **Recovery.** No state editing or staging. If one-shot R18a, R18b or R18g fails after its write lands, do not reuse the same state: use F3 (cut S38 to S43) unless a fresh separate sample/site is already available; report the missing live proof. Never use one account for both people, never stage or mock two people, and never reuse canonical footage.
 
 ### Group E: Optional post-release escalation
 
@@ -323,7 +323,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
   2. Hold on the shared wording in the lot panel and correction summary: `This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.` (O1a 8.0 s / 240 frames on wording and observed status; O1b 4.0 s / 120 frames on the lot panel status).
 - **On screen.** Observed `Done` status, the shared escalation wording, the lot panel status. Lower third in edit: `Post-release escalation: separate released lot.`
 - **Sanitize.** No account ids, no site names, no install links. Crop the Jira top bar, no address bar or URL, no personal name or avatar, keep the record's `Stored evidence` out of frame.
-- **Covers.** O1 only (optional; after B11 before B12, +12.0 s, 360 frames; shifts S38 onward). No core shot id.
+- **Covers.** O1 only (optional; after B11 before B12; O1a core-relative 2:45.0, f4950, with all inserts 2:52.0 to 3:00.0, f5160 to f5399, 8.0 s, 240 frames; O1b with all inserts 3:00.0 to 3:04.0, f5400 to f5519, 4.0 s, 120 frames; +12.0 s, 360 frames; shifts S38 onward). No core shot id.
 - **Recovery.** If the wording is absent or the state is not clean, leave O1 out; the core cut stands without it. Never stage a released lot or reuse canonical footage.
 
 ## 3. Second-person takes, the guided 03 ↔ 17 pick, and Rovo and Graph
@@ -338,18 +338,18 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 | R18d, R18e, R18f | Person A clicks `Repair hold`; the hold now belongs to Person A; `Approve release` is disabled with `You placed this hold, so a different person must approve it.`; a second transition attempt is refused | No self-approval: Person A placed the real hold |
 | R18g | Person B signs in on site D, clicks `Approve release`, then completes the release transition to `Done` | Person B is the second real authorized account, different from holder Person A |
 
-R18 requires two distinct real authorized Jira accounts in separate Chrome profiles on site D (P11). If the two-person run is not captured on two real accounts, use F3; never stage it.
+R18 requires two distinct real authorized Jira accounts in separate Chrome profiles on site D (P11). This is separate evidence of the second-person rule, not independent evidence. If the two-person run is not captured on two real accounts, use F3; never stage it.
 
 ### Take that needs the guided pick 03 ↔ 17
 
 R17 is the guided-pick take. The guided pick `03 ↔ 17` is clicked in **S18** (B6, 1:09.0, f2070, 6.0 s, 180 frames): click `03 ↔ 17` (feedback `Readings selected. Recalculate exchange to see the result.`), then `Recalculate exchange`, and hold on the result and the census line. S17 uses `03 ↔ 18 (control)` and S19 uses `03 ↔ 20 (canonical example)`, each followed by `Recalculate exchange`. All three are read-only, repeatable in place.
 
-R18b also uses the alternate 03 ↔ 17 values, but not through the Configure guided pick: Person A imports the prepared 03 ↔ 17 CSV in Lab `CSV import` and clicks `Preview import`, then `Import 2 measurements`. Never use `Load corrected export` for R18b; its preset is 03 ↔ 20.
+R18b also uses the alternate 03 ↔ 17 values, but not through the Configure guided pick: Person A imports the prepared three-line 03 ↔ 17 CSV in Lab `CSV import`, pasted into `CSV contents` or selected in `CSV file`, confirms the heading `2 measurements ready to import` and the button `Import 2 measurements`, clicks `Preview import`, then `Import 2 measurements`. Never use `Load corrected export` for R18b; its preset is 03 ↔ 20.
 
 ### The Rovo and Teamwork Graph takes
 
 - **Rovo (live only, P7):** R7 (state 1, S44), R10 (state 2, S45) and R14 (state 3, S46). Start one new conversation with `Containment look-back` at R7, after R6 approval and before R8. Send the same exact prompt each time: `For this failed calibration, is a lot held and what does release need?` (append the failed calibration key if Rovo needs it). Keep that conversation open through R10 (after R8 correction, before R13) and R14 (after R13 renewal, before R15). Do not merge separate conversations. Show what each reply actually says. If native Rovo is not available on the judged build, use F5: R3 `Test yourself` extended to 11.0 s replaces S44 to S46.
-- **Teamwork Graph (live only, P8):** R16 (S47 and S48), after R15 release. Click `Open source calibration <KEY>` on GP-26Q4's `Containment` panel marked `Lot`, open `Look-back`, and read `Measurement timeline` > `Linked onset candidates`. Hold on `Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.` Choose the 14 July marker labelled `Teamwork Graph: two links away` (not `Direct Jira link`), hold `Requiring review: 16 to 11.`, then click `Clear preview` to restore saved counts. If live Graph or the two-link candidate is unavailable, use F6: keep S47 and S48 on the `Direct Jira link` marker, frame below the Graph status line, and omit the Graph lower third; make no Graph claim.
+- **Teamwork Graph (live only, P8):** R16 (S47 and S48), after R15 release. Click **Open source calibration <KEY>** on GP-26Q4's `Containment` panel marked `Lot`, open `Look-back`, and read `Measurement timeline` > `Linked onset candidates`. Hold on `Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.` Choose the 14 July marker labelled `Teamwork Graph: two links away` (not `Direct Jira link`), hold `Requiring review: 16 to 11.`, then click `Clear preview` to restore saved counts. If live Graph or the two-link candidate is unavailable, use F6: keep S47 and S48 on the `Direct Jira link` marker, frame below the Graph status line, and omit the Graph lower third; make no Graph claim and mark the Best Teamwork Graph integration inclusion gate 10 unmet.
 
 ## 4. Reset plan between takes
 
@@ -363,7 +363,7 @@ The sample is one-way from R4 onward: draft (R4), approval (R6), correction (R8)
 | A clean recording retake with no earlier draft in the space | Use fresh spare site C, prepared to R0. Never reset site B. |
 | R0, R17, R1 | R0 is once per fresh site; R1 and R17 are independent of sample state and repeatable in place (`R17` is read-only in memory; `R1` is physical). |
 | R2, R3, R9, R10, R11, R14, R16 (read-only or repeatable in place) | Repeat in place while the state holds: R2 and R9 are read-only; R3 uses `Reset challenge`; R11 refusals change nothing; R10 and R14 repeat the Rovo prompt before the state changes; R16 uses `Clear preview` and repeats the preview before saving nothing. |
-| R4, R6, R8, R12a, R13, R15 (one-shot writes on site B) | If a take fails after its write has landed, stop site B and move to spare site C, restart at R0 with a new Rovo conversation, and log the new keys. Never create a second draft, approval, correction, withdrawal, repair or release on the same sample. |
+| R4, R6, R8, R12a, R13, R15 (one-shot writes on site B; R12b to R12d stay inside the same continuous R11b to R12d file) | If a take fails after its write has landed, stop site B and move to spare site C, restart at R0 with a new Rovo conversation, and log the new keys. Never create a second draft, approval, correction, withdrawal, repair or release on the same sample. |
 | Rovo conversation (R7, R10, R14) | If state 1 is lost after the correction, move to spare site C, restart at R0 and start a new conversation. Never merge conversations. |
 | Unclear write feedback | `Refresh` or `Retry` and reread the state: approval or hold uses `Retry` on the alert or `Refresh` in the toolbar; withdrawal uses `Refresh` on the GP-26Q2 row or `Resume withdrawal for <KEY>`; import uses `Check saved measurements`. Do not repeat the write until the current state is read. |
 | R18 on site D | One continuous recording per browser session; no state editing. If R18a, R18b or R18g fails after its write lands and no fresh separate sample is available, use F3 and report the missing live proof. |
@@ -389,7 +389,7 @@ All times are the same clock as the filming plan. The build is locked before 08:
 | 09:15 to 09:24 | 9 | R9 After the correction: S24 to S28. |
 | 09:24 to 09:28 | 4 | R10 Rovo state 2: S45. |
 | 09:28 to 09:38 | 10 | R11 Stale refusal: R11a tight S01 to S03 and S05 source; R11b wide S29. |
-| 09:38 to 09:48 | 10 | R12 Withdrawal and renewed refusal: S30 to S33; one-shot withdrawal, playback check. |
+| 09:38 to 09:48 | 10 | R12 Withdrawal, preserved draft, renewed refusal and Impact record: S30 to S33; one-shot withdrawal, playback check. |
 | 09:48 to 09:54 | 6 | R13 Repair hold and approve: S35, S36; one-shot, playback check. |
 | 09:54 to 09:57 | 3 | R14 Rovo state 3: S46. |
 | 09:57 to 10:02 | 5 | R15 Release transition: S37; one-shot, playback check. |
@@ -416,14 +416,14 @@ All timecodes, frame starts and frame counts match [shot-list.md](shot-list.md).
 | B6 Judge-selected control: choose two readings | 1:01.0 to 1:21.0 (20.0 s, 600; f1830 to f2429) | S16 1:01.0 f1830, 3.5 s, 105, R17; S17 1:04.5 f1935, 4.5 s, 135, R17; S18 1:09.0 f2070, 6.0 s, 180, R17; S19 1:15.0 f2250, 6.0 s, 180, R17 |
 | B7 The corrected export | 1:21.0 to 1:34.0 (13.0 s, 390; f2430 to f2819) | S20 1:21.0 f2430, 3.0 s, 90, R8; S21 1:24.0 f2520, 4.0 s, 120, R8; S22 1:28.0 f2640, 3.5 s, 105, R8; S23 1:31.5 f2745, 2.5 s, 75, R8 |
 | B8 Same totals, decision changed | 1:34.0 to 1:57.0 (23.0 s, 690; f2820 to f3509) | S24 1:34.0 f2820, 3.0 s, 90, R9; S25 1:37.0 f2910, 5.0 s, 150, R9; S26 1:42.0 f3060, 8.5 s, 255, R9; S27 1:50.5 f3315, 3.5 s, 105, R9; S28 1:54.0 f3420, 3.0 s, 90, R9 |
-| B9 Stale refusal, withdrawal, renewed refusal | 1:57.0 to 2:19.0 (22.0 s, 660; f3510 to f4169) | S29 1:57.0 f3510, 8.5 s, 255, R11b; S30 2:05.5 f3765, 4.0 s, 120, R12a; S31 2:09.5 f3885, 3.0 s, 90, R12a and R12b; S32 2:12.5 f3975, 3.0 s, 90, R12c; S33 2:15.5 f4065, 3.5 s, 105, R12a and R12b |
+| B9 Stale refusal, withdrawal, renewed refusal | 1:57.0 to 2:19.0 (22.0 s, 660; f3510 to f4169) | S29 1:57.0 f3510, 8.5 s, 255, R11b; S30 2:05.5 f3765, 4.0 s, 120, R12a; S31 2:09.5 f3885, 3.0 s, 90, R12b; S32 2:12.5 f3975, 3.0 s, 90, R12c; S33 2:15.5 f4065, 3.5 s, 105, R12d |
 | B10 Why the release is blocked: Forge SQL and the workflow validator | 2:19.0 to 2:31.0 (12.0 s, 360; f4170 to f4529) | S34 2:19.0 f4170, 12.0 s, 360, Card |
 | B11 Repair, approve, release | 2:31.0 to 2:45.0 (14.0 s, 420; f4530 to f4949) | S35 2:31.0 f4530, 4.5 s, 135, R13; S36 2:35.5 f4665, 4.0 s, 120, R13; S37 2:39.5 f4785, 5.5 s, 165, R15 |
 | B12 Separate investigation: two people | 2:45.0 to 3:05.5 (20.5 s, 615; f4950 to f5564) | S38 2:45.0 f4950, 2.5 s, 75, Card; S39 2:47.5 f5025, 3.0 s, 90, R18a; S40 2:50.5 f5115, 3.5 s, 105, R18b; S41 2:54.0 f5220, 2.5 s, 75, R18c; S42 2:56.5 f5295, 5.0 s, 150, R18d, R18e, R18f; S43 3:01.5 f5445, 4.0 s, 120, R18g |
 | B13 Verified native evidence: Rovo and Teamwork Graph | 3:05.5 to 3:28.0 (22.5 s, 675; f5565 to f6239) | S44 3:05.5 f5565, 3.5 s, 105, R7; S45 3:09.0 f5670, 4.0 s, 120, R10; S46 3:13.0 f5790, 3.5 s, 105, R14; S47 3:16.5 f5895, 8.5 s, 255, R16; S48 3:25.0 f6150, 3.0 s, 90, R16 |
 | B14 Close: 151, 52 and 16 | 3:28.0 to 3:50.0 (22.0 s, 660; f6240 to f6899) | S49 3:28.0 f6240, 11.0 s, 330, Card; S50 3:39.0 f6570, 6.5 s, 195, Card; S51 3:45.5 f6765, 2.5 s, 75, Card; S52 3:48.0 f6840, 2.0 s, 60, Card |
 
-Total: 52 shots, 14 beats, 230.0 s, 6,900 frames. Optional inserts: O1 after B11 before B12 (+12.0 s, 360 frames; R19; shifts S38 onward); O2 inside B5 before S14 (+4.0 s, 120 frames; R5; shifts S14 onward); O3 at the start of B3 before S07 (+3.0 s, 90 frames; R0; shifts S07 onward); O4 after B13 before B14 (+6.0 s, 180 frames; R3; shifts S49 onward). Core 6,900 + 360 + 120 + 90 + 180 = 7,650 frames = 255.0 s = 4:15, the hard cap.
+Total: 52 shots, 14 beats, 230.0 s, 6,900 frames. Optional inserts: O1 after B11 before B12 (+12.0 s, 360 frames; R19; shifts S38 onward); O2 inside B5 before S14 (+4.0 s, 120 frames; R5; shifts S14 onward); O3 at the start of B3 before S07 (+3.0 s, 90 frames; R0; shifts S07 onward); O4 after B13 before B14 (+6.0 s, 180 frames; R3; shifts S49 onward). Core-relative insertion timecodes: O1a at 2:45.0 (f4950), O2 at 0:54.5 (f1635), O3 at 0:23.0 (f690), O4 at 3:28.0 (f6240). With all four inserts in film order, O3 starts at 0:23.0 (f690), O2 at 0:57.5 (f1725), O1a at 2:52.0 (f5160) to 3:00.0 (f5399), O1b at 3:00.0 (f5400) to 3:04.0 (f5519), and O4 at 3:47.0 (f6810) to 3:53.0 (f6989); S07 starts at 0:26.0 (f780), S14 at 1:01.5 (f1845), S38 at 3:04.0 (f5520), S49 at 3:53.0 (f6990) and S52 ends on f7649 (4:14.967), the last frame index of 7,650 frames. Core 6,900 + 360 + 120 + 90 + 180 = 7,650 frames = 255.0 s = 4:15, the hard cap.
 
 ### Edit-only cards and derived footage (no take)
 
@@ -432,9 +432,10 @@ Total: 52 shots, 14 beats, 230.0 s, 6,900 frames. Optional inserts: O1 after B11
 - **S08 and other holds:** edit holds and punch-ins per the shot list; no extra recording.
 - **S34 (B10, 2:19.0, f4170, 12.0 s, 360 frames):** explanatory card, `Containment is a Forge app for Jira.`, `Forge SQL stores the lab evidence, holds and approvals.`, `A Jira workflow validator checks the approval against the current evidence at the release transition.`
 - **S38 (B12, 2:45.0, f4950, 2.5 s, 75 frames):** chapter card, `Separate investigation: two people.`
-- **S49 (B14, 3:28.0, f6240, 11.0 s, 330 frames):** census card, `151 / 52 / 16`, with its three supporting lines from the shot list.
-- **S50 (B14, 3:39.0, f6570, 6.5 s, 195 frames):** evidence-at-lock card; copy and narration lock at Tue 13:30 from the evidence table in `demo-script.md` (default body: `No independent review has finished yet. The reference calculator was written by the builders.`).
-- **S51 (B14, 3:45.5, f6765, 2.5 s, 75 frames):** fold card, `Same totals.` / `Different customer.`
-- **S52 (B14, 3:48.0, f6840, 2.0 s, 60 frames):** wordmark, `Containment`.
+- **S49 (B14, 3:28.0, f6240, 11.0 s, 330 frames):** census card, `151 / 52 / 16`, lines `151 exchanges keep 49, 8, 8.`, `52 change which readings are flagged.`, `16 of 151 exchanges change which shipped customers need review. The 16 are included in the 52.`
+- **S50 (B14, 3:39.0, f6570, 6.5 s, 195 frames):** evidence-at-lock card; copy and narration lock at Tue 13:30 from the evidence table in `demo-script.md`; an independent claim requires documented independent participation (not builders or contributors), and B12 is separate evidence of the second-person rule, not independent evidence. Default body: `Independent kit audit passed for protocol fidelity only. Calculation and live workflow review pending.`
+- **S51 (B14, 3:45.5, f6765, 2.5 s, 75 frames):** fold card, `Same totals.` / `Different customer.`; `Caught in Jira.` is narration and caption only and never appears on the card.
+- **S52 (B14, 3:48.0, f6840, 2.0 s, 60 frames):** wordmark, `Containment` alone.
+- **Evidence lock and public playback (after filming):** S50 card copy and narration lock at Tue 13:30, before the edit is finished and before upload. Only after that lock: finish the edit, upload the cut public, and verify signed-out public playback, English captions and phone playback before submission (P24). Never upload or run the public playback check before the lock.
 
 Fallbacks F1 to F9, the live-proof list L1 to L15 and all card typography stay as written in `demo-script.md` and `shot-list.md`. Rehearsal screenshots from the offline run are rehearsal-only and are never used as film footage.
