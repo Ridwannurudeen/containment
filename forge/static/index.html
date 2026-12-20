@@ -8,6 +8,7 @@
     <script defer src="./admin.js"></script>
   </head>
   <body>
+    <div id="create-space-announcement" role="status" aria-atomic="true"></div>
     <main id="admin" aria-busy="true">
       <h1>Lab settings</h1>
       <div id="problem" hidden>
@@ -49,6 +50,10 @@
             <select id="project" name="projectId" required>
               <option value="">Choose a software space</option>
             </select>
+            <button id="create-space" type="button" aria-describedby="create-space-status" hidden disabled>
+              Create a fresh software space
+            </button>
+            <p id="create-space-status" class="subtle"></p>
           </div>
           <div class="field">
             <label for="issue-type">Work-item type</label>

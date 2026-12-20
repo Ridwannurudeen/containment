@@ -38,6 +38,9 @@ const root = element("admin");
 const form = element<HTMLFormElement>("settings-form");
 const fields = element<HTMLFieldSetElement>("settings-fields");
 const project = element<HTMLSelectElement>("project");
+const createSpace = element<HTMLButtonElement>("create-space");
+const createSpaceStatus = element("create-space-status");
+const createSpaceAnnouncement = element("create-space-announcement");
 const issueType = element<HTMLSelectElement>("issue-type");
 const linkType = element<HTMLSelectElement>("link-type");
 const policy = element<HTMLSelectElement>("policy");
@@ -79,6 +82,7 @@ element("setup-rail-help").querySelector("br")!.remove();
 const massOnly = document.querySelectorAll<HTMLElement>("[data-mass]");
 const railStates = [...element("setup-rail").querySelectorAll(".rail-state")];
 let state: Bootstrap | undefined;
+let freshProject: Bootstrap["projects"][number] | undefined;
 let nonMassSample = false;
 let busy = false;
 let dirty = false;
@@ -115,6 +119,11 @@ function sampleStarted(sample?: Bootstrap["sample"]): boolean {
   return !!(sample?.count || sample?.ready || sample?.creating || sample?.resetting || sample?.resetRequired);
 }
 
+function showCreateSpaceStatus(message: string): void {
+  createSpaceStatus.textContent = message;
+  createSpaceAnnouncement.textContent = message;
+}
+
 function controls(loading = false): void {
   const started = sampleStarted(state?.sample);
   const hide = state
@@ -136,6 +145,9 @@ function controls(loading = false): void {
     checkWorkflow.setAttribute("aria-describedby", "setup-rail-help");
   }
   fields.disabled = busy || !state;
+  createSpace.hidden = !state || !!state.settings || started;
+  createSpace.disabled = busy || createSpace.hidden;
+  if (createSpace.hidden) showCreateSpaceStatus("");
   previewButton.disabled = busy;
   previewCorrectionButton.disabled = busy;
   checkWorkflow.disabled = busy || !state;
@@ -507,6 +519,9 @@ async function load(preserve = false): Promise<void> {
     }
     return load(preserve);
   }
+  const confirmed = freshProject;
+  if (confirmed && next.settings?.projectId === confirmed.id && !next.projects.some(({ id }) => id === confirmed.id))
+    next.projects.push(confirmed);
   nonMassSample = (next.sample.id ?? next.defaultSample) !== "mass-v3";
   element("storage-note").hidden = next.recordsMode !== "forge-storage";
   if (
@@ -592,7 +607,7 @@ async function load(preserve = false): Promise<void> {
 async function action(
   work: () => Promise<void>,
   pending: string,
-  focus?: () => HTMLButtonElement,
+  focus?: () => HTMLElement,
 ): Promise<void> {
   if (busy) return;
   busy = true;
@@ -639,7 +654,39 @@ form.addEventListener("input", () => {
   clearSelfTest();
   controls();
 });
+createSpace.addEventListener("click", () => {
+  if (createSpace.disabled) return;
+  void action(async () => {
+    if (createSpace.hidden) return;
+    showCreateSpaceStatus(freshProject
+      ? "Loading work-item types…"
+      : "Creating the Jira software space…");
+    try {
+      freshProject ??= (await request("createProject")).project;
+      const { id, key, name } = freshProject;
+      const label = `${name} (${key})`;
+      if (![...project.options].some((option) => option.value === id))
+        project.add(new Option(label, id));
+      project.options[0].text = "Choose a software space";
+      project.value = id;
+      dirty = true;
+      clearSelfTest();
+      showCreateSpaceStatus("Loading work-item types…");
+      await projectDetails();
+      if (!issueType.value)
+        throw new Error("No work-item types are available yet. Choose Retry to check again or select another space.");
+      showCreateSpaceStatus(`${label} selected.`);
+    } catch (error: unknown) {
+      showCreateSpaceStatus(freshProject
+        ? `${freshProject.name} (${freshProject.key}) selected. Work-item types unavailable.`
+        : "");
+      if (freshProject) options(issueType, [], "Work-item types unavailable");
+      throw error;
+    }
+  }, "", () => project);
+});
 project.addEventListener("change", () => {
+  showCreateSpaceStatus("");
   dirty = true;
   void action(async () => {
     await projectDetails();

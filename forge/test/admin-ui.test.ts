@@ -3395,3 +3395,155 @@ for (const configured of [false, true]) {
     }
   });
 }
+
+
+const freshSpace = { id: "9", key: "FRESH", name: "Fictional fresh space" };
+
+test("fresh space creation stays opt-in, disables double clicks and continues through all four guided steps", async () => {
+  const saved: Record<string, string> = {};
+  const sample = { count: 0, ready: false, id: "mass-v3", generation: "" };
+  let finishCreate!: () => void;
+  const waiting = new Promise<void>((resolve) => { finishCreate = resolve; });
+  const f = await fixture(false, undefined, saved, sample, async (name, payload) => {
+    if (name === "createProject") {
+      assert.equal(payload, undefined);
+      await waiting;
+      return { ok: true, value: { project: freshSpace } };
+    }
+    if (name === "projectDetails")
+      assert.equal((payload as { projectId: string }).projectId, freshSpace.id);
+    if (name === "saveSettings") {
+      assert.equal((payload as { projectId: string }).projectId, freshSpace.id);
+      saved.projectId = freshSpace.id;
+      return { ok: true, value: { message: "Settings saved." } };
+    }
+    if (name === "resetSample") {
+      assert.deepEqual(structuredClone(payload), { confirmation: "RESET", generation: SAMPLE_GENERATION });
+      Object.assign(sample, { count: 0, ready: false, generation: "" });
+      return { ok: true, value: { done: true, message: "Sample reset." } };
+    }
+    if (name === "createSample") {
+      assert.equal((payload as { projectId: string }).projectId, freshSpace.id);
+      Object.assign(sample, { count: 18, ready: true, generation: SAMPLE_GENERATION });
+      return { ok: true, value: { done: true, message: "Sample ready." } };
+    }
+    if (name === "installReleaseGate")
+      return { ok: true, value: { installed: true, transitionCount: 1, message: "Gate installed." } };
+    if (name === "verifyReleaseGate") {
+      assert.equal((payload as { projectId: string }).projectId, freshSpace.id);
+      return verifiedReply;
+    }
+  }, undefined, { projects: [] });
+  const button = f.document.querySelector<HTMLButtonElement>("#create-space");
+  assert.ok(button, "fresh-space creation is offered as an explicit button");
+  const project = f.document.querySelector<HTMLSelectElement>("#project")!;
+  const status = f.document.querySelector("#create-space-status")!;
+  assert.equal(button.textContent!.trim(), "Create a fresh software space");
+  assert.equal(button.disabled, false);
+  assert.equal(button.hidden, false);
+  assert.equal(button.classList.contains("primary"), false);
+  assert.equal(project.value, "");
+  rail(f).prepare.click();
+  assert.deepEqual(f.calls, ["bootstrap"]);
+  try {
+    button.click();
+    assert.equal(button.disabled, true);
+    assert.match(status.textContent!, /Creating the Jira software space/);
+    const announcement = f.document.querySelector("#create-space-announcement");
+    assert.ok(announcement, "creation has a persistent live region");
+    assert.equal(announcement.getAttribute("role"), "status");
+    assert.equal(announcement.closest('[aria-busy="true"]') === null, true);
+    assert.equal(announcement.textContent, status.textContent);
+    button.click();
+    assert.deepEqual(f.calls, ["bootstrap", "createProject"]);
+  } finally {
+    finishCreate();
+    await f.settled();
+  }
+  assert.equal(project.value, freshSpace.id);
+  assert.equal(project.options[0].text, "Choose a software space");
+  assert.equal(project.selectedOptions[0].text, "Fictional fresh space (FRESH)");
+  assert.equal(f.document.querySelector<HTMLSelectElement>("#issue-type")!.value, "2");
+  assert.ok(f.document.activeElement === project);
+  assert.match(status.textContent!, /Fictional fresh space \(FRESH\) selected/);
+  assert.deepEqual(f.calls, ["bootstrap", "createProject", "projectDetails"]);
+  assert.deepEqual(rail(f).states(), ["Not started", "Not started", "Not started", "Not started"]);
+
+  rail(f).prepare.click();
+  await f.settled();
+  assert.deepEqual(rail(f).states(), ["Done", "Done", "Done", "Done"]);
+  assert.equal(button.hidden, true, "saved settings end project creation");
+  assert.equal(project.value, freshSpace.id);
+  const confirmation = f.document.querySelector<HTMLInputElement>("#confirmation")!;
+  confirmation.value = "RESET";
+  confirmation.dispatchEvent(new f.dom.window.Event("input"));
+  f.document.querySelector<HTMLButtonElement>("#reset")!.click();
+  await f.settled();
+  assert.equal(project.value, freshSpace.id, "Reset retains the Jira space");
+  assert.equal(button.hidden, true);
+  rail(f).prepare.click();
+  await f.settled();
+  assert.deepEqual(rail(f).states(), ["Done", "Done", "Done", "Done"]);
+  assert.deepEqual(f.calls.filter((name) => name === "createProject"), ["createProject"]);
+});
+
+test("fresh space creation permission denial keeps the manual picker available and focuses the explanation", async () => {
+  const message = "Jira did not allow project creation. Ask a Jira administrator to create the space or choose an existing one.";
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false }, (name) =>
+    name === "createProject" ? { ok: false, error: message } : undefined);
+  const button = f.document.querySelector<HTMLButtonElement>("#create-space");
+  assert.ok(button);
+  button.click();
+  await f.settled();
+  const error = f.document.querySelector("#error");
+  assert.equal(error?.textContent, message);
+  assert.ok(f.document.activeElement === error);
+  const project = f.document.querySelector<HTMLSelectElement>("#project")!;
+  assert.equal(project.value, "");
+  assert.equal(project.disabled, false);
+  await chooseSpace(f, "5");
+  assert.equal(project.value, "5");
+  assert.equal(f.document.querySelector<HTMLSelectElement>("#issue-type")!.value, "2");
+  assert.deepEqual(f.calls, ["bootstrap", "createProject", "projectDetails"]);
+});
+
+test("fresh space creation keeps its confirmed project when loading work-item types needs Retry", async () => {
+  let loadTypes = false;
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false }, (name) => {
+    if (name === "createProject") return { ok: true, value: { project: freshSpace } };
+    if (name === "projectDetails" && !loadTypes)
+      return { ok: false, error: "Jira work-item types could not be read." };
+  });
+  const button = f.document.querySelector<HTMLButtonElement>("#create-space");
+  assert.ok(button);
+  button.click();
+  await f.settled();
+  assert.match(f.document.querySelector("#error")!.textContent!, /Jira work-item types could not be read/);
+  assert.equal(f.document.querySelector<HTMLSelectElement>("#project")!.value, freshSpace.id);
+  assert.equal(f.document.querySelector<HTMLSelectElement>("#issue-type")!.value, "");
+  loadTypes = true;
+  f.document.querySelector<HTMLButtonElement>("#retry")!.click();
+  await f.settled();
+  assert.deepEqual(f.calls, ["bootstrap", "createProject", "projectDetails", "projectDetails"]);
+  const project = f.document.querySelector<HTMLSelectElement>("#project")!;
+  assert.ok(f.document.activeElement === project);
+  assert.equal(project.value, freshSpace.id);
+  assert.equal(f.document.querySelector<HTMLSelectElement>("#issue-type")!.value, "2");
+});
+
+test("fresh space creation remains unavailable when setup already exists or admin bootstrap is denied", async () => {
+  for (const [configured, sample, error] of [
+    [true, { count: 0, ready: false }, undefined],
+    [false, { count: 1, ready: false }, undefined],
+    [false, { count: 0, ready: false }, "Jira administrator permission is required."],
+  ] as const) {
+    const f = await fixture(configured, undefined, {}, sample, (name) =>
+      name === "bootstrap" && error ? { ok: false, error } : undefined);
+    const button = f.document.querySelector<HTMLButtonElement>("#create-space");
+    assert.ok(button);
+    assert.equal(button.hidden, true);
+    assert.equal(button.disabled, true);
+    button.dispatchEvent(new f.dom.window.Event("click"));
+    assert.equal(f.calls.includes("createProject"), false);
+  }
+});
