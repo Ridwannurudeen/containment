@@ -443,7 +443,7 @@ test("the default Done against a localized workflow is refused with the named-st
   const input = { ...data.input, releaseStatus: "Done" };
   const app = workflowHarness(data);
   const expected =
-    'Workflow "Workflow lokalisiert" has no status named "Done". In Configure, choose release statuses that exist in this workflow. Nothing was changed.';
+    'Workflow "Workflow lokalisiert" has no status named "Done". Statuses in this workflow (Done-category first): "Erledigt", "Offen". In Configure, choose release statuses that exist in this workflow. Nothing was changed.';
   const preflight = await app.setup.preflight(input);
   assert.equal(preflight.compatible, false);
   assert.equal(preflight.message, expected);
