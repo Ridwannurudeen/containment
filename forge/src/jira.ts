@@ -348,6 +348,7 @@ export function verifiedEventIssue(
       if (
         !entry.pending &&
         !entry.removed &&
+        !entry.recovered &&
         entry.issueId !== undefined &&
         eventOwnershipMatches(issue, setup, entry)
       )

@@ -557,6 +557,7 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
     "another-key",
   ]);
   let loseNoticeAck = false;
+  let loseEventAck: string | undefined;
   const state: ReinstallState = previous ?? {
     issues: new Map<string, FakeIssue>(),
     workflowInventory,
@@ -772,6 +773,19 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
       const props = (body?.properties as Array<{ key: string; value: unknown }>) ?? [];
       for (const property of props) issue._props.set(property.key, property.value);
       issues.set(id, issue);
+      if (
+        loseEventAck &&
+        props.some(
+          (property) =>
+            property.key === "asfound-event" &&
+            typeof property.value === "object" &&
+            property.value !== null &&
+            (property.value as { id?: unknown }).id === loseEventAck,
+        )
+      ) {
+        loseEventAck = undefined;
+        throw new Error("response interrupted");
+      }
       if (
         loseNoticeAck &&
         typeof fields.summary === "string" &&
@@ -1084,6 +1098,9 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
     reconcile,
     loseNextNoticeAck: () => {
       loseNoticeAck = true;
+    },
+    loseNextEventAck: (eventId: string) => {
+      loseEventAck = eventId;
     },
     calls,
     validatorPayloads,
@@ -3915,6 +3932,82 @@ test("second run: Create excludes a duplicated event identity from the earlier-i
   assert.equal(reply.ok, false);
   assert.equal(reply.error, `${earlierStopMessage(22, exampleKey)}${ambiguousNote(1)}`);
   assert.equal(reply.error!.includes(duplicate.key), false);
+  assert.deepEqual(snapshotSampleIssues(second), before);
+  assert.deepEqual(issueOrWorkflowWrites(second.calls.slice(marker)), []);
+});
+
+test("second run: Create asks for inspection for an event recovered after an interrupted create", async () => {
+  const first = createWorld({ ...SECOND_RUN_OPTIONS });
+  await configuredForCreate(first);
+  const projectId = first.options.projectId;
+  first.loseNextEventAck("EV-0512-MAINT");
+  let operation = "";
+  let reply = await first.invokeAdmin("createSample", { sample: "mass-v3", projectId });
+  while (reply.ok && reply.value?.done !== true) {
+    operation = String(reply.value?.operation);
+    assert.match(operation, /\S/, "Create returns an operation to resume");
+    reply = await first.invokeAdmin("createSample", { operation });
+  }
+  assert.equal(reply.ok, false);
+  assert.match(reply.error ?? "", /response interrupted/);
+  const maintenance = eventSampleIssue(first, "EV-0512-MAINT");
+  let resumed = await first.invokeAdmin("createSample", { operation });
+  while (resumed.ok && resumed.value?.done !== true)
+    resumed = await first.invokeAdmin("createSample", {
+      operation: String(resumed.value?.operation ?? operation),
+    });
+  assert.equal(resumed.ok, true, resumed.error);
+  assert.equal(resumed.value?.done, true);
+  assert.equal(sampleIssues(first).length, 22);
+  const standard = sampleIssues(first).find((issue) =>
+    issue._props.has("asfound-event-setup"),
+  );
+  assert.ok(standard, "the standard carries the sample event mirror");
+  const setup = standard._props.get("asfound-event-setup") as {
+    events: { event: { id: string }; issueId?: string; recovered?: boolean }[];
+  };
+  const entry = setup.events.find((candidate) => candidate.event.id === "EV-0512-MAINT");
+  assert.ok(entry, "the event mirror lists the maintenance event");
+  assert.equal(entry.issueId, maintenance.id);
+  assert.equal(entry.recovered, true);
+  const exampleKey = firstSampleKey(first);
+  assert.notEqual(exampleKey, maintenance.key);
+  const before = snapshotSampleIssues(first);
+  const second = createWorld({ ...SECOND_RUN_OPTIONS }, first.state);
+  const marker = second.calls.length;
+  const secondReply = await attemptCreate(second);
+  assert.equal(secondReply.ok, false);
+  assert.equal(secondReply.error, `${earlierStopMessage(21, exampleKey)}${ambiguousNote(1)}`);
+  assert.equal(secondReply.error!.includes(maintenance.key), false);
+  assert.deepEqual(snapshotSampleIssues(second), before);
+  assert.deepEqual(issueOrWorkflowWrites(second.calls.slice(marker)), []);
+});
+
+test("second run: Create asks for inspection for an event entry marked recovered in the mirror", async () => {
+  const first = await setupOnlyWorld();
+  const maintenance = eventSampleIssue(first, "EV-0512-MAINT");
+  const standard = sampleIssues(first).find((issue) =>
+    issue._props.has("asfound-event-setup"),
+  );
+  assert.ok(standard, "the standard carries the sample event mirror");
+  const setup = structuredClone(standard._props.get("asfound-event-setup")) as {
+    events: { event: { id: string }; issueId?: string; recovered?: boolean }[];
+  };
+  const entry = setup.events.find((candidate) => candidate.event.id === "EV-0512-MAINT");
+  assert.ok(entry, "the event mirror lists the maintenance event");
+  assert.equal(entry.issueId, maintenance.id);
+  assert.equal(entry.recovered, undefined);
+  entry.recovered = true;
+  standard._props.set("asfound-event-setup", setup);
+  const exampleKey = firstSampleKey(first);
+  assert.notEqual(exampleKey, maintenance.key);
+  const before = snapshotSampleIssues(first);
+  const second = createWorld({ ...SECOND_RUN_OPTIONS }, first.state);
+  const marker = second.calls.length;
+  const reply = await attemptCreate(second);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, `${earlierStopMessage(21, exampleKey)}${ambiguousNote(1)}`);
+  assert.equal(reply.error!.includes(maintenance.key), false);
   assert.deepEqual(snapshotSampleIssues(second), before);
   assert.deepEqual(issueOrWorkflowWrites(second.calls.slice(marker)), []);
 });
