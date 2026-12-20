@@ -867,7 +867,9 @@ test("reopened Setup points an administrator to the saved refusal after sample a
   };
   (f.document.getElementById("run") as HTMLButtonElement).click();
   await f.settled();
+  assert.match(f.status.textContent!, /Sample look-back saved/);
   assert.match(protection.textContent!, /Run Self-test.*recorded Jira refusal/i);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
   f.button.click();
   await f.settled();
   assert.equal(protection.textContent, receipt);

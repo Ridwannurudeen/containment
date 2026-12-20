@@ -459,6 +459,10 @@ async function graphProbe(check: OptionalCheck): Promise<OptionalCheck> {
 
 function clearSelfTest(): void {
   setupVerified = false;
+  clearSelfTestResults();
+}
+
+function clearSelfTestResults(): void {
   if (!railRunning) clearRail();
   gateProtection.textContent =
     "Run Self-test to check workflow protection and any recorded Jira refusal.";
@@ -800,7 +804,7 @@ reset.addEventListener("click", () => {
 });
 run.addEventListener("click", () => {
   void action(async () => {
-    clearSelfTest();
+    clearSelfTestResults();
     const result = await request("runLookBack");
     const output = element("look-back");
     output.textContent = `${result.counts["still conforms"]} still conform; ${result.counts["now fails"]} now fail; ${result.counts.indeterminate} indeterminate. Policy: ${result.policy}. Evidence hash: ${result.hash}.`;
