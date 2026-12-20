@@ -18,6 +18,7 @@ import {
   type CaseView,
 } from "../../src/case-import.ts";
 import pressureFixture from "../../test/fixtures/cases/pressure.json" with { type: "json" };
+import pressureReversal from "../../test/fixtures/cases/pressure-reversal.json" with { type: "json" };
 import torqueFixture from "../../test/fixtures/cases/torque.json" with { type: "json" };
 import type { JiraIssue } from "../../src/jira.ts";
 import { App } from "../src/App.tsx";
@@ -2082,7 +2083,7 @@ for (const example of [
       name: `Imported case: ${plan.title}`,
     });
     const fictionalNote = view.getByText(
-      "Fictional example data. This saved case was imported from a built-in example.",
+      "This case ID matches a built-in fictional example.",
     );
     assert.equal(fictionalNote.tagName, "P");
     assert.equal(fictionalNote.closest(".case-saved") !== null, true);
@@ -2096,7 +2097,7 @@ for (const example of [
       .getByRole("button", { name: `Open ${plan.title}` })
       .closest("li");
     assert.ok(listItem);
-    const tag = within(listItem).getByText("Fictional example");
+    const tag = within(listItem).getByText("Matches fictional example ID");
     assert.equal(tag.tagName, "SPAN");
     assert.equal(tag.className, "case-example-tag");
   });
@@ -2186,18 +2187,18 @@ test("loading an example whose saved case ID has different data reports that not
   );
 });
 
-test("a saved case that is not a built-in example has no fictional example note", async () => {
+test("a saved case with an unrelated ID has no fictional example match", async () => {
   const app = fixture();
   const view = render(<CaseImport client={app.client} />);
   await open(view);
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
   await view.findByRole("heading", { name: "Imported case: Pressure review" });
-  assert.equal(view.queryByText(/Fictional example data/) === null, true);
+  assert.equal(view.queryByText("This case ID matches a built-in fictional example.") === null, true);
   const listItem = view
     .getByRole("button", { name: "Open Pressure review" })
     .closest("li");
   assert.ok(listItem);
-  assert.equal(within(listItem).queryByText("Fictional example") === null, true);
+  assert.equal(within(listItem).queryByText("Matches fictional example ID") === null, true);
 });
 
 test("editing the loaded pressure reading invalidates the old preview and the real preview shows changed verdicts", async () => {
@@ -2344,6 +2345,59 @@ test("the fictional pressure reversal compares both engine outcomes without savi
   assert.ok(view.queryByRole("table", { name: /Before and after the pressure exchange/ }) === null);
 });
 
+test("an uploaded case sharing the pressure reversal ID shows an ID match and omits the exchange", async () => {
+  const app = realImportClient();
+  const view = render(<CaseImport client={app.client} />);
+  await openFresh(view, app.calls);
+
+  const upload = {
+    ...pressureReversal,
+    title: "Independent records",
+    lots: pressureReversal.lots.map((lot, index) =>
+      index === 0
+        ? { ...lot, customer: "Independent Customer" }
+        : { ...lot, shipped: false },
+    ),
+  };
+  const editor = view.getByLabelText("Case JSON") as HTMLTextAreaElement;
+  const json = JSON.stringify(upload);
+  const file = new File([json], "independent-records.json", {
+    type: "application/json",
+  });
+  fireEvent.change(view.getByLabelText("Case file"), {
+    target: { files: [file] },
+  });
+  await waitFor(() => assert.equal(editor.value, json));
+  fireEvent.click(view.getByRole("button", { name: "Preview case" }));
+  await view.findByRole("heading", { name: "Preview Independent records" });
+  const exchange = { name: "Preview 001 ↔ 003 exchange" };
+  assert.equal(view.queryByRole("button", exchange) === null, true);
+  assert.deepEqual(app.writes, []);
+
+  fireEvent.click(view.getByRole("button", { name: "Import Independent records" }));
+  const heading = await view.findByRole("heading", {
+    name: "Imported case: Independent records",
+  });
+  const saved = heading.closest(".case-saved");
+  const item = (await view.findByRole("button", {
+    name: "Open Independent records",
+  })).closest("li");
+  assert.ok(saved && item);
+  assert.deepEqual(
+    {
+      library: item.querySelector(".case-example-tag")?.textContent,
+      saved: saved.querySelector(".field-note")?.textContent,
+      exchange: within(saved as HTMLElement).queryByRole("button", exchange) !== null,
+    },
+    {
+      library: "Matches fictional example ID",
+      saved: "This case ID matches a built-in fictional example.",
+      exchange: false,
+    },
+  );
+  assert.deepEqual(app.writes, ["insertImportedCase"]);
+});
+
 test("saving the pressure exchange stales the Harbor review and a new acknowledgement creates its Valley replacement", async () => {
   const app = realImportClient();
   const view = render(<CaseImport client={app.client} />);
@@ -2354,6 +2408,8 @@ test("saving the pressure exchange stales the Harbor review and a new acknowledg
     fireEvent.click(view.getByRole("checkbox", { name: /I acknowledge this saved evidence/ }));
     fireEvent.click(view.getByRole("button", { name: "Create Jira review" }));
   };
+  await view.findByRole("heading", { name: "Imported case: Pressure seal customer reversal" });
+  fireEvent.click(await view.findByRole("button", { name: "Open Pressure seal customer reversal" }));
   await view.findByRole("heading", { name: "Imported case: Pressure seal customer reversal" });
   createReview();
   await view.findByRole("button", { name: "Open current Jira review" });

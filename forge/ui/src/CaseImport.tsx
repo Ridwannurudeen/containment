@@ -16,6 +16,7 @@ import pressureReversal from "../../test/fixtures/cases/pressure-reversal.json" 
 import torqueExample from "../../test/fixtures/cases/torque.json" with { type: "json" };
 import type { Client } from "./client.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
+import { canonical } from "./impact-record.ts";
 import { LookBack } from "./Panel.tsx";
 
 const EXAMPLES = [
@@ -27,7 +28,7 @@ const EXAMPLES = [
   },
   { name: "torque", label: "Load torque example", data: torqueExample },
 ] as const;
-const isExampleCase = (caseId: string) =>
+const matchesExampleId = (caseId: string) =>
   EXAMPLES.some((example) => example.data.caseId === caseId);
 
 type AmendmentRow = Pick<
@@ -37,6 +38,24 @@ type AmendmentRow = Pick<
 type CaseReview = NonNullable<CaseView["reviews"]>[number];
 const PRESSURE_EXCHANGE = "Preview 001 ↔ 003 exchange";
 const [pressureFirst, , pressureThird] = pressureReversal.measurements;
+const pressureEvidence = canonical({
+  title: pressureReversal.title,
+  instruments: pressureReversal.instruments,
+  calibrations: pressureReversal.calibrations.map(({ unit, ...row }) => row),
+  lots: pressureReversal.lots.map((lot) => ({
+    ...lot,
+    instrumentIds: lot.specifications.map(({ instrumentId }) => instrumentId),
+    specifications: lot.specifications.map(({ unit, ...spec }) => spec),
+  })),
+  measurements: pressureReversal.measurements,
+  evidence: pressureReversal.evidence,
+});
+
+function matchesPressureEvidence({
+  title, instruments, calibrations, lots, measurements, evidence,
+}: CaseView) {
+  return canonical({ title, instruments, calibrations, lots, measurements, evidence }) === pressureEvidence;
+}
 
 function pressureExchange(measurements: readonly AmendmentRow[]) {
   const first = measurements.find(({ id }) => id === pressureFirst.id);
@@ -892,7 +911,8 @@ export function CaseImport({
     }
   }
 
-  const savedExchange = saved?.caseId === pressureReversal.caseId
+  const savedExchange = saved?.caseId === pressureReversal.caseId &&
+    matchesPressureEvidence(saved)
     ? pressureExchange(saved.measurements)
     : undefined;
 
@@ -1117,8 +1137,8 @@ export function CaseImport({
                     Open {entry.title}
                   </button>
                   <code>{entry.caseId}</code>
-                  {isExampleCase(entry.caseId) && (
-                    <span className="case-example-tag">Fictional example</span>
+                  {matchesExampleId(entry.caseId) && (
+                    <span className="case-example-tag">Matches fictional example ID</span>
                   )}
                 </li>
               ))}
@@ -1148,10 +1168,9 @@ export function CaseImport({
         {saved && (
           <div className="case-saved">
             <h2>Imported case: {saved.title}</h2>
-            {isExampleCase(saved.caseId) && (
+            {matchesExampleId(saved.caseId) && (
               <p className="field-note">
-                Fictional example data. This saved case was imported from a
-                built-in example.
+                This case ID matches a built-in fictional example.
               </p>
             )}
             <p className="muted">
