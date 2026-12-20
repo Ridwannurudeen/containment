@@ -1,4 +1,5 @@
 import { auxiliaryReplies } from "./case-replies.ts";
+import { canonical } from "./impact-record.ts";
 import { lotReceipt, type Contract, type Decoder } from "./platform-reply.ts";
 import {
   array, boolean, calibration, count, counts, either, empty, instrument, issue, lab,
@@ -26,6 +27,9 @@ const labView = shape({
   ...snapshot, revision: nonblank,
   lookBacks: array(either(shape({ failureId: string, report }), shape({ failureId: string, error: string }))),
 });
+const savedRecord: Decoder<Checked<typeof labView>> = (value, payload): value is Checked<typeof labView> =>
+  labView(value) && value.revision !== payload?.revision &&
+  value.records.some(({ record }) => canonical(record) === canonical(payload?.record));
 const measurementPending = shape({ measurementSave: literal("reconciling") });
 const evidenceText = { headline: string, evidence: string };
 const evidencePage = {
@@ -43,7 +47,7 @@ const identity = shape({ calibrationIssueId: string, hash: string, revision: str
 const evidenceChange = { original: identity, superseding: identity };
 const lotIdentity = { lotId: nonblank };
 const heldLot = { ...lotIdentity, held: boolean };
-const holdReceipt = shape({ ...heldLot, approved: boolean });
+const heldReceipt = { ...lotIdentity, held: literal(true), released: optional(literal(false)) };
 const notice = { issueKey: string, customer: string };
 const lotHold = shape({
   ...heldLot, approved: boolean, maySign: boolean,
@@ -125,10 +129,10 @@ export const labReplies = {
   storedEvidence: (value: unknown, payload: Record<string, unknown> | undefined):
     value is Checked<typeof computed> | Checked<typeof storedInput> =>
     payload?.receipt === undefined ? computed(value) : storedInput(value),
-  saveRecord: labView,
+  saveRecord: savedRecord,
   saveMeasurements: either(measurementPending, labView),
-  holdLot: lotReceipt(holdReceipt),
-  signRelease: lotReceipt(holdReceipt),
+  holdLot: lotReceipt(shape({ ...heldReceipt, approved: boolean, gate: optional(literal("awaiting-approval", "approved")) })),
+  signRelease: lotReceipt(shape({ ...heldReceipt, approved: literal(true), gate: optional(literal("approved")) })),
   draftNotice: lotReceipt(lotHold),
   recoverNotice: lotReceipt(shape(lotIdentity)),
   withdrawNotice: lotReceipt(shape(lotIdentity)),

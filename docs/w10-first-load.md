@@ -172,3 +172,12 @@ The shared invoke decoder checks the success envelope and action-specific contra
 - R2-08. An empty success receipt leaves the hold on GP-26Q4 unresolved. The regression checks for the fixed write guidance, one invocation and no saved confirmation.
 - R2-09. Configure gives fixed read guidance for an empty preview report, a null result row or an empty correction report.
 - R2-10. Configure issues zero Create calls for the tested invalid bootstrap operation shapes, invalid token strings, mismatched generation or string-valued creating flag.
+
+### Write receipt follow-up
+
+- RC-01. Hold and approval require a receipt for the requested lot with the expected state. Clearing a stale hold and withdrawing a notice confirm from the refreshed lot and the named source or draft. The regressions cover the unchanged ST-2610 and GP-26Q4 receipts, a refused refresh, and matching results.
+- RC-02. Record edit shows Saved only when the returned Lab view contains the submitted record at a new revision. Unconfirmed outcomes prompt a reconciliation read. The calibration regression covers an unchanged readback, mismatched fields at a different revision, and matching fields at the old revision.
+- RC-03. A full measurement save reply must contain every submitted reading with the same id, lot, instrument, timestamp and value. The two-row corrected export regression covers an unchanged snapshot and the saved readings.
+- RC-04. Impact confirms attachment only when the Jira upload reply names the submitted HTML file. The regression exercises an empty upload result, an unrelated filename and the matching filename.
+
+The regression tests verify a single write per submission in these cases.

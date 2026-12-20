@@ -27,6 +27,7 @@ import {
 import { Lab } from "./Lab.tsx";
 import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { needsReview, reviewChange } from "./lookback.ts";
+import { PLATFORM_WRITE_ERROR } from "./platform-reply.ts";
 import { ReleaseBlockers } from "./ReleaseBlockers.tsx";
 import { theme } from "./theme.ts";
 import { Walkthrough } from "./Walkthrough.tsx";
@@ -107,6 +108,15 @@ function savedCorrectionMessage(before: LabView | undefined, after: LabView): st
   return delta
     ? `Saved. ${delta} Return to the failed calibration to review the correction.`
     : "Saved. Open the Look-back tab to see the updated evidence.";
+}
+
+function matchesMeasurements(saved: Measurement[], submitted: Measurement[]): boolean {
+  const byId = new Map(saved.map((row) => [row.id, row]));
+  return submitted.every((row) => {
+    const current = byId.get(row.id);
+    return current?.at === row.at && current.value === row.value &&
+      current.instrumentId === row.instrumentId && current.lot === row.lot;
+  });
 }
 
 export function App({
@@ -452,12 +462,7 @@ export function App({
       retryAttempt.current = 0;
       const savedMeasurements = pendingMeasurementSave.current;
       if (savedMeasurements) {
-        const byId = new Map(next.lab.measurements.map((row) => [row.id, row]));
-        const matches = savedMeasurements.rows.every((row) => {
-          const current = byId.get(row.id);
-          return current?.at === row.at && current.value === row.value &&
-            current.instrumentId === row.instrumentId && current.lot === row.lot;
-        });
+        const matches = matchesMeasurements(next.lab.measurements, savedMeasurements.rows);
         if (!matches && !useCurrentReadings && (!savedMeasurements.acknowledged ||
           next.revision === savedMeasurements.previousRevision)) {
           setStatus((previous) => previous && { ...previous, mayUseCurrentReadings: true });
@@ -798,8 +803,9 @@ export function App({
               return { measurementSave: "unknown" } as const;
             throw cause;
           });
-        if ("measurementSave" in result) {
-          const acknowledged = result.measurementSave === "reconciling";
+        const pending = "measurementSave" in result;
+        if (pending || !matchesMeasurements(result.lab.measurements, edit.rows)) {
+          const acknowledged = pending && result.measurementSave === "reconciling";
           pendingMeasurementSave.current = { rows: edit.rows, previousRevision: data.revision, acknowledged };
           markDirty(false);
           setStatus({
@@ -815,7 +821,15 @@ export function App({
         }
         next = result;
       } else {
-        next = await client.request<LabView>("saveRecord", input);
+        try {
+          next = await client.request<LabView>("saveRecord", input);
+        } catch (cause: unknown) {
+          if (!(cause instanceof Error) || cause.name !== "PlatformReplyError") throw cause;
+          setStatus({ message: PLATFORM_WRITE_ERROR });
+          pendingInvalidation.current = false;
+          await load({ preserveStatus: true });
+          return;
+        }
       }
       requestId.current++;
       setLoading(false);
@@ -872,11 +886,18 @@ export function App({
               ? `Withdrawing draft for ${lotId}…`
               : `Drafting notice for ${lotId}…`,
     );
+    const withdrawing = action === "withdrawNotice";
     const announce = (next: PanelData) => {
       keepRowInView(lotId);
-      if (next.revision !== revision || next.report?.hash !== report?.hash)
+      const current = next.revision === revision && next.report?.hash === report?.hash;
+      const lot = current ? next.containment?.holds.find((entry) => entry.lotId === lotId) : undefined;
+      if (withdrawing) {
+        setStatus({ message: lot?.withdrawals?.some(({ issueId }) => issueId === noticeIssueId)
+          ? "Customer notice withdrawn. The Jira draft and its edits are preserved."
+          : PLATFORM_WRITE_ERROR });
         return;
-      const lot = next.containment?.holds.find((entry) => entry.lotId === lotId);
+      }
+      if (!current) return;
       if (action === "holdLot" && lot?.held)
         setStatus({ message: "Lot held. Release needs second-person approval." });
       if (action === "signRelease" && lot?.approved)
@@ -888,8 +909,6 @@ export function App({
         setStatus({
           message: "Customer notice drafted for human review and sending.",
         });
-      if (action === "withdrawNotice" && lot?.withdrawals?.some(({ issueId }) => issueId === noticeIssueId))
-        setStatus({ message: "Customer notice withdrawn. The Jira draft and its edits are preserved." });
       if (
         recovering &&
         next.containment &&
@@ -924,8 +943,9 @@ export function App({
       if (retryTimer.current === undefined)
         // The write is confirmed, but nothing on screen may claim its result until a read succeeds.
         setStatus({
-          message:
-            "The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot.",
+          message: withdrawing
+            ? PLATFORM_WRITE_ERROR
+            : "The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot.",
         });
     } catch (problem: unknown) {
       clearContainment();
@@ -969,9 +989,18 @@ export function App({
           ? `Recording approval for ${lot.lotId}…`
           : `Clearing stale hold on ${lot.lotId}…`,
     );
+    const clearing = action === "clearStaleHold";
     const announce = (next: PanelData) => {
       keepRowInView(lot.lotId, calibrationIssueId);
-      const after = next.lotContext?.sources.find(({ issueId }) => issueId === calibrationIssueId);
+      const nextLot = next.lotContext;
+      const after = nextLot?.sources.find(({ issueId }) => issueId === calibrationIssueId);
+      if (clearing) {
+        const cleared = nextLot?.lotId === lot.lotId && nextLot.revision === lot.revision && !after?.heldSource;
+        setStatus({ message: !cleared ? PLATFORM_WRITE_ERROR : nextLot.held
+          ? "Stale hold cleared. Another cause still holds this lot."
+          : "Stale hold cleared. No hold remains on this lot." });
+        return;
+      }
       setStatus({ message: "Saved. The refreshed lot shows the current state of this source." });
       if (action === "holdLot" && after?.heldSource)
         setStatus({ message: "Hold recorded for this source. Release needs second-person approval." });
@@ -979,12 +1008,6 @@ export function App({
         setStatus({
           message:
             "Second-person approval recorded for this source. Release needs current approval of every outstanding cause.",
-        });
-      if (action === "clearStaleHold" && !after?.heldSource)
-        setStatus({
-          message: next.lotContext?.held
-            ? "Stale hold cleared. Another cause still holds this lot."
-            : "Stale hold cleared. No hold remains on this lot.",
         });
     };
     setError("");
@@ -1010,8 +1033,9 @@ export function App({
       if (next || pendingInvalidation.current) return;
       if (retryTimer.current === undefined)
         setStatus({
-          message:
-            "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.",
+          message: clearing
+            ? PLATFORM_WRITE_ERROR
+            : "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.",
         });
     } catch (problem: unknown) {
       clearContainment();

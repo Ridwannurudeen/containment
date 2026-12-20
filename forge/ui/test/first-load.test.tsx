@@ -837,6 +837,109 @@ test("R2-07: an empty Lab write receipt never claims a save or replays the write
   }
 });
 
+test("RC-02: record confirmation requires the edited calibration and a new revision", async (t) => {
+  const calibrationId = "CAL-BAL01-0608";
+  const validUntil = "2027-01-01T00:00:00.000Z";
+  for (const receipt of ["unchanged", "wrong fields", "same revision", "saved"] as const) {
+    await t.test(receipt, async (subtest) => {
+      subtest.mock.timers.enable({ apis: ["setTimeout"] });
+      const app = fixture("mass-v3");
+      const before = app.snapshot();
+      const invocations: string[] = [];
+      const client = bridged(app, async (name, payload) => {
+        invocations.push(name);
+        if (name !== "saveRecord")
+          return { ok: true, value: await app.client.request(name, payload) };
+        const record = payload?.record as LabRecord;
+        assert.equal(payload?.revision, before.revision);
+        assert.equal(record.kind, "calibration");
+        assert.equal(record.data.id, calibrationId);
+        assert.equal(record.data.validUntil, validUntil);
+        if (receipt === "unchanged") return { ok: true, value: before };
+        if (receipt === "wrong fields")
+          return { ok: true, value: { ...before, revision: "another-revision" } };
+        const value = await app.client.request<PanelData>(name, payload);
+        return {
+          ok: true,
+          value: receipt === "same revision" ? { ...value, revision: before.revision } : value,
+        };
+      });
+      const view = render(<App mode="lab" client={client} />);
+      try {
+        await flush();
+        fireEvent.click(view.getByRole("tab", { name: "Record edit" }));
+        fireEvent.click(view.getByRole("button", { name: "Calibrations" }));
+        fireEvent.change(view.getByLabelText("Record", { exact: true }), { target: { value: calibrationId } });
+        const date = view.getByLabelText("Calibration valid until (ISO, optional)");
+        assert.equal((date as HTMLInputElement).value, "");
+        fireEvent.change(date, { target: { value: validUntil } });
+        fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+        await flush();
+        if (receipt === "saved") {
+          assert.ok(view.getByText("Saved. The Look-back tab shows the updated evidence."));
+        } else {
+          assert.ok(!view.queryByText(/^Saved\./));
+          assert.ok(view.getByText(WRITE_SENTENCE));
+          assert.deepEqual(invocations.filter((name) => name !== "onsetCandidates"),
+            ["labSnapshot", "saveRecord", "labSnapshot"]);
+        }
+        await advance(subtest, 30000);
+        assert.equal(invocations.filter((name) => name === "saveRecord").length, 1);
+      } finally {
+        view.unmount();
+        subtest.mock.timers.reset();
+      }
+    });
+  }
+});
+
+test("RC-03: a corrected CSV receipt must contain both submitted readings", async (t) => {
+  for (const saved of [false, true]) {
+    await t.test(saved ? "saved readings" : "unchanged readings", async (subtest) => {
+      subtest.mock.timers.enable({ apis: ["setTimeout"] });
+      const app = fixture("mass-v3");
+      const before = app.snapshot();
+      const invocations: string[] = [];
+      const client = bridged(app, async (name, payload) => {
+        invocations.push(name);
+        if (name === "saveMeasurements") {
+          const rows = payload?.rows as Measurement[];
+          assert.deepEqual(rows.map(({ id, value }) => [id, value]), [
+            ["GP-BAL01-03", 100015],
+            ["GP-BAL01-20", 100034],
+          ]);
+          if (!saved) return { ok: true, value: before };
+        }
+        return { ok: true, value: await app.client.request(name, payload) };
+      });
+      const view = render(<App mode="lab" client={client} />);
+      try {
+        await flush();
+        fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
+        fireEvent.click(view.getByRole("button", { name: "Load corrected export" }));
+        fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+        await flush();
+        fireEvent.click(view.getByRole("button", { name: "Import 2 measurements" }));
+        await flush();
+        if (saved) {
+          assert.ok(view.getByText(/^Saved\./));
+          assert.ok(view.getByRole("button", { name: "Return to failed calibration" }));
+        } else {
+          assert.ok(!view.queryByText(/^(?:Saved\.|Measurements saved)/));
+          assert.ok(view.getByText("Measurement save could not be confirmed. Check the current lab before importing again."));
+          assert.deepEqual(invocations.filter((name) => name !== "onsetCandidates"),
+            ["labSnapshot", "previewAmendment", "saveMeasurements", "labSnapshot"]);
+        }
+        await advance(subtest, 30000);
+        assert.equal(invocations.filter((name) => name === "saveMeasurements").length, 1);
+      } finally {
+        view.unmount();
+        subtest.mock.timers.reset();
+      }
+    });
+  }
+});
+
 test("R2-08: an empty GP-26Q4 hold receipt leaves the lot unresolved when its refresh fails", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const app = fixture("mass-v3");
@@ -868,5 +971,133 @@ test("R2-08: an empty GP-26Q4 hold receipt leaves the lot unresolved when its re
   } finally {
     view.unmount();
     t.mock.timers.reset();
+  }
+});
+
+test("RC-01: an unchanged hold or approval receipt leaves the lot unresolved", async (t) => {
+  for (const [sampleId, lotId, action, label, gate] of [
+    ["thermal", "ST-2610", "holdLot", "Hold lot ST-2610", "no-hold"],
+    ["mass-v3", "GP-26Q4", "signRelease", "Approve release for lot GP-26Q4", "awaiting-approval"],
+  ] as const) {
+    for (const confirmed of [false, true]) {
+      await t.test(`${action} ${confirmed ? "confirmed" : "unchanged"}`, async (subtest) => {
+        subtest.mock.timers.enable({ apis: ["setTimeout"] });
+        const app = fixture(sampleId);
+        if (action === "signRelease") {
+          await app.client.request("holdLot", { lotId });
+          app.flags.secondPerson = true;
+        }
+        const initial = app.snapshot();
+        const unchanged = initial.containment!.holds.find((hold) => hold.lotId === lotId)!;
+        unchanged.gate = gate;
+        assert.equal(unchanged.held, action === "signRelease");
+        assert.equal(unchanged.approved, false);
+
+        const invoked: string[] = [];
+        const client = bridged(app, async (name, payload) => {
+          invoked.push(name);
+          if (name === "panelSnapshot")
+            return invoked.includes(action)
+              ? { ok: false, error: "Jira permission denied. Check access and retry." }
+              : { ok: true, value: initial };
+          if (name === action) {
+            assert.equal(payload?.lotId, lotId);
+            if (!confirmed) return { ok: true, value: unchanged };
+            await app.client.request(name, payload);
+            const applied = app.snapshot().containment!.holds.find((hold) => hold.lotId === lotId)!;
+            return { ok: true, value: { ...applied, gate: action === "holdLot" ? "awaiting-approval" : "approved" } };
+          }
+          return { ok: true, value: await app.client.request(name, payload) };
+        });
+        const view = render(<App mode="panel" client={client} />);
+        try {
+          await flush();
+          const row = view.getByRole("rowheader", { name: lotId }).closest("tr")!;
+          fireEvent.click(within(row).getByRole("button", { name: label }));
+          await flush();
+          if (confirmed) {
+            assert.ok(view.getByText("The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot."));
+          } else {
+          assert.ok(!view.queryByText(/^The change was saved/));
+            assert.ok(within(row).getByRole("alert").textContent?.includes(WRITE_SENTENCE));
+            fireEvent.click(within(row).getByRole("button", { name: "Refresh Look-back" }));
+            await flush();
+            assert.match(within(row).getByRole("alert").textContent!, /Jira permission denied/);
+          }
+          await advance(subtest, 20_000);
+          assert.deepEqual(invoked, ["panelSnapshot", "onsetCandidates", action, "panelSnapshot"]);
+        } finally {
+          view.unmount();
+          subtest.mock.timers.reset();
+        }
+      });
+    }
+  }
+});
+
+test("RC-01: clearing a hold or withdrawing a notice requires matching readback", async (t) => {
+  for (const action of ["clearStaleHold", "withdrawNotice"] as const) {
+    for (const outcome of ["confirmed", "unchanged", "unreadable"] as const) {
+      await t.test(`${action} ${outcome}`, async () => {
+        const app = fixture("mass-v3");
+        const before = app.snapshot();
+        const after = app.snapshot();
+        const clear = action === "clearStaleHold";
+        const lotId = clear ? "GP-26Q4" : "GP-26Q2";
+        if (clear) {
+          before.lotContext = {
+            lotId, held: true, approval: "stale", status: "Held",
+            holdRenewalAvailable: false, fictionalHolder: false, changes: [],
+            revision: before.revision,
+            sources: [{
+              issueId: "10011", issueKey: "LAB-12", calibrationId: "SOURCE",
+              heldSource: true, approvedSource: false, approval: "stale", clearable: true, readings: [],
+            }],
+          };
+          after.lotContext = { ...before.lotContext, held: false, approval: "none", sources: [] };
+        } else {
+          const draft = { issueKey: "LAB-99", issueId: "10099" };
+          const hold = (panel: PanelData) => panel.containment!.holds.find((row) => row.lotId === lotId)!;
+          hold(before).obsoleteNotice = { ...draft, mayWithdraw: true };
+          hold(after).withdrawals = [{
+            ...draft, customer: "Fictional Customer B",
+            original: { calibrationIssueId: "10011", hash: "a".repeat(64), revision: "b".repeat(64) },
+            superseding: { calibrationIssueId: "10011", hash: after.report!.hash, revision: after.revision },
+          }];
+        }
+        let writes = 0;
+        const client = bridged(app, async (name, payload) => {
+          if (name === action) {
+            writes++;
+            assert.equal(payload?.lotId, lotId);
+            return { ok: true, value: clear ? { lotId, held: false } : { lotId } };
+          }
+          if (name === "panelSnapshot")
+            return writes && outcome === "unreadable"
+              ? { ok: false, error: "Jira permission denied. Check access and retry." }
+              : { ok: true, value: writes && outcome === "confirmed" ? after : before };
+          return { ok: true, value: await app.client.request(name, payload) };
+        });
+        const view = render(<App mode="panel" client={client} />);
+        try {
+          await flush();
+          fireEvent.click(view.getByRole("button", { name: clear
+            ? "Clear stale hold from SOURCE on lot GP-26Q4"
+            : "Withdraw draft LAB-99" }));
+          await flush();
+          const confirmed = clear
+            ? "Stale hold cleared. No hold remains on this lot."
+            : "Customer notice withdrawn. The Jira draft and its edits are preserved.";
+          assert.equal(Boolean(view.queryByText(confirmed)), outcome === "confirmed");
+          if (outcome !== "confirmed") {
+            assert.ok(view.getByText(WRITE_SENTENCE));
+          assert.ok(!view.queryByText(/^(?:The change was saved|Saved\.)/));
+          }
+          assert.equal(writes, 1);
+        } finally {
+          view.unmount();
+        }
+      });
+    }
   }
 });
