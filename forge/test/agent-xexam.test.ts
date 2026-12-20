@@ -635,7 +635,7 @@ test("xexam hero: amended evidence keeps 49/8/8 yet yesterday's approval is stal
   assert.equal(action.approverGroup, undefined);
   assert.equal(
     action.whoMayApprove,
-    `A Jira user other than the person who places the renewed hold, with permission to edit and comment on lot ${app.items.get(lotRecord(app, "GP-26Q4").issueId!)!.key}`,
+    `A Jira user other than the fictional sample technician who placed the hold, with permission to edit and comment on lot ${app.items.get(lotRecord(app, "GP-26Q4").issueId!)!.key}`,
   );
   const heroLotKey = lotRecord(app, "GP-26Q4").issueKey!;
   assert.match(action.where, /^Containment panel on lot /);
@@ -682,7 +682,10 @@ test("xexam hero: amended evidence keeps 49/8/8 yet yesterday's approval is stal
 });
 
 function twoCauseFixture(
-  options: { clearLimit?: "BAL-01" | "REF-01" | "all" } = {},
+  options: {
+    clearLimit?: "BAL-01" | "REF-01" | "all";
+    recordsMode?: SiteSettings["recordsMode"];
+  } = {},
 ) {
   const settings: SiteSettings = {
     projectId: "10000",
@@ -690,7 +693,7 @@ function twoCauseFixture(
     linkTypeId: "10003",
     policy: "step",
     writeBack: "none",
-    recordsMode: "jira",
+    recordsMode: options.recordsMode ?? "jira",
     releaseStatus: "Done",
   };
   const inst1: Instrument = {
@@ -1753,7 +1756,7 @@ test("xexam revoked approver access: revoked Browse or hidden evidence refuses w
   )!.key;
   assert.equal(
     groupedExplain.release.requiredAction.whoMayApprove,
-    `A member of the Jira group "QA Approvers" other than the person who places the renewed hold, with permission to edit and comment on lot ${groupedLotKey}`,
+    `A member of the Jira group "QA Approvers" other than the fictional sample technician who placed the hold, with permission to edit and comment on lot ${groupedLotKey}`,
   );
   assert.match(groupedExplain.release.requiredAction.summary, /Done/);
 
@@ -2717,6 +2720,212 @@ function twoCauseContainment(hold: TwoCauseHold, additionalHold?: TwoCauseHold):
   };
 }
 
+const RELEASED_LOT_ESCALATION =
+  "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
+
+for (const tool of ["run_lookback", "list_suspect_results", "explain_verdict"] as const) {
+  test("RL-23: " + tool + " routes native evidence to Lab when the failed calibration panel is hidden", async () => {
+    const app = twoCauseFixture({ recordsMode: "forge-storage", clearLimit: "REF-01" });
+    delete app.items.get("201")!.properties!.asfound;
+    const run = await runTwoCause(app, "LAB-3");
+    assert.deepEqual(run.report.held, ["LOT-1"]);
+
+    const reply = tool === "run_lookback" ? run : success<{ nextStep: string; release?: unknown }>(
+      await app.invoke(tool, {
+        issueId: "LAB-3",
+        hash: run.continuationHash,
+        ...(tool === "explain_verdict" ? { measurementId: "M-1" } : {}),
+      }),
+    );
+    assert.doesNotMatch(reply.nextStep, /Look-back panel/i);
+    assert.match(reply.nextStep, /Lab page/i);
+    assert.doesNotMatch(reply.nextStep, /mapping (?:mismatch|requires reconciliation)/i);
+    assert(!("release" in reply));
+  });
+}
+
+test("RL-23: both query keys offer the visible lot panel when the sole flagging source hides Look-back", async () => {
+  const app = twoCauseFixture({ recordsMode: "forge-storage", clearLimit: "REF-01" });
+  delete app.items.get("201")!.properties!.asfound;
+
+  const directions = [];
+  for (const issueId of TWO_CAUSE_KEYS) {
+    const run = await runTwoCause(app, issueId);
+    const { requiredAction: action } = await explainTwoCause(app, issueId, run);
+    const guidance = [action.summary, action.where, ...action.steps].join(" ");
+    assert.equal(action.code, "hold-and-approve", issueId);
+    assert.match(action.where, /Containment panel on lot LAB-5 \(marked Lot\)/, issueId);
+    assert(action.steps.includes("Choose Hold under source calibration LAB-3."), issueId);
+    assert.doesNotMatch(guidance, /Look-back panel|under source calibration LAB-4/i, issueId);
+    directions.push(action);
+  }
+  assert.deepEqual(directions[0], directions[1]);
+});
+
+for (const status of ["Open", "Done"] as const) {
+  test("RL-23: " + status + " lots with a hidden panel direct Jira mapping review", async () => {
+    const app = twoCauseFixture({ recordsMode: "forge-storage", clearLimit: "REF-01" });
+    const lot = app.items.get("301")!;
+    lot.fields.status.name = status;
+    delete lot.properties!.asfound;
+
+    const directions = [];
+    for (const issueId of TWO_CAUSE_KEYS) {
+      const run = await runTwoCause(app, issueId);
+      const { requiredAction: action } = await explainTwoCause(app, issueId, run);
+      const guidance = [action.summary, action.where, ...action.steps].join(" ");
+      assert.equal(action.outstanding, true, issueId);
+      assert.equal(action.where, "Jira issue LAB-5", issueId);
+      assert.doesNotMatch(guidance, /Containment panel|Choose Hold|Repair hold|Approve release|complete the actual Jira release transition/i, issueId);
+      if (status === "Done") {
+        assert.equal(action.code, "escalate-release-review", issueId);
+        assert.equal(action.summary, RELEASED_LOT_ESCALATION, issueId);
+        assert.match(action.steps.join(" "), /mapping/i, issueId);
+      } else {
+        assert.equal(action.code, "repair-containment", issueId);
+        assert.match(guidance, /mapping/i, issueId);
+      }
+      directions.push(action);
+    }
+    assert.deepEqual(directions[0], directions[1]);
+  });
+}
+
+for (const tool of ["list_suspect_results", "explain_verdict"] as const) {
+  test("RL-23: " + tool + " keeps the visible Look-back route when the lot panel is hidden", async () => {
+    const app = twoCauseFixture({ recordsMode: "forge-storage", clearLimit: "REF-01" });
+    delete app.items.get("301")!.properties!.asfound;
+
+    for (const issueId of TWO_CAUSE_KEYS) {
+      const run = await runTwoCause(app, issueId);
+      const reply = success<{ nextStep: string; release?: unknown }>(
+        await app.invoke(tool, {
+          issueId,
+          hash: run.continuationHash,
+          ...(tool === "explain_verdict" ? { measurementId: run.report.results[0].measurementId } : {}),
+        }),
+      );
+      assert.match(reply.nextStep, /Look-back panel on the failed Calibration/i, issueId);
+      assert.doesNotMatch(reply.nextStep, /Containment panel/i, issueId);
+      assert(!("release" in reply), issueId);
+    }
+  });
+}
+
+const MATRIX_REVIEWER = "reviewer-two";
+const matrixHoldStates: [string, Partial<TwoCauseHold> | null][] = [
+  ["absent", null],
+  ["current", { signer: MATRIX_REVIEWER }],
+  ["awaiting", {}],
+  ["signed interrupted", { signer: MATRIX_REVIEWER, ready: false }],
+  ["stale signed", { signer: MATRIX_REVIEWER, hash: "0".repeat(64) }],
+  ["unsigned interrupted", { ready: false }],
+  ["self-signed", { signer: "holder-one" }],
+];
+
+const matrixPanelChoices = {
+  none: "Choose Hold",
+  current: undefined,
+  awaiting: "Approve release",
+  stale: "Repair hold",
+  repair: "Repair hold",
+  "resume-approval": "Approve release",
+  "approval-interrupted": undefined,
+};
+
+for (const [label, clearLimit, expectedFlags] of [
+  ["both causes flag", undefined, [true, true]],
+  ["only LAB-4 flags", "BAL-01", [false, true]],
+  ["only LAB-3 flags", "REF-01", [true, false]],
+  ["neither cause flags", "all", [false, false]],
+] as const) {
+  test("lot decision matrix: " + label, async () => {
+    const app = twoCauseFixture({ clearLimit });
+    const lot = app.items.get("301")!;
+    const runs = {
+      "LAB-3": await runTwoCause(app, "LAB-3"),
+      "LAB-4": await runTwoCause(app, "LAB-4"),
+    };
+    assert.deepEqual(TWO_CAUSE_KEYS.map((key) => runs[key].report.held.includes("LOT-1")), expectedFlags);
+    const snapshot = () => canonical({ lot, holds: [...app.holds], measurements: app.measurements });
+    const holdPairs = matrixHoldStates.flatMap(([first, firstHold]) =>
+      matrixHoldStates.flatMap(([second, secondHold]) => {
+        const pair = [
+          { key: TWO_CAUSE_KEYS[0], state: first, hold: firstHold },
+          { key: TWO_CAUSE_KEYS[1], state: second, hold: secondHold },
+        ];
+        return firstHold && secondHold ? [pair, [...pair].reverse()] : [pair];
+      }),
+    );
+    let explainedCount = 0;
+    for (const pair of holdPairs) {
+      const [primary, additional] = pair.filter(({ hold }) => hold !== null);
+      const markers = primary
+        ? ["matching", "prior", "missing", "property-only"]
+        : ["bare", "orphan"];
+      for (const marker of markers) {
+        app.holds.clear();
+        lot.fields.labels = lot.fields.labels.filter((entry) => entry !== HELD_LABEL);
+        delete lot.properties!["asfound-containment"];
+        if (primary) {
+          const hold = twoCauseHold(primary.key, runs[primary.key], primary.hold!);
+          const other = additional ? twoCauseHold(additional.key, runs[additional.key], additional.hold!) : undefined;
+          setTwoCauseHold(app, twoCauseContainment(hold, other), primary.key);
+          if (marker === "prior") hold.privateEvidence = true;
+          if (marker === "missing") delete lot.properties!["asfound-containment"];
+          if (marker === "property-only") lot.fields.labels = lot.fields.labels.filter((entry) => entry !== HELD_LABEL);
+        } else if (marker === "orphan") {
+          lot.fields.labels.push(HELD_LABEL);
+        }
+
+        lot.fields.status = { name: "Open" };
+        const { lotContext: panel } = await app.service.panel(SITE, "301", undefined, undefined, {
+          actor: MATRIX_REVIEWER,
+          readIssue: (id) => app.user.issue(id),
+        });
+        assert(panel);
+        for (const status of ["Open", "Done", null] as const) {
+          if (status === null) Reflect.deleteProperty(lot.fields, "status");
+          else lot.fields.status = { name: status };
+
+          const context = pair.map(({ key, state }) => key + " " + state).join(", ") +
+            ", marker " + marker + ", status " + (status ?? "missing");
+          const before = snapshot();
+          const [first, second] = await Promise.all(
+            TWO_CAUSE_KEYS.map((key) => explainTwoCause(app, key, runs[key], MATRIX_REVIEWER)),
+          );
+          explainedCount += 2;
+          assert.equal(snapshot(), before, context);
+          const action = first.requiredAction;
+          assert.deepEqual(action, second.requiredAction, context);
+          assert(action.where && action.steps.length, context);
+          if (status === null) {
+            assert.equal(action.code, "verify-jira-status", context);
+          } else {
+            assert.equal(action.outstanding, panel.releaseBlocked, context);
+            if (status === "Done") {
+              assert.equal(action.code, panel.releaseBlocked ? "escalate-release-review" : "none-outstanding", context);
+              if (panel.releaseBlocked) assert.equal(action.summary, RELEASED_LOT_ESCALATION, context);
+              assert.doesNotMatch([action.where, ...action.steps].join(" "), /complete the (actual Jira )?release transition/i, context);
+            } else {
+              for (const { issueKey, approval, clearable } of panel.sources) {
+                const step = action.steps.find((entry) => entry.includes(`under source calibration ${issueKey}`));
+                if (!step || !approval) continue;
+                const choice = clearable ? "Clear stale hold" : matrixPanelChoices[approval];
+                assert(
+                  (choice && step.includes(choice)) || /reconcile/i.test(action.steps[1] ?? ""),
+                  `${context}, ${issueKey} panel approval ${approval}: ${step}`,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+    assert.equal(explainedCount, 2028);
+  });
+}
+
 test("RL-13: a historical hold with no remaining flagging source is cleared on the lot panel", async () => {
   const app = twoCauseFixture({ clearLimit: "BAL-01" });
   const historical = await runTwoCause(app, "LAB-4");
@@ -3122,9 +3331,9 @@ test("xexam what-if preview guidance names both the failed Calibration Look-back
       /(?:preview|hypothetical)[^.]{0,80}\bonly\b[^.]{0,80}Look-back|Look-back[^.]{0,80}\bonly\b/i,
       `${file} still claims Look-back is the only preview location`,
     );
-    assert.match(plain, /Look-back panel on the failed Calibration/, file);
-    assert.match(plain, /\bLab\b/, file);
-    assert.match(plain, /not saved|preview, not a saved result/, file);
+    assert.match(plain, /preview is available on the Lab page or in the Look-back panel on the failed Calibration when the tool confirms that panel/, file);
+    assert.match(plain, /The preview is never saved/, file);
+    assert.match(plain, /Hypothetical previews are unavailable for imported cases/, file);
   }
 });
 
@@ -3227,8 +3436,18 @@ test("xexam prompt.md and SKILL.md state the cross-examination rules and field n
     );
     assert.match(
       plain,
-      /For approval, report whoMayApprove and any approverGroup exactly as recorded; separately state that the person who placed the hold cannot give the second-person approval\./,
-      `${file} reports approval eligibility and the holder restriction`,
+      /For approval, report whoMayApprove and any approverGroup exactly as recorded\. A human holder cannot approve their own hold\./,
+      `${file} reports approval eligibility and the human holder restriction`,
+    );
+    assert.match(
+      plain,
+      /When the approval direction for that source names the fictional sample technician as holder, a Jira user who meets the recorded conditions can repair and approve that hold if the steps direct both\./,
+      `${file} permits an eligible Jira user to repair and approve a fictional hold when the steps direct both`,
+    );
+    assert.match(
+      plain,
+      /only offer Jira panels confirmed by the tool/,
+      `${file} offers only confirmed panels`,
     );
     assert.match(
       plain,

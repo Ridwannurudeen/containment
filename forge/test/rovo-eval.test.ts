@@ -1651,7 +1651,7 @@ const QUESTIONS: JudgeQuestion[] = [
       assert.equal(action.approverGroup, undefined);
       assert.match(
         action.whoMayApprove ?? "",
-        /^A Jira user other than the person who places the renewed hold, with permission to edit and comment on lot /,
+        /^A Jira user other than the fictional sample technician who placed the hold, with permission to edit and comment on lot /,
       );
       assert(action.whoMayApprove!.includes(lotKey));
       assert.match(action.where, /^Containment panel on lot /);
@@ -1674,7 +1674,7 @@ const QUESTIONS: JudgeQuestion[] = [
       assert(
         action.steps.some(
           (step) =>
-            step.includes("different person chooses Approve release under source calibration") &&
+            step.includes("an eligible Jira user chooses Approve release under source calibration") &&
             step.includes(world.failureKey) &&
             step.includes("Who may approve:"),
         ),
@@ -1725,7 +1725,7 @@ const QUESTIONS: JudgeQuestion[] = [
       assert.equal(action.approverGroup, "qa-approvers");
       assert.match(
         action.whoMayApprove ?? "",
-        /^A member of the Jira group "qa-approvers" other than the person who places the renewed hold, with permission to edit and comment on lot /,
+        /^A member of the Jira group "qa-approvers" other than the fictional sample technician who placed the hold, with permission to edit and comment on lot /,
       );
       assert(action.whoMayApprove!.includes(lotKey));
       assert.equal(action.outstanding, true);

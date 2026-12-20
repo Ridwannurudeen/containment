@@ -20,6 +20,7 @@ import {
   FIXTURE_HOLDER,
   FIXTURE_HOLD_LOT,
   flaggedLots,
+  holdApprovalRecorded,
   HELD_LABEL,
   holdForSource,
   holdMarkerMatches,
@@ -72,8 +73,10 @@ export interface ActionDependencies {
 }
 
 const evidenceNote = "computed evidence; disposition by a qualified person";
+const calibrationReview =
+  "open the Look-back panel on the failed Calibration in Jira to explore or propose an onset change.";
 const nativeReviewRoute =
-  "open the Look-back panel on the failed Calibration in Jira to explore or propose an onset change. For Hold, Repair hold or Approve release, open the Look-back panel on the failed Calibration or the Containment panel on the lot (marked Lot); for Clear stale hold, open the Containment panel on the lot (marked Lot) only.";
+  `${calibrationReview} For Hold, Repair hold or Approve release, open the Look-back panel on the failed Calibration or the Containment panel on the lot (marked Lot); for Clear stale hold, open the Containment panel on the lot (marked Lot) only.`;
 const evidenceChanged = "The evidence changed. Run run_lookback again before continuing.";
 
 type ApprovalState =
@@ -170,6 +173,9 @@ interface EvidenceDirection {
   exampleLot?: string;
   calibrationKey?: string;
   needsOnsetReapproval?: boolean;
+  calibrationPanelVisible?: boolean;
+  lotPanelsVisible?: boolean;
+  hasEvidenceLink?: boolean;
 }
 
 type RecordedHold = NonNullable<ContainmentRecord["hold"]>;
@@ -180,6 +186,8 @@ interface SourceObservation {
   hold: RecordedHold | undefined;
   matches: boolean;
   fixtureValid: boolean;
+  reportHasLot: boolean;
+  markerMatches: boolean;
 }
 
 interface SourceWork {
@@ -190,6 +198,7 @@ interface SourceWork {
   evidence?: LookBackReport;
   unfinishedByHolder: boolean;
   fixtureValid: boolean;
+  calibrationPanelVisible: boolean;
 }
 
 interface LotDirection {
@@ -205,6 +214,7 @@ interface LotDirection {
   blocked?: string;
   orphan: boolean;
   markerMatches: boolean;
+  lotPanelVisible: boolean;
   approvalState: ApprovalState;
   details: string[];
   changes: string[];
@@ -218,18 +228,16 @@ const renewedHold = "the person who places the renewed hold";
 const savedCaseRoute = "open the saved case in Lab";
 const importedReviewRoute = ({ reviewAvailable }: EvidenceDirection) =>
   reviewAvailable ? "open the case review in Jira" : savedCaseRoute;
-const nativeCalibrationRoute = ({ calibrationKey }: EvidenceDirection) =>
-  `open the Look-back panel on the failed Calibration${calibrationKey ? ` ${calibrationKey}` : ""} in Jira`;
+
+function panelVisible(issue: JiraIssue | undefined, kind: "calibration" | "lot") {
+  return (issue?.properties?.asfound as { kind?: unknown } | undefined)?.kind === kind;
+}
 
 function importedEmpty({ reviewAvailable, tool }: EvidenceDirection): string {
   return `No evidence rows are returned for this imported case; inspect the saved case in Lab${reviewAvailable ? " or open the case review in Jira" : ""}; this imported case${tool === "run" ? " is read-only and" : ""} carries no release authority.`;
 }
 
-function nativeRun(input: EvidenceDirection): string {
-  const panel = nativeCalibrationRoute(input);
-  const review = input.needsOnsetReapproval
-    ? `The saved onset needs re-approval under the current approval rules: ${panel} to re-approve it, then run run_lookback again.`
-    : `Open the Look-back panel on the failed Calibration ${input.calibrationKey} in Jira to review its recorded evidence.`;
+function nativeRun(input: EvidenceDirection, review: string): string {
   if (!input.first) return `${review} No evidence rows are returned.`;
   const example = input.exampleLot
     ? `lotId ${input.exampleLot} (or another flagged lotId or a measurementId from list_suspect_results)`
@@ -279,7 +287,7 @@ function lotWorkDirection(lot: LotDirection, work: SourceWork[]): ReleaseRequire
   const authorities = new Set<string>();
   const active = work.filter(({ kind }) => kind !== "clear");
   const clear = work.filter(({ kind }) => kind === "clear");
-  const panel = active.length === 1
+  const panel = active.length === 1 && active[0].calibrationPanelVisible
     ? `${lotPanel} or the Look-back panel on failed Calibration ${active[0].key}`
     : lotPanel;
   if (orphan) {
@@ -303,12 +311,9 @@ function lotWorkDirection(lot: LotDirection, work: SourceWork[]): ReleaseRequire
     const source = `under source calibration ${key}`;
     const needsHold = kind === "hold";
     const needsRepair = kind === "renew" || kind === "repair";
-    const fictional = hold?.by === FIXTURE_HOLDER && fixtureValid &&
-      (kind === "approve" || (kind === "repair" && !hold.ready && !hold.signer));
-    const holder = needsHold ? placingHold
-      : fictional ? "the fictional sample technician who placed the hold"
-      : needsRepair && !unfinishedByHolder ? renewedHold
-      : "the person who placed the hold";
+    const { holder, actor, sentenceActor } = chooseDirection(rovoDirections.approval, {
+      kind, hold, fixtureValid,
+    });
     const authority = approvalAuthority(lot, holder);
     authorities.add(authority);
     const approval = `Approve release ${source}`;
@@ -319,14 +324,14 @@ function lotWorkDirection(lot: LotDirection, work: SourceWork[]): ReleaseRequire
     }
     if (needsRepair) {
       steps.push(`${unfinishedByHolder ? "The person who started the hold must choose" : "Choose"} Repair hold ${source} for the current evidence.`);
-      summaries.push(`Choose Repair hold ${source}, then a different person chooses Approve release under the same source calibration.`);
+      summaries.push(`Choose Repair hold ${source}, then ${actor} chooses Approve release under the same source calibration. Who may approve: ${authority}.`);
     }
     if (kind === "approve")
       summaries.push(`Source calibration ${key} is awaiting second-person approval.`);
     choices.push(needsHold ? `choose Hold ${source}, then Approve release`
       : needsRepair ? `choose Repair hold ${source}, then Approve release under the same source calibration`
-      : `a different person chooses ${approval}`);
-    steps.push(`${needsRepair ? "After the repair, a different person" : "A different person"} chooses ${approval}. Who may approve: ${authority}.`);
+      : `${actor} chooses ${approval}`);
+    steps.push(`${needsRepair ? `After the repair, ${actor}` : sentenceActor} chooses ${approval}. Who may approve: ${authority}.`);
   }
   if (clear.length) {
     const keys = clear.map(({ key }) => key).join(", ");
@@ -352,7 +357,7 @@ function lotWorkDirection(lot: LotDirection, work: SourceWork[]): ReleaseRequire
   const summary = [
     prefix, ...lot.details, ...(changes.length ? [`What changed: ${changes.join("; ")}.`] : []),
     ...summaries,
-    ...(code === "repair-hold-and-reapprove" ? [`A different person must approve the current evidence before the Jira release transition to ${lot.destination}.`] : []),
+    ...(code === "repair-hold-and-reapprove" ? [`Complete the required approvals before the Jira release transition to ${lot.destination}.`] : []),
   ].join(" ");
   const refresh = `Refresh the ${lotPanel} and reassess the remaining work before any Jira release transition.`;
   return lotAction(lot, code, summary, `${panel}: ${choices.join(", then ")}.`, [
@@ -415,18 +420,40 @@ const rovoDirections = {
         (input) => input.suspect
           ? `Pass continuationHash to explain_verdict with a measurementId or lotId (for example measurementId ${input.suspect.measurementId} in lot ${input.suspect.lot}) to read one result's verdict or a lot's recorded results; inspect the returned evidence or ${importedReviewRoute(input)}; this imported case carries no release authority.`
           : `No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId from report.results (for example lotId ${input.first!.lot}) to read the lot's recorded results; inspect the returned evidence or ${importedReviewRoute(input)}; this imported case carries no release authority.`],
-      [({ tool }) => tool === "run", nativeRun],
+      [({ tool, calibrationPanelVisible }) => tool === "run" && !calibrationPanelVisible,
+        (input) => nativeRun(input, input.needsOnsetReapproval
+          ? "Review the evidence on the Lab page. Reconcile the failed Calibration's Jira mapping before re-approving the saved onset, then run run_lookback again."
+          : "Open the Lab page to review the recorded evidence.")],
+      [({ tool }) => tool === "run",
+        (input) => nativeRun(input, input.needsOnsetReapproval
+          ? `The saved onset needs re-approval under the current approval rules: open the Look-back panel on the failed Calibration ${input.calibrationKey} in Jira to re-approve it, then run run_lookback again.`
+          : `Open the Look-back panel on the failed Calibration ${input.calibrationKey} in Jira to review its recorded evidence.`)],
       [({ tool }) => tool === "measurement",
-        ({ first }) => `This measurement explanation returns no release determination and cannot confirm release status. Pass continuationHash to explain_verdict with lotId ${first!.lot} to read the lot's recorded approval state and required action; ${nativeReviewRoute}`],
+        (input) => `This measurement explanation returns no release determination and cannot confirm release status. Pass continuationHash to explain_verdict with lotId ${input.first!.lot} to read the lot's recorded approval state and required action; ${nativeEvidenceReview(input)}`],
       [({ first }) => !first,
-        () => "No evidence rows are returned for this evidence; open the Look-back panel on the failed Calibration in Jira to review its recorded evidence."],
+        (input) => `No evidence rows are returned for this evidence; ${nativeEvidenceReview(input)}`],
       [({ suspect }) => !!suspect,
-        ({ suspect }) => `Pass continuationHash to explain_verdict with a measurementId or lotId (for example measurementId ${suspect!.measurementId} in lot ${suspect!.lot}) to read one result's verdict or a lot's recorded approval state; ${nativeReviewRoute}`],
+        (input) => `Pass continuationHash to explain_verdict with a measurementId or lotId (for example measurementId ${input.suspect!.measurementId} in lot ${input.suspect!.lot}) to read one result's verdict or a lot's recorded approval state; ${nativeEvidenceReview(input)}`],
     ],
-    otherwise: ({ first }) => `No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId (for example lotId ${first!.lot}) to read the lot's recorded approval state; ${nativeReviewRoute}`,
+    otherwise: (input) => `No suspect results are returned for this evidence; pass continuationHash to explain_verdict with a lotId (for example lotId ${input.first!.lot}) to read the lot's recorded approval state; ${nativeEvidenceReview(input)}`,
+  } satisfies DecisionTable<EvidenceDirection, string>,
+  nativeEvidenceReview: {
+    rows: [
+      [({ calibrationPanelVisible, lotPanelsVisible, hasEvidenceLink }) =>
+        !!calibrationPanelVisible && !!lotPanelsVisible && !!hasEvidenceLink,
+        () => nativeReviewRoute],
+      [({ calibrationPanelVisible, first }) => !!calibrationPanelVisible && !first,
+        () => "open the Look-back panel on the failed Calibration in Jira to review its recorded evidence."],
+      [({ calibrationPanelVisible }) => !!calibrationPanelVisible, () => calibrationReview],
+    ],
+    otherwise: () => "open the Lab page to review the recorded evidence.",
   } satisfies DecisionTable<EvidenceDirection, string>,
   source: {
     rows: [
+      [({ flags, hold, matches, fixtureValid, reportHasLot, markerMatches }) =>
+        !flags && matches && fixtureValid && reportHasLot && markerMatches &&
+          !!hold && holdApprovalRecorded(hold),
+        () => "current"],
       [({ flags }) => !flags, () => "clear"],
       [({ hold }) => !hold, () => "hold"],
       [({ matches }) => !matches, () => "renew"],
@@ -437,8 +464,25 @@ const rovoDirections = {
     ],
     otherwise: () => "current",
   } satisfies DecisionTable<SourceObservation, SourceDirection>,
+  approval: {
+    rows: [
+      [({ kind }) => kind === "hold",
+        () => ({ holder: placingHold, actor: "a different person", sentenceActor: "A different person" })],
+      [({ hold, fixtureValid }) => hold?.by === FIXTURE_HOLDER && fixtureValid,
+        () => ({ holder: "the fictional sample technician who placed the hold", actor: "an eligible Jira user", sentenceActor: "An eligible Jira user" })],
+      [({ kind, hold }) => kind === "renew" || (kind === "repair" && !!hold &&
+          (hold.by === FIXTURE_HOLDER || hold.by === "asfound-erased-holder" || hold.signer === hold.by)),
+        () => ({ holder: renewedHold, actor: "a different person", sentenceActor: "A different person" })],
+    ],
+    otherwise: () => ({ holder: "the person who placed the hold", actor: "a different person", sentenceActor: "A different person" }),
+  } satisfies DecisionTable<Pick<SourceWork, "kind" | "hold" | "fixtureValid">, {
+    holder: string; actor: string; sentenceActor: string;
+  }>,
   lot: {
     rows: [
+      [({ status, lotPanelVisible }) => status === "released" && !lotPanelVisible,
+        (lot) => lotAction(lot, "escalate-release-review", releasedEscalation, `Jira issue ${lot.lotKey}`,
+          [`Review the mapping of Jira issue ${lot.lotKey} with a Jira administrator and use the Lab page to review the source evidence.`])],
       [({ status, work, blocked, orphan, primary, markerMatches }) =>
         status === "released" && (!!blocked || orphan || !!work.length || (!!primary && !markerMatches)),
         (lot) => lotAction(lot, "escalate-release-review", releasedEscalation, lotPanelOf(lot),
@@ -481,6 +525,10 @@ const rovoDirections = {
       [`No Containment approval action is required for lot ${lot.lotId}: no failed Calibration flags it on the current evidence.`], null, false),
   } satisfies DecisionTable<LotDirection, ReleaseRequiredAction>,
 };
+
+function nativeEvidenceReview(input: EvidenceDirection): string {
+  return chooseDirection(rovoDirections.nativeEvidenceReview, input);
+}
 
 interface LotRelease {
   issueKey: string;
@@ -918,8 +966,7 @@ function respondSuspects(
   evidence: LookBackReport,
   offsetRaw: unknown,
   continuationHash: string,
-  imported = false,
-  reviewAvailable = false,
+  direction: Pick<EvidenceDirection, "imported" | "reviewAvailable" | "calibrationPanelVisible" | "lotPanelsVisible" | "hasEvidenceLink">,
 ) {
   const results = evidence.results.filter((entry) =>
     ["now fails", "indeterminate", "not accepted at release"].includes(
@@ -933,8 +980,7 @@ function respondSuspects(
     offset + 100 < results.length ? String(offset + 100) : null;
   const nextStep = chooseDirection(rovoDirections.evidence, {
     tool: "suspects",
-    imported,
-    reviewAvailable,
+    ...direction,
     first: evidence.results[0],
     suspect: results[0],
     nextOffset,
@@ -1035,8 +1081,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
           evidence,
           value.offset,
           continuationHash,
-          true,
-          reviewAvailable,
+          { imported: true, reviewAvailable },
         );
       if (tool === "run_lookback")
         return {
@@ -1311,6 +1356,12 @@ export function createAgentActions(dependencies: ActionDependencies) {
     }
 
     const evidence = report(snapshot, calibrationItem.id);
+    const calibrationPanelVisible = panelVisible(calibrationItem, "calibration");
+    const hasEvidenceLink = snapshot.records.some(({ issueId, issueKey, record }) =>
+      issueId === calibrationItem.id && record.kind === "calibration" && !!issueKey);
+    const visibleLotPanels = new Set(snapshot.records.flatMap(({ issueId, record }) =>
+      record.kind === "lot" && issueId && panelVisible(access.issues.get(issueId), "lot")
+        ? [record.data.id] : []));
     const continuationHash = createHash("sha256")
       .update(canonical([
         site,
@@ -1340,6 +1391,13 @@ export function createAgentActions(dependencies: ActionDependencies) {
         evidence,
         value.offset,
         continuationHash,
+        {
+          imported: false,
+          calibrationPanelVisible,
+          hasEvidenceLink,
+          lotPanelsVisible: evidence.results.length > 0 &&
+            evidence.results.every(({ lot }) => visibleLotPanels.has(lot)),
+        },
       );
     const sample = SAMPLES["mass-v3"];
     const isMassV3 = snapshot.failures.some(
@@ -1376,6 +1434,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
           exampleLot: evidence.held[0] ?? evidence.customers[0]?.lots[0],
           calibrationKey: calibrationItem.key,
           needsOnsetReapproval,
+          calibrationPanelVisible,
         }),
         ...readingComparison,
         ...advisoriesFor(evidence.results, evidence.policy, snapshot.lab.instruments),
@@ -1438,6 +1497,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
         .map(([source]) => source);
       const recordedHolds = [primaryHold, ...(state?.additionalHolds ?? [])]
         .filter((entry) => !!entry);
+      const markerMatches = !!state && holdMarkerMatches(state, item, snapshot);
       const sources = [...new Set([
         ...flaggingSources, ...recordedHolds.map(({ calibrationIssueId }) => calibrationIssueId),
       ])].map((id): SourceWork => {
@@ -1453,17 +1513,19 @@ export function createAgentActions(dependencies: ActionDependencies) {
         });
         return {
           id, key: sourceKeyOf(id) ?? id, hold: source, evidence: sourceReport, fixtureValid,
+          calibrationPanelVisible: panelVisible(calIssue, "calibration"),
           unfinishedByHolder: matches && !!source && !source.ready && !source.signer &&
             source.by !== FIXTURE_HOLDER && source.by !== "asfound-erased-holder",
           kind: chooseDirection(rovoDirections.source, {
             flags: flaggingSources.includes(id), hold: source, matches, fixtureValid,
+            reportHasLot: !!sourceReport?.lots.some(({ lot }) => lot === lotId),
+            markerMatches,
           }),
         };
       });
       const work = sources.filter(({ kind }) => kind !== "current");
       const primary = primaryHold && sources.find(({ id }) => id === primaryHold.calibrationIssueId);
       const orphan = !primaryHold && marked;
-      const markerMatches = !!state && holdMarkerMatches(state, item, snapshot);
       let validLot = false;
       try {
         validLot = matchesLotIssue(item, snapshot.settings.projectId, lotId);
@@ -1477,9 +1539,16 @@ export function createAgentActions(dependencies: ActionDependencies) {
           matchesHoldEvidence(source, source.calibrationIssueId, {
             report: sourceReport ?? null, revision: snapshot.revision,
           })));
-      const unmapped = sources.some(({ id, key }) =>
-        !jiraKey.test(key) ||
-        !snapshot.records.some(({ issueId, record }) => issueId === id && record.kind === "calibration"));
+      const remainingHolds = recordedHolds.slice(1);
+      const promotedHold = remainingHolds.find(({ calibrationIssueId }) => flaggingSources.includes(calibrationIssueId)) ??
+        remainingHolds[0];
+      const unmapped = sources.some(({ id, key, kind }) => {
+        const mapping = snapshot.records.find(({ issueId, record }) => issueId === id && record.kind === "calibration");
+        const needsEvidenceLink =
+          (kind !== "clear" && (kind !== "current" || id === primary?.id)) ||
+          (primary?.kind === "clear" && id === promotedHold?.calibrationIssueId);
+        return !jiraKey.test(key) || !mapping || (needsEvidenceLink && !mapping.issueKey);
+      });
       const blocked =
         !validLot || (state && (state.lotId !== lotId || state.lotIssueId !== mapped.issueId))
           ? "The hold or work item does not match this lot. Verify its Containment mapping before changing it."
@@ -1577,7 +1646,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
         marked || anyHoldRecorded
           ? flaggingSources.length
             ? "Release needs second-person approval of current evidence by someone other than the person who placed the hold."
-            : "No failed Calibration currently flags this lot. The recorded hold or Jira marker still needs review."
+            : "No failed Calibration currently flags this lot."
           : "No hold recorded; the workflow gate must check current release eligibility.",
         ...new Set(conflicts.map(({ detail }) => detail)),
         ...(approvalState === "current"
@@ -1765,6 +1834,7 @@ export function createAgentActions(dependencies: ActionDependencies) {
         destination, revision: snapshot.revision,
         ...(snapshot.settings.approverGroup ? { approverGroup: snapshot.settings.approverGroup } : {}),
         primary, sources, work, blocked, orphan, markerMatches, approvalState,
+        lotPanelVisible: panelVisible(item, "lot"),
         details: [...new Set(lotDetails)], changes,
       });
       release = {
@@ -1816,6 +1886,9 @@ export function createAgentActions(dependencies: ActionDependencies) {
         : {
             nextStep: chooseDirection(rovoDirections.evidence, {
               tool: "measurement", imported: false, first: rows[0],
+              calibrationPanelVisible,
+              hasEvidenceLink,
+              lotPanelsVisible: visibleLotPanels.has(rows[0].lot),
             }),
           }),
     };
