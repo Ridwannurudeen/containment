@@ -711,13 +711,37 @@ describe("submission-truth facts match the engine and sample", () => {
       "302 of 302 runs completed",
       "305 sequences",
       "2,354 tests in 26 suites",
-      "1,748 across the 79 default files",
-      "1,749 across 80 files",
       "`docs/release/judge-guide-final.md`",
       "pending live proof",
     ]) {
       assert.ok(text.includes(truth), `the proposed README carries: ${truth}`);
     }
+    const staticCount =
+      "Counted on 20 December 2026 at commit `0cb23f1`, the static `test()` and `it()` call count under `forge/test` and `forge/ui/test` is 1,748 across the 79 default files (1,244 backend plus 504 UI calls); the separate lifecycle file adds one call, 1,749 across 80 files.";
+    assert.ok(text.includes(staticCount), "the proposed README pins the static test call count to commit 0cb23f1");
+    const corrected = facts.scenarios.correctedExport;
+    assert.deepEqual(corrected.customersLeavingReview, ["B"]);
+    assert.deepEqual(corrected.shippedCustomers, ["C"]);
+    assert.ok(
+      text.includes(
+        `Fictional Customer ${corrected.customersLeavingReview[0]} leaves the review list, and Fictional Customer ${corrected.shippedCustomers[0]} stays in review.`,
+      ),
+      "the proposed README states the corrected customer consequence from the facts file",
+    );
+    const lotChange = facts.amendments.canonical.reviewByLotChange ?? {};
+    assert.deepEqual(lotChange["GP-26Q2"], { from: 1, to: 0 });
+    assert.deepEqual(lotChange["GP-26Q4"], { from: 7, to: 8 });
+    assert.ok(
+      text.includes(
+        `Lot GP-26Q2 goes from ${lotChange["GP-26Q2"].from} to ${lotChange["GP-26Q2"].to} results requiring review, and held lot GP-26Q4 goes from ${lotChange["GP-26Q4"].from} to ${lotChange["GP-26Q4"].to}.`,
+      ),
+      "the proposed README states the corrected lot consequences from the facts file",
+    );
+    assert.ok(
+      text.includes("Open **Look-back** on the failed Calibration for the report:"),
+      "the proposed README directs readers to Look-back on the failed calibration",
+    );
+    assert.equal(text.includes("Only the failed Calibration has a Look-back panel"), false, "the proposed README carries no Look-back panel exclusivity claim");
     assert.equal(text.includes("](scripts/verify-site.md)"), false, "the proposal does not point at the retired site guide");
     assert.equal(text.includes("stop the shipment"), false, "the proposal uses the block the release wording");
     assert.equal(text.includes("who must be told"), false, "the proposal does not claim mandatory contact");
@@ -963,12 +987,23 @@ describe("submission-truth facts match the engine and sample", () => {
       "Create a fresh blank team-managed software project first",
       "The person running setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on GP-26Q4 for the chosen release transition.",
       "Publish the workflow, then rerun **Run guided setup** to record the release status IDs and verify the held sample lot. Then run **Self-test**.",
-      "**Manual workflow setup**",
-      "**Verify on held sample lot**",
     ]) {
       assert.ok(final.includes(text), `judge-guide-final carries the current guide wording: ${text}`);
       assert.ok(readme.includes(text), `readme-proposed-changes carries the current guide wording: ${text}`);
     }
+    // The manual setup path is troubleshooting in the guide; the recorded-ID fallback is a conditional route in the proposal.
+    assert.ok(
+      final.includes("use **Manual workflow setup** to add **Containment release gate** under validators on every transition into each configured release status"),
+      "judge-guide-final carries the manual workflow setup path",
+    );
+    assert.ok(
+      readme.includes("If the release gate is missing from a transition, a Jira administrator adds **Containment release gate** with **Manual workflow setup**."),
+      "readme-proposed-changes carries the manual workflow setup path",
+    );
+    assert.ok(
+      readme.includes("If the IDs are already recorded, run **Verify on held sample lot** instead."),
+      "readme-proposed-changes carries the recorded-ID fallback condition",
+    );
     assert.ok(recording.includes("click **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**"));
     assert.ok(demo.includes("Choose **Review containment** in the Investigation toolbar (an in-panel link, `forge/ui/src/App.tsx:1284`); it scrolls to **Lots and customers**"));
   });
@@ -1725,9 +1760,63 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     });
   });
 
-  test("the proposed README replacement text is checked for figures and claims", () => {
+  test("the proposed README replacement text is checked for figures, tool counts and claims", () => {
     const file = "docs/release/readme-proposed-changes.md";
     const text = readRepo(file);
+    const manifest = readRepo("forge/manifest.yml");
+    const manifestLines = manifest.split(/\r?\n/);
+    const actionAt = manifestLines.findIndex((line) => line === "  action:");
+    const validatorAt = manifestLines.findIndex((line) => line === "  jira:workflowValidator:");
+    assert.ok(actionAt !== -1 && validatorAt > actionAt, "the manifest declares the action section before the validator module");
+    const actionLines = manifestLines.slice(actionAt, validatorAt);
+    const manifestActions = actionLines.flatMap((line) => {
+      const match = /^    - key: ([a-z_]+)$/.exec(line);
+      return match ? [match[1]] : [];
+    });
+    const verbs = actionLines.flatMap((line) => {
+      const match = /^      actionVerb: (\w+)$/.exec(line);
+      return match ? [match[1]] : [];
+    });
+    assert.deepEqual(manifestActions, [
+      "check_fit_for_use",
+      "run_lookback",
+      "list_suspect_results",
+      "explain_verdict",
+    ]);
+    assert.deepEqual(verbs, ["GET", "GET", "GET", "GET"]);
+    const actionWords = ["zero", "one", "two", "three", "four", "five", "six"];
+    const proposalToolCountMatchesManifest = (proposal: string) => {
+      const toolLines = proposal
+        .split(/\r?\n/)
+        .filter((line) => line.includes("read-only `GET` tools:"));
+      if (toolLines.length !== 1) return false;
+      const match =
+        /The native Rovo agent \*\*Containment look-back\*\* and the Atlassian MCP server expose (zero|one|two|three|four|five|six) read-only `GET` tools: (.+?)\./.exec(
+          toolLines[0],
+        );
+      if (!match) return false;
+      const named = [...match[2].matchAll(/`([a-z_]+)`/g)].map((entry) => entry[1]);
+      return (
+        match[1] === actionWords[manifestActions.length] &&
+        named.length === manifestActions.length &&
+        named.every((name, index) => name === manifestActions[index])
+      );
+    };
+    assert.equal(
+      proposalToolCountMatchesManifest(text),
+      true,
+      "the proposal's four read-only GET tools match the manifest GET actions",
+    );
+    const wrongTools = corrupt(
+      text,
+      "expose four read-only `GET` tools",
+      "expose three read-only `GET` tools",
+    );
+    assert.equal(
+      proposalToolCountMatchesManifest(wrongTools.text),
+      false,
+      "a three-tool proposal fails the manifest tool-count check",
+    );
     tempRepo((directory) => {
       const wrongFigure = corrupt(
         text,
@@ -1749,6 +1838,36 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         ),
         "the proposed README text is not suppressed",
       );
+
+      const wrongCustomer = corrupt(
+        text,
+        "Customer B leaves review and Customer C stays in review.",
+        "Customer B stays in review and Customer C leaves in review.",
+      );
+      copyDoc(directory, file, wrongCustomer.text);
+      const customer = checkJson(["--root", directory, "--files", file, "--draft"]);
+      assert.equal(customer.status, 1);
+      findFinding(customer.report, {
+        file,
+        line: wrongCustomer.line,
+        rule: "wrong-customer-change",
+        severity: "error",
+      });
+
+      const wrongLot = corrupt(
+        text,
+        "held lot GP-26Q4 goes from 7 to 8",
+        "held lot GP-26Q4 goes from 7 to 9",
+      );
+      copyDoc(directory, file, wrongLot.text);
+      const lot = checkJson(["--root", directory, "--files", file, "--draft"]);
+      assert.equal(lot.status, 1);
+      findFinding(lot.report, {
+        file,
+        line: wrongLot.line,
+        rule: "wrong-lot-change",
+        severity: "error",
+      });
 
       const tools =
         "The native Rovo agent **Containment look-back** and the Atlassian MCP server expose four read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`.";
