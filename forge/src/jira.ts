@@ -93,7 +93,7 @@ function recordProperty(record: LabRecord): LabRecord {
     : record;
 }
 
-interface EventSetupEntry {
+export interface EventSetupEntry {
   event: SampleEvent;
   label: string;
   pending: boolean;
@@ -102,7 +102,7 @@ interface EventSetupEntry {
   recovered?: true;
 }
 
-interface EventSetup {
+export interface EventSetup {
   version: 1;
   standardIssueId: string;
   projectId: string;
@@ -170,6 +170,21 @@ function sampleEvent(input: unknown): SampleEvent {
   )
     throw appError("The sample event ledger contains an invalid event.");
   return value as unknown as SampleEvent;
+}
+
+export function sampleEventProperty(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const payload = value as Record<string, unknown>;
+  if (payload.version !== 1) return false;
+  const event: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(payload))
+    if (key !== "version") event[key] = item;
+  try {
+    sampleEvent(event);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function eventSetup(
@@ -279,27 +294,67 @@ function storedEventSetup(
   };
 }
 
+function eventOwnershipMatches(
+  issue: JiraIssue,
+  setup: EventSetup,
+  entry: EventSetupEntry,
+): boolean {
+  return (
+    issue.id !== setup.standardIssueId &&
+    (entry.issueId === undefined || issue.id === entry.issueId) &&
+    issue.properties?.asfound === undefined &&
+    issue.fields.project.id === setup.projectId &&
+    issue.fields.labels.includes(SAMPLE_LABEL) &&
+    issue.fields.labels.includes("asfound-event") &&
+    issue.fields.labels.includes(entry.label) &&
+    isDeepStrictEqual(issue.properties?.["asfound-event"], {
+      version: 1,
+      ...entry.event,
+    })
+  );
+}
+
 function assertEventOwnership(
   issue: JiraIssue,
   setup: EventSetup,
   entry: EventSetupEntry,
 ): void {
-  if (
-    issue.id === setup.standardIssueId ||
-    (entry.issueId !== undefined && issue.id !== entry.issueId) ||
-    issue.properties?.asfound !== undefined ||
-    issue.fields.project.id !== setup.projectId ||
-    !issue.fields.labels.includes(SAMPLE_LABEL) ||
-    !issue.fields.labels.includes("asfound-event") ||
-    !issue.fields.labels.includes(entry.label) ||
-    !isDeepStrictEqual(issue.properties?.["asfound-event"], {
-      version: 1,
-      ...entry.event,
-    })
-  )
+  if (!eventOwnershipMatches(issue, setup, entry))
     throw appError(
       "The sample event work item no longer identifies this owned event.",
     );
+}
+
+export function eventSetupMirror(
+  standard: JiraIssue,
+  projectId: string,
+): EventSetup | undefined {
+  const input = standard.properties?.["asfound-event-setup"];
+  if (input === undefined) return undefined;
+  try {
+    return eventSetup(standard, projectId, input);
+  } catch {
+    // A malformed mirror cannot verify any event identity.
+    return undefined;
+  }
+}
+
+export function verifiedEventIssue(
+  issue: JiraIssue,
+  setups: readonly EventSetup[],
+): boolean {
+  let matches = 0;
+  for (const setup of setups)
+    for (const entry of setup.events)
+      if (
+        !entry.pending &&
+        !entry.removed &&
+        !entry.recovered &&
+        entry.issueId !== undefined &&
+        eventOwnershipMatches(issue, setup, entry)
+      )
+        matches += 1;
+  return matches === 1;
 }
 
 export class JiraError extends Error {
@@ -682,6 +737,63 @@ export class Jira {
       ...issues[0],
       id: read.identifier(issues[0].id, "search.issues[0].id"),
     } as unknown as JiraIssue;
+  }
+
+  /** Every work item in the space carrying the sample label, across search pages. */
+  async findSampleItems(projectId: string): Promise<JiraIssue[]> {
+    const read = jiraReader("search", "Reload the sample and retry.");
+    const issues: JiraIssue[] = [];
+    let nextPageToken: string | undefined;
+    for (;;) {
+      const result = read.object(
+        await this.json<unknown>("/rest/api/3/search/jql", "POST", {
+          jql: `project = ${Number(projectId)} AND labels = "${SAMPLE_LABEL}"`,
+          fields: ["project", "status", "labels"],
+          properties: [
+            "asfound",
+            "asfound-lookback",
+            "asfound-containment",
+            "asfound-notice",
+            "asfound-notice-withdrawal",
+            "asfound-event",
+            "asfound-event-setup",
+            "asfound-check-proposal",
+          ],
+          maxResults: 100,
+          ...(nextPageToken === undefined ? {} : { nextPageToken }),
+        }),
+        "search",
+      );
+      for (const [index, raw] of read.objects(result.issues, "search.issues").entries()) {
+        issues.push({
+          ...raw,
+          id: read.identifier(raw.id, `search.issues[${index}].id`),
+        } as unknown as JiraIssue);
+      }
+      if (read.optionalBoolean(result.isLast, "search.isLast") === true) break;
+      const next = result.nextPageToken;
+      if (next === undefined || next === null) break;
+      if (typeof next !== "string" || next.length === 0 || next === nextPageToken)
+        throw new Error(
+          "Jira returned an invalid sample search page. Reload the sample and retry.",
+        );
+      nextPageToken = next;
+    }
+    return issues;
+  }
+
+  /** All property keys set on a work item. */
+  async propertyKeys(issueId: string): Promise<string[]> {
+    const read = jiraReader("issue properties", "Reload the work item and retry.");
+    const result = read.object(
+      await this.json<unknown>(`/rest/api/3/issue/${segment(issueId)}/properties`),
+      "issue.properties",
+    );
+    return read
+      .objects(result.keys, "issue.properties.keys")
+      .map((entry, index) =>
+        read.text(entry.key, `issue.properties.keys[${index}].key`),
+      );
   }
 
   private async setEventSetup(

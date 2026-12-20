@@ -1,6 +1,6 @@
 # Devpost submission draft (for owner review)
 
-**Status.** Draft only. Nothing here has been entered into the Devpost form or submitted. Pinned to commit `d4a0d4e`. Before anything is pasted into the form, the owner rewrites it in his own voice, fills every `[OWNER: ...]` slot, and confirms every pending live-check item on the exact installed build; staging receipts are not proof on the judged build. Bracketed numbers such as [3] point to the source list at the end; each source was checked at the line given.
+**Status.** Draft only. Nothing here has been entered into the Devpost form or submitted. Pinned to commit `5d0fa68`. Before anything is pasted into the form, the owner rewrites it in his own voice, fills every `[OWNER: ...]` slot, and confirms every pending live-check item on the exact installed build; staging receipts are not proof on the judged build. Bracketed numbers such as [3] point to the source list at the end; each source was checked at the line given.
 
 All lab, instrument, lot and customer names in this draft come from the fictional `mass-v3` sample. None of them is a real organisation or real data.
 
@@ -173,6 +173,7 @@ Staging receipts from 19 and 20 Dec 2026 are recorded here; each still needs its
 - The saved-onset next action appeared once, in the header, and the panel loaded without an error or Retry. Verified on staging candidate 8, 20 Dec 2026. [VERIFY LIVE] (checklist row 26)
 - The Look-back panel loaded normally with the new Jira response readers; the admin preflight and guided setup were not re-run live on this candidate. Verified on staging candidate 9, 20 Dec 2026. [VERIFY LIVE] (checklist row 26)
 - Still open on the judged build and production: the fresh-install cold storage path (not yet seen live), Rovo chat (no Rovo entry point on staging candidate 4, 19 Dec 2026), MCP tools and refusal, live non-mass Case Import, the 375 px live check, an independent metrologist ruling and a practitioner session. The release checklist keeps these open [21][22][23]. [VERIFY LIVE] (checklist row 27) [40]
+- Cold reinstall, offline only: with fresh app storage, no saved settings and the retained validator, the local regression suite allows ordinary **Done** on an unheld item and refuses **Done** when Jira retains the `asfound-containment` property or the item read fails. The fixture twins have identical labels without `asfound-held`; only the held twin carries the property [41]. The comparable Jira rehearsal requires owner approval and remains open.
 
 ## Challenges
 
@@ -241,9 +242,9 @@ One judge can complete the walkthrough alone: the fictional technician places th
 
 ## Sources
 
-**Pinning note.** These citations are pinned to commit `d4a0d4e`, the merged lane head on 20 Dec 2026, which includes the Decision summary, exchange explorer, Impact review-scope view, offline Impact verifier and Containment rename. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
+**Pinning note.** These citations are pinned to commit `5d0fa68`, the merged lane head on 20 Dec 2026, which includes the Decision summary, exchange explorer, Impact review-scope view, offline Impact verifier and Containment rename. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
 
-App repository, at commit `d4a0d4e`:
+App repository, at commit `5d0fa68`:
 
 1. `docs/numbers.md:21-23`: failed standard REF-100G, failed calibration 2026-11-18T09:00Z, as-found error 80 mg.
 2. `docs/numbers.md:33-39`: 71 measurements, 65 in scope, baseline 49 / 8 / 8 with 16 requiring review; saved 14 July onset 54 / 4 / 7 with 11.
@@ -285,6 +286,7 @@ App repository, at commit `d4a0d4e`:
 38. Review scope: `forge/ui/src/Impact.tsx:76-135` (`ReviewScopeComparison`), `forge/ui/src/review-scope.ts:44-51` (`reviewScope`), `forge/test/judge-integration.test.ts:127-132` (`SCOPE_BLANKET`, `SCOPE_BASELINE`, `SCOPE_CORRECTED`), and `forge/ui/test/review-scope.test.tsx:299-303`. Evidence: the engine computes 65 / 4 lots / 3 shipped customers for blanket review and 16 / 3 / 2 before, 16 / 2 / 1 after the correction.
 39. Impact verifier: `scripts/impact-verifier/verify.mjs:22-35` (canonical JSON and SHA-256) and `scripts/impact-verifier/USAGE.md:4-25` and `:34-45` (no packages or network; check one record or compare two). Test: `scripts/impact-verifier/verify.test.mjs`.
 40. Staging receipts, 19 and 20 Dec 2026: `docs/release/judge-guide.md:20-22` (staging evidence: candidates 3 to 9), `docs/release/judge-guide.md:29` (candidate 5: `Updating evidence…`), `:36` (candidate 4: no Rovo entry point), and `docs/release/devpost-draft.md:167-175` (the receipts listed above).
+41. `forge/test/release-regression.test.ts:1182-1269` and `forge/src/containment.ts:2446-2457`: offline cold-reinstall comparison of the unheld item, retained hold property and failed item read.
 
 Rules (planning folder beside the app repository, `research/`):
 

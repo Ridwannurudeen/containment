@@ -1743,38 +1743,56 @@ export async function reportPrivacy(_event: unknown, context: unknown): Promise<
   await privacy(site, started);
 }
 
-export async function reconcile(
-  _event: unknown,
-  context: unknown,
-): Promise<{ statusCode: number }> {
-  const started = Date.now();
-  const site = trustedSite(context, runtimeContext());
-  try {
-    await db.ensureSchema();
-  } catch (error: unknown) {
-    if (!(error instanceof StoragePendingError)) throw error;
+export function createReconcile(dependencies: {
+  appContext(): InstallationContext;
+  db: Pick<Database, "ensureSchema">;
+  prepareStorage(feature: "core" | "cases"): Promise<void>;
+  containment: Pick<ContainmentService, "reconcileReleases">;
+  service: Pick<LabService, "reconcile">;
+  labPath(projectKey: string): string;
+}) {
+  return async (
+    _event: unknown,
+    context: unknown,
+  ): Promise<{ statusCode: number }> => {
+    const started = Date.now();
+    const site = trustedSite(context, dependencies.appContext());
     try {
-      await storagePreparation.ensureSchema("core");
-    } catch (preparationError: unknown) {
-      if (preparationError instanceof StoragePendingError)
-        return { statusCode: 204 };
-      throw preparationError;
+      await dependencies.db.ensureSchema();
+    } catch (error: unknown) {
+      if (!(error instanceof StoragePendingError)) throw error;
+      try {
+        await dependencies.prepareStorage("core");
+      } catch (preparationError: unknown) {
+        if (preparationError instanceof StoragePendingError)
+          return { statusCode: 204 };
+        throw preparationError;
+      }
     }
-  }
-  try {
-    await containment.reconcileReleases(site, labPath);
-  } finally {
-    await service.reconcile(site, started);
-  }
-  try {
-    await db.ensureSchema("cases");
-  } catch (error: unknown) {
-    if (!(error instanceof StoragePendingError)) throw error;
     try {
-      await storagePreparation.ensureSchema("cases");
-    } catch (preparationError: unknown) {
-      if (!(preparationError instanceof StoragePendingError)) throw preparationError;
+      await dependencies.containment.reconcileReleases(site, dependencies.labPath);
+    } finally {
+      await dependencies.service.reconcile(site, started);
     }
-  }
-  return { statusCode: 204 };
+    try {
+      await dependencies.db.ensureSchema("cases");
+    } catch (error: unknown) {
+      if (!(error instanceof StoragePendingError)) throw error;
+      try {
+        await dependencies.prepareStorage("cases");
+      } catch (preparationError: unknown) {
+        if (!(preparationError instanceof StoragePendingError)) throw preparationError;
+      }
+    }
+    return { statusCode: 204 };
+  };
 }
+
+export const reconcile = createReconcile({
+  appContext: getAppContext,
+  db,
+  prepareStorage: (feature) => storagePreparation.ensureSchema(feature),
+  containment,
+  service,
+  labPath,
+});

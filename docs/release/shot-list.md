@@ -1,6 +1,6 @@
 # Containment shot list (draft for owner review)
 
-Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `d4a0d4e` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
+Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B13), optional inserts (O1 to O5 and O8), fallbacks (F1 to F8) and live-proof items (L1 to L11) refer to that file. Source lines are checked at `5d0fa68` and re-pinned to the judged build before recording (P1). Nothing is recorded, uploaded or submitted without the owner's go.
 
 ## Delivery spec
 
@@ -208,7 +208,7 @@ Settings and data
 - [ ] P6. **Self-test** reports 71 of 71 engine reference rows matching and **Workflow protection** verified.
 - [ ] P7. Native Rovo: the **Containment look-back** agent appears in Rovo chat and answers once in a scratch conversation. Rovo credits are available. Start a new conversation for R7.
 - [ ] P8. Teamwork Graph consent granted as the organization administrator before R0, and Self-test's **Teamwork Graph** row is not empty. Required for B12. If it cannot be granted, use F5.
-- [ ] P9. O5 is in the build: `w3-swap-atlas` (the 151-exchange explorer) and `w3-impact-baseline` are merged at `d4a0d4e`. The review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:85`) is part of the Impact record S27 pages through; the offline verifier is `scripts/impact-verifier/verify.mjs`.
+- [ ] P9. O5 is in the build: `w3-swap-atlas` (the 151-exchange explorer) and `w3-impact-baseline` are merged at `5d0fa68`. The review-scope block ("Blanket review vs evidence-directed review", `forge/ui/src/Impact.tsx:85`) is part of the Impact record S27 pages through; the offline verifier is `scripts/impact-verifier/verify.mjs`.
 - [ ] P10. Choose **Dismiss walkthrough** (`forge/ui/src/Walkthrough.tsx:61`) and confirm it stays dismissed when moving between the failed calibration, the lot and the Lab in the same browser tab. It is stored for the browser session only (`forge/ui/src/Walkthrough.tsx:23-25`, `:48`). The rail header reads `Step N of 7: <step>. Next action: <action>` (`:64`), or the saved-onset headline (`forge/ui/src/walkthrough-state.ts:266-268`); `Show walkthrough` (`forge/ui/src/Walkthrough.tsx:56`) brings it back.
 
 Screen

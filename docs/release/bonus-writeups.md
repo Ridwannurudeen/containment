@@ -1,6 +1,6 @@
 # Bonus prize write-ups (for owner review)
 
-**Status.** Draft only. Nothing has been selected or submitted. Pinned to commit `d4a0d4e`. Each write-up has an inclusion gate: the things that must be true, and verified on the exact judged build, before the owner selects that bonus in the form. Bracketed numbers point to the source list at the end.
+**Status.** Draft only. Nothing has been selected or submitted. Pinned to commit `5d0fa68`. Each write-up has an inclusion gate: the things that must be true, and verified on the exact judged build, before the owner selects that bonus in the form. Bracketed numbers point to the source list at the end.
 
 All lab, lot and customer names below come from the fictional `mass-v3` sample.
 
@@ -152,15 +152,15 @@ Conditional sentences:
 3. The listed app's behaviour matches the submitted build, including test data and optional-feature limits [22].
 4. Listing prerequisites are complete: Developer Space publication, billing, partner identity checks, support contact, privacy and security answers [22]. [OWNER]
 
-Nothing for this bonus exists at `d4a0d4e`.
+Nothing for this bonus exists at `5d0fa68`.
 
 ---
 
 ## Sources
 
-**Pinning note.** These citations are pinned to commit `d4a0d4e`, the merged lane head on 20 Dec 2026. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
+**Pinning note.** These citations are pinned to commit `5d0fa68`, the merged lane head on 20 Dec 2026. Re-pin every citation to the final release head, and re-check each line, before anything is pasted into the form.
 
-App repository, at commit `d4a0d4e`:
+App repository, at commit `5d0fa68`:
 
 1. `forge/manifest.yml:22-37`: `rovo:agent` "Containment look-back" with four actions and the skill.
 2. `forge/manifest.yml:38-122`: `rovo:skill` `asfound-lookback-review` depending on the four tools; the four `action` modules, each `actionVerb: GET`.
