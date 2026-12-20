@@ -1,0 +1,2205 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, test } from "node:test";
+import { build } from "esbuild";
+import { JSDOM } from "jsdom";
+import { waitFor } from "@testing-library/dom";
+import { ForgeSQLAPIError } from "@forge/sql";
+import { flagged, type LookBackReport } from "../../shared/engine.ts";
+import { SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
+import { createAgentActions } from "../src/actions.ts";
+import {
+  ContainmentService,
+  FIXTURE_HOLD_LOT,
+  RELEASE_APPROVAL_REQUIRED,
+  type ContainmentView,
+  type WorkflowProtection,
+} from "../src/containment.ts";
+import {
+  Database,
+  type SqlAdapter,
+  type SqlMigration,
+  type SqlValue,
+} from "../src/database.ts";
+import {
+  createAdminResolver,
+  createLabResolver,
+  createReleaseValidator,
+  workflowInput,
+} from "../src/index.ts";
+import { Jira, type JiraResponse, type JiraTransport } from "../src/jira.ts";
+import { readOnlyJira } from "../src/mcp.ts";
+import { SETTINGS_CHANGED } from "../src/records.ts";
+import {
+  LabService,
+  settingsVersion,
+  WRITE_LEASE_SECONDS,
+} from "../src/service.ts";
+import { SetupSelfTest } from "../src/setup.ts";
+import { WorkflowSetup, type WorkflowSetupInput } from "../src/workflow.ts";
+
+const SITE = "site-setup-chain";
+const PROJECT_ID = "10000";
+const TASK_ISSUE_TYPE_ID = "10001";
+const STORY_ISSUE_TYPE_ID = "102";
+const LINK_TYPE_ID = "10002";
+const RENAMED_LINK_TYPE_ID = "10001";
+const ADMIN_ACCOUNT = "account-admin";
+const MEMBER_ACCOUNT = "account-member";
+const NOW = "2026-11-18T10:00:00.000Z";
+const HELD_STATUS_ID = "9002";
+const HOLD_TRANSITION_ID = "9001";
+const FIXTURES = new URL("../../../test/fixtures/jira-shapes/", import.meta.url);
+
+const BASELINE_COUNTS = {
+  "still conforms": 49,
+  "now fails": 8,
+  indeterminate: 8,
+  "not made worse": 0,
+  "not accepted at release": 0,
+} as const;
+const BASELINE_FLAGGED = 16;
+const BASELINE_RESULTS = 65;
+const BASELINE_MEASUREMENTS = 71;
+
+class MemorySql implements SqlAdapter {
+  readonly db = new DatabaseSync(":memory:");
+  readonly migrations = new Set<string>();
+  now = 1_800_000_000;
+
+  constructor() {
+    this.db.function("UNIX_TIMESTAMP", () => this.now);
+  }
+
+  async migrate(
+    migrations: readonly SqlMigration[],
+    proceed: () => boolean,
+  ): Promise<number> {
+    for (const migration of migrations) {
+      if (this.migrations.has(migration.name)) continue;
+      if (!proceed()) break;
+      const column = /^ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+) /.exec(
+        migration.statement,
+      );
+      if (
+        !column ||
+        !this.db
+          .prepare(`PRAGMA table_info(${column[1]})`)
+          .all()
+          .some((row) => row.name === column[2])
+      ) {
+        this.db.exec(
+          migration.statement
+            .replace(/UNIQUE KEY \w+\s*\(/g, "UNIQUE (")
+            .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"),
+        );
+      }
+      this.migrations.add(migration.name);
+    }
+    return migrations.filter((m) => !this.migrations.has(m.name)).length;
+  }
+
+  async execute(
+    statement: string,
+    parameters: SqlValue[],
+  ): Promise<{ rows: unknown }> {
+    if (statement === "SELECT name FROM __migrations")
+      return { rows: [...this.migrations].map((name) => ({ name })) };
+    const table = /(?:FROM|INTO) (asfound_schema|asfound_release_guards|asfound_settings)\b/.exec(
+      statement,
+    )?.[1];
+    if (
+      table &&
+      !this.db
+        .prepare("SELECT name FROM sqlite_master WHERE name = ?")
+        .get(table)
+    ) {
+      throw new ForgeSQLAPIError(
+        { status: 400, statusText: "Bad Request" },
+        {
+          code: "SQL_EXECUTION_ERROR",
+          message: "Table does not exist",
+          context: {
+            debug: { code: "ER_NO_SUCH_TABLE", errno: 1146, sqlState: "42S02" },
+          },
+        },
+      );
+    }
+    const translated = statement
+      .replace("INSERT IGNORE INTO", "INSERT OR IGNORE INTO")
+      .replace("ON DUPLICATE KEY UPDATE", "ON CONFLICT DO UPDATE SET")
+      .replace(/VALUES\((\w+)\)/g, "excluded.$1");
+    const handle = this.db.prepare(translated);
+    const rows = translated.startsWith("UPDATE asfound_imported_cases")
+      ? { affectedRows: Number(handle.run(...parameters).changes) }
+      : handle.all(...parameters);
+    return { rows };
+  }
+}
+
+interface WorkflowFixtureFile {
+  kind: "workflow";
+  label: string;
+  source: string;
+  description?: string;
+  input: WorkflowSetupInput;
+  inventory: unknown;
+  usages: Record<string, unknown>;
+  capabilities: unknown;
+  validation: unknown;
+}
+
+interface FixtureEnvelope {
+  kind: string;
+  label: string;
+  source: string;
+  description?: string;
+  input?: WorkflowSetupInput;
+  inventory?: unknown;
+  usages?: Record<string, unknown>;
+  capabilities?: unknown;
+  validation?: unknown;
+  payload?: unknown;
+}
+
+function loadFixture<T>(name: string): T {
+  return JSON.parse(readFileSync(new URL(name, FIXTURES), "utf8")) as T;
+}
+
+function basePath(path: string): string {
+  return path.split("?")[0];
+}
+
+function response(status: number, value?: unknown): JiraResponse {
+  return {
+    status,
+    ok: status < 400,
+    async text() {
+      return value === undefined ? "" : JSON.stringify(value);
+    },
+  };
+}
+
+interface StatusEntry {
+  id: string;
+  name: string;
+  category?: string;
+  reference: string;
+}
+
+function statusEntries(inventory: unknown): StatusEntry[] {
+  const raw = (inventory as { statuses?: unknown } | null)?.statuses;
+  if (!Array.isArray(raw)) return [];
+  const entries: StatusEntry[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    if (record.id === undefined || record.id === null || typeof record.name !== "string")
+      continue;
+    entries.push({
+      id: String(record.id),
+      name: record.name,
+      category:
+        typeof record.statusCategory === "string" ? record.statusCategory : undefined,
+      reference: String(record.statusReference ?? record.id),
+    });
+  }
+  return entries;
+}
+
+function initialStatus(fixture: WorkflowFixtureFile): { id: string; name: string } {
+  const inventory = fixture.inventory as {
+    workflows?: Record<string, unknown>[];
+    statuses?: unknown;
+  };
+  const entries = statusEntries(inventory);
+  const byReference = new Map<string, StatusEntry>();
+  for (const entry of entries)
+    if (!byReference.has(entry.reference)) byReference.set(entry.reference, entry);
+  const workflow = Array.isArray(inventory.workflows) ? inventory.workflows[0] : undefined;
+  const ordered: StatusEntry[] = [];
+  if (workflow && Array.isArray(workflow.statuses)) {
+    for (const raw of workflow.statuses) {
+      if (raw === null || typeof raw !== "object") continue;
+      const record = raw as Record<string, unknown>;
+      const key = String(record.statusReference ?? record.id ?? "");
+      const entry = byReference.get(key);
+      if (entry) ordered.push(entry);
+    }
+  }
+  const all = ordered.length ? ordered : entries;
+  const chosen =
+    all.find((entry) => (entry.category ?? "").toLowerCase() !== "done") ?? all[0];
+  return chosen ? { id: chosen.id, name: chosen.name } : { id: "1", name: "Open" };
+}
+
+interface TransitionInfo {
+  id: string;
+  name: string;
+  to: { id: string; name: string };
+  guarded: boolean;
+}
+
+function fixtureTransitions(
+  fixture: WorkflowFixtureFile,
+  releaseStatuses: string[],
+): TransitionInfo[] {
+  const inventory = fixture.inventory as {
+    workflows?: Record<string, unknown>[];
+    statuses?: unknown;
+  };
+  const workflow = Array.isArray(inventory.workflows) ? inventory.workflows[0] : undefined;
+  if (!workflow || typeof workflow !== "object") return [];
+  const byReference = new Map<string, StatusEntry>();
+  for (const entry of statusEntries(inventory))
+    if (!byReference.has(entry.reference)) byReference.set(entry.reference, entry);
+  const wanted = releaseStatuses.map((status) => status.trim().toLowerCase());
+  const transitions = Array.isArray(workflow.transitions) ? workflow.transitions : [];
+  const result: TransitionInfo[] = [];
+  for (const raw of transitions) {
+    if (raw === null || typeof raw !== "object") continue;
+    const transition = raw as Record<string, unknown>;
+    if (
+      transition.id === undefined ||
+      transition.id === null ||
+      transition.toStatusReference === undefined ||
+      transition.toStatusReference === null
+    )
+      continue;
+    const target = byReference.get(String(transition.toStatusReference));
+    if (!target) continue;
+    result.push({
+      id: String(transition.id),
+      name: typeof transition.name === "string" ? transition.name : target.name,
+      to: { id: target.id, name: target.name },
+      guarded: wanted.includes(target.name.trim().toLowerCase()),
+    });
+  }
+  return result;
+}
+
+function workflowExtension(input: WorkflowSetupInput): string {
+  return `ari:cloud:ecosystem::extension/${input.appId}/${input.environmentId}/static/asfound-release-gate`;
+}
+
+function hasNumericIds(fixture: WorkflowFixtureFile): boolean {
+  const inventory = fixture.inventory as {
+    workflows?: Record<string, unknown>[];
+    statuses?: unknown;
+  };
+  const workflow = Array.isArray(inventory.workflows) ? inventory.workflows[0] : undefined;
+  if (workflow && typeof workflow.id === "number") return true;
+  const raw = inventory.statuses;
+  if (!Array.isArray(raw)) return false;
+  return raw.some(
+    (item) =>
+      item !== null && typeof item === "object" && typeof (item as { id?: unknown }).id === "number",
+  );
+}
+
+function validatorTemplate(shape: "numeric" | "string"): Record<string, unknown> {
+  const files = readdirSync(FIXTURES).filter((name) => name.endsWith(".json"));
+  for (const file of files) {
+    const data = loadFixture<FixtureEnvelope>(file);
+    if (data.kind !== "payload" || data.label !== "recorded") continue;
+    const payload = data.payload;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) continue;
+    const candidate = payload as Record<string, unknown>;
+    const issue = candidate.issue;
+    const transition = candidate.transition;
+    if (!issue || typeof issue !== "object" || Array.isArray(issue)) continue;
+    if (!transition || typeof transition !== "object" || Array.isArray(transition)) continue;
+    const to = (transition as Record<string, unknown>).to;
+    if (!to || typeof to !== "object" || Array.isArray(to)) continue;
+    const numeric = typeof (issue as Record<string, unknown>).id === "number";
+    if ((shape === "numeric") === numeric) return candidate;
+  }
+  const fallback =
+    shape === "numeric" ? "payload-validator-numeric.json" : "payload-validator-string-ids.json";
+  return loadFixture<{ payload: Record<string, unknown> }>(fallback).payload;
+}
+
+const NUMERIC_TEMPLATE = validatorTemplate("numeric");
+const STRING_TEMPLATE = validatorTemplate("string");
+
+function typedId(value: string, shape: "numeric" | "string"): string | number {
+  return shape === "numeric" ? Number(value) : value;
+}
+
+function buildValidatorPayload(
+  template: Record<string, unknown>,
+  shape: "numeric" | "string",
+  issue: { id: string; key: string },
+  transition: TransitionInfo,
+): Record<string, unknown> {
+  const base = structuredClone(template);
+  const issueBase =
+    base.issue && typeof base.issue === "object" && !Array.isArray(base.issue)
+      ? (base.issue as Record<string, unknown>)
+      : {};
+  const transitionBase =
+    base.transition && typeof base.transition === "object" && !Array.isArray(base.transition)
+      ? (base.transition as Record<string, unknown>)
+      : {};
+  const toBase =
+    transitionBase.to && typeof transitionBase.to === "object" && !Array.isArray(transitionBase.to)
+      ? (transitionBase.to as Record<string, unknown>)
+      : {};
+  const contextBase =
+    base.context && typeof base.context === "object" && !Array.isArray(base.context)
+      ? (base.context as Record<string, unknown>)
+      : {};
+  return {
+    ...base,
+    context: { ...contextBase, cloudId: SITE },
+    issue: { ...issueBase, id: typedId(issue.id, shape), key: issue.key },
+    transition: {
+      ...transitionBase,
+      id: typedId(transition.id, shape),
+      name: transition.name,
+      to: { ...toBase, id: typedId(transition.to.id, shape), name: transition.to.name },
+    },
+  };
+}
+
+interface WorldOptions {
+  fixture: string;
+  projectId: string;
+  issueTypeId: string;
+  projectShape: "standard" | "non-task";
+  linkShape: "standard" | "renamed";
+  releaseStatus: string;
+  additionalReleaseStatuses?: string[];
+  payloadShape: "numeric" | "string";
+  twoContext?: boolean;
+  clock?: () => string;
+  fixtureData?: WorkflowFixtureFile;
+  afterInstallGate?: (
+    db: Database,
+    site: string,
+    result: { message: string; releaseStatusIds?: string[] },
+  ) => Promise<void> | void;
+}
+
+interface FakeIssue {
+  id: string;
+  key: string;
+  fields: {
+    project: { id: string };
+    issuetype: { id: string };
+    status: { id: string; name: string };
+    summary: string;
+    description?: unknown;
+    labels: string[];
+    issuelinks: {
+      type: { id: string };
+      outwardIssue?: { id: string };
+      inwardIssue?: { id: string };
+    }[];
+    duedate?: string | null;
+    created?: string;
+  };
+  _comments: {
+    id: string;
+    author: { accountId: string };
+    body: unknown;
+    created: string;
+    updated: string;
+  }[];
+  _props: Map<string, unknown>;
+}
+
+interface RecordedCall {
+  asApp: boolean;
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+type ResolverReply = {
+  ok: boolean;
+  error?: string;
+  pending?: string;
+  value?: Record<string, unknown>;
+};
+
+function createWorld(options: WorldOptions) {
+  const fixture = structuredClone(
+    options.fixtureData ?? loadFixture<WorkflowFixtureFile>(options.fixture),
+  );
+  const appStatusNames = new Map<string, string>();
+  if (options.twoContext) {
+    const inventory = fixture.inventory as {
+      workflows?: Record<string, unknown>[];
+      statuses?: unknown;
+    };
+    const doneEntries = statusEntries(inventory).filter(
+      (entry) => (entry.category ?? "").toLowerCase() === "done",
+    );
+    const doneReferences = new Set(doneEntries.map((entry) => entry.reference));
+    for (const entry of doneEntries) appStatusNames.set(entry.id, "Done");
+    if (Array.isArray(inventory.statuses)) {
+      for (const raw of inventory.statuses) {
+        if (raw === null || typeof raw !== "object") continue;
+        const record = raw as Record<string, unknown>;
+        if (doneReferences.has(String(record.statusReference ?? record.id)))
+          record.name = "Fertig";
+      }
+    }
+    const workflow = Array.isArray(inventory.workflows) ? inventory.workflows[0] : undefined;
+    if (workflow && Array.isArray(workflow.transitions)) {
+      for (const raw of workflow.transitions) {
+        if (raw === null || typeof raw !== "object") continue;
+        const record = raw as Record<string, unknown>;
+        if (doneReferences.has(String(record.toStatusReference))) record.name = "Fertig";
+      }
+    }
+  }
+  const releaseStatuses = [
+    options.releaseStatus,
+    ...(options.additionalReleaseStatuses ?? []),
+  ];
+  const allTransitions = fixtureTransitions(fixture, releaseStatuses);
+  const guardedTransitions = allTransitions.filter((transition) => transition.guarded);
+  const workflowInventory = structuredClone(fixture.inventory) as {
+    workflows?: Record<string, unknown>[];
+    statuses?: unknown;
+  };
+  const usages = structuredClone(fixture.usages ?? {});
+  const capabilities = structuredClone(fixture.capabilities ?? {});
+  const validation = structuredClone(fixture.validation ?? { errors: [] });
+  const template = options.payloadShape === "numeric" ? NUMERIC_TEMPLATE : STRING_TEMPLATE;
+  const startStatus = initialStatus(fixture);
+  const appInfo = {
+    appId: fixture.input.appId,
+    environmentId: fixture.input.environmentId,
+  };
+  const runtime = {
+    installation: { contexts: [{ cloudId: SITE }] },
+    appAri: { appId: appInfo.appId },
+    environmentAri: { environmentId: appInfo.environmentId },
+  };
+  const appContext = () => runtime as never;
+  const nonTask =
+    options.projectShape === "non-task"
+      ? loadFixture<{ payload: { project: unknown; issueTypePages: Record<string, unknown> } }>(
+          "payload-project-non-task.json",
+        ).payload
+      : undefined;
+  const projectPayload = nonTask
+    ? nonTask.project
+    : {
+        id: options.projectId,
+        key: "OPS",
+        name: "Operations",
+        projectTypeKey: "software",
+      };
+  const issueTypePages = nonTask
+    ? nonTask.issueTypePages
+    : {
+        "0": {
+          total: 1,
+          issueTypes: [{ id: options.issueTypeId, name: "Task", subtask: false }],
+        },
+      };
+  const linkTypesPayload =
+    options.linkShape === "renamed"
+      ? loadFixture<{ payload: unknown }>("payload-link-types-without-relates.json").payload
+      : {
+          issueLinkTypes: [
+            { id: "10000", name: "Blocks" },
+            { id: LINK_TYPE_ID, name: "Relates" },
+          ],
+        };
+  const projectKey =
+    projectPayload && typeof projectPayload === "object" && "key" in projectPayload
+      ? String((projectPayload as { key: unknown }).key)
+      : "OPS";
+
+  const sql = new MemorySql();
+  const storageDb = new Database(sql);
+  const db = new Database(sql, undefined, { deferSchema: true });
+  const issues = new Map<string, FakeIssue>();
+  let nextId = 60000;
+  let nextCommentId = 95000;
+  let currentActor = ADMIN_ACCOUNT;
+  const clock = options.clock ?? (() => NOW);
+  const calls: RecordedCall[] = [];
+  const validatorPayloads: Record<string, unknown>[] = [];
+  const validatorRef: { current?: ReturnType<typeof createReleaseValidator> } = {};
+  const syntheticHold = {
+    id: HOLD_TRANSITION_ID,
+    name: "Held",
+    to: { id: HELD_STATUS_ID, name: "Held" },
+  };
+  const offeredTransitions = () => [
+    syntheticHold,
+    ...allTransitions.map(({ id, name, to }) => ({ id, name, to })),
+  ];
+
+  const makeTransport = (asApp: boolean): JiraTransport => async (path, init) => {
+    const method = (init.method ?? "GET").toUpperCase();
+    const actor = asApp ? "app-asfound" : currentActor;
+    const body = init.body ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    calls.push({
+      asApp,
+      method,
+      path,
+      body: body === undefined ? undefined : structuredClone(body),
+    });
+    const base = basePath(path);
+    const json = (status: number, value?: unknown) => response(status, value);
+
+    if (method === "POST" && base === "/rest/api/3/workflows")
+      return json(200, structuredClone(workflowInventory));
+    if (method === "GET" && /^\/rest\/api\/3\/workflow\/[^/]+\/projectUsages$/.test(base)) {
+      const token = new URL(path, "https://fictional.invalid").searchParams.get("nextPageToken") ?? "";
+      if (!(token in usages)) return json(404, { errorMessages: ["Unknown usage page"] });
+      return json(200, structuredClone(usages[token]));
+    }
+    if (method === "GET" && base === "/rest/api/3/workflows/capabilities")
+      return json(200, structuredClone(capabilities));
+    if (method === "POST" && base === "/rest/api/3/workflows/update/validation")
+      return json(200, structuredClone(validation));
+    if (method === "POST" && base === "/rest/api/3/workflows/update") {
+      const update = body as { workflows?: Record<string, unknown>[] } | undefined;
+      const incoming = update?.workflows?.[0];
+      if (
+        Array.isArray(workflowInventory.workflows) &&
+        workflowInventory.workflows[0] &&
+        incoming
+      ) {
+        workflowInventory.workflows[0] = {
+          ...workflowInventory.workflows[0],
+          ...structuredClone(incoming),
+          taskId: null,
+        };
+      }
+      return json(200, { workflows: structuredClone(workflowInventory.workflows), taskId: null });
+    }
+    if (base === "/rest/api/3/myself")
+      return json(200, { accountId: actor, accountType: asApp ? "app" : "atlassian" });
+    if (base === "/rest/api/3/mypermissions") {
+      const url = new URL(`https://example.test${path}`);
+      const perms = (url.searchParams.get("permissions") ?? "").split(",").filter(Boolean);
+      const result: Record<string, { havePermission: boolean }> = {};
+      for (const permission of perms)
+        result[permission] = {
+          havePermission: permission === "ADMINISTER" ? asApp || actor === ADMIN_ACCOUNT : true,
+        };
+      return json(200, { permissions: result });
+    }
+    if (base === "/rest/api/3/project/search")
+      return json(200, {
+        isLast: true,
+        values: [
+          {
+            id: (projectPayload as { id: string | number }).id,
+            key: projectKey,
+            name: (projectPayload as { name?: string }).name ?? "Operations",
+            projectTypeKey: "software",
+          },
+        ],
+      });
+    if (base === `/rest/api/3/project/${options.projectId}`)
+      return json(200, structuredClone(projectPayload));
+    if (base === `/rest/api/3/issue/createmeta/${options.projectId}/issuetypes`) {
+      const startAt =
+        new URL(path, "https://fictional.invalid").searchParams.get("startAt") ?? "0";
+      return json(200, structuredClone(issueTypePages[startAt] ?? { total: 0, issueTypes: [] }));
+    }
+    if (base === "/rest/api/3/issueLinkType")
+      return json(200, structuredClone(linkTypesPayload));
+    if (base === "/rest/api/3/search/jql") {
+      const jql = String(body?.jql ?? "");
+      const match = /labels = "([^"]+)"/.exec(jql);
+      const list = [...issues.values()].filter(
+        (issue) => !match || issue.fields.labels.includes(match[1]),
+      );
+      return json(200, {
+        issues: list.map((issue) => ({ id: issue.id, key: issue.key, fields: issue.fields })),
+        isLast: true,
+      });
+    }
+    if (base === "/rest/api/3/issue" && method === "POST") {
+      const fields = (body?.fields as Record<string, unknown>) ?? {};
+      const id = String(++nextId);
+      const project = fields.project as { id: string | number } | undefined;
+      const issueType = fields.issuetype as { id?: string | number } | undefined;
+      const issue: FakeIssue = {
+        id,
+        key: `${projectKey}-${id}`,
+        fields: {
+          project: { id: String(project?.id ?? options.projectId) },
+          issuetype: { id: String(issueType?.id ?? options.issueTypeId) },
+          status: { ...startStatus },
+          summary: String(fields.summary ?? ""),
+          description: fields.description,
+          labels: Array.isArray(fields.labels) ? (fields.labels as string[]) : [],
+          issuelinks: [],
+          duedate: (fields.duedate as string | undefined) ?? null,
+          created: "2026-07-14T09:00:00.000Z",
+        },
+        _comments: [],
+        _props: new Map<string, unknown>(),
+      };
+      const props = (body?.properties as Array<{ key: string; value: unknown }>) ?? [];
+      for (const property of props) issue._props.set(property.key, property.value);
+      issues.set(id, issue);
+      return json(201, { id, key: issue.key });
+    }
+    if (base === "/rest/api/3/issueLink" && method === "POST") {
+      const outward = issues.get((body?.outwardIssue as { id: string }).id);
+      const inward = issues.get((body?.inwardIssue as { id: string }).id);
+      const type = body?.type as { id: string };
+      if (outward && inward) {
+        outward.fields.issuelinks = [
+          ...outward.fields.issuelinks,
+          { type: { id: String(type.id) }, inwardIssue: { id: inward.id } },
+        ];
+        inward.fields.issuelinks = [
+          ...inward.fields.issuelinks,
+          { type: { id: String(type.id) }, outwardIssue: { id: outward.id } },
+        ];
+      }
+      return json(201, {});
+    }
+    if (base === "/rest/api/3/issue" && method === "POST")
+      return json(400, { errorMessages: ["Unexpected issue create"] });
+
+    const issueMatch = /^\/rest\/api\/3\/issue\/(\d+)(?:\?(.*))?$/.exec(path);
+    if (issueMatch) {
+      const issue = issues.get(issueMatch[1]);
+      if (!issue) return json(404, { errorMessages: ["Not found"] });
+      if (method === "GET") {
+        const properties: Record<string, unknown> = {};
+        for (const [key, value] of issue._props) properties[key] = value;
+        return json(200, { id: issue.id, key: issue.key, fields: issue.fields, properties });
+      }
+      if (method === "PUT") {
+        const fields = (body?.fields as Record<string, unknown>) ?? {};
+        if (fields.summary !== undefined) issue.fields.summary = String(fields.summary);
+        if (fields.description !== undefined) issue.fields.description = fields.description;
+        if (fields.labels !== undefined) issue.fields.labels = fields.labels as string[];
+        if (fields.duedate !== undefined) issue.fields.duedate = fields.duedate as string | null;
+        const update =
+          (body?.update as { labels?: Array<{ add?: string; remove?: string }> }) ?? {};
+        if (update.labels) {
+          const set = new Set(issue.fields.labels);
+          for (const op of update.labels) {
+            if (op.add) set.add(op.add);
+            if (op.remove) set.delete(op.remove);
+          }
+          issue.fields.labels = [...set];
+        }
+        for (const property of (body?.properties as Array<{ key: string; value: unknown }>) ?? [])
+          issue._props.set(property.key, property.value);
+        return json(204, undefined);
+      }
+      if (method === "DELETE") {
+        issues.delete(issueMatch[1]);
+        return json(204, undefined);
+      }
+    }
+
+    const propListMatch = /^\/rest\/api\/3\/issue\/(\d+)\/properties$/.exec(base);
+    if (propListMatch) {
+      const issue = issues.get(propListMatch[1]);
+      if (!issue) return json(404, {});
+      return json(200, { keys: [...issue._props.keys()].map((key) => ({ key })) });
+    }
+    const propMatch = /^\/rest\/api\/3\/issue\/(\d+)\/properties\/([^?]+)$/.exec(base);
+    if (propMatch) {
+      const [, id, key] = propMatch;
+      const issue = issues.get(id);
+      if (!issue) return json(404, {});
+      if (method === "GET")
+        return issue._props.has(key)
+          ? json(200, { key, value: issue._props.get(key) })
+          : json(404, {});
+      if (method === "PUT") {
+        issue._props.set(key, body);
+        return json(200, {});
+      }
+      if (method === "DELETE") {
+        issue._props.delete(key);
+        return json(204, undefined);
+      }
+    }
+
+    const commentListMatch = /^\/rest\/api\/3\/issue\/(\d+)\/comment(?:\?.*)?$/.exec(path);
+    if (commentListMatch) {
+      const issue = issues.get(commentListMatch[1]);
+      if (!issue) return json(404, {});
+      if (method === "GET")
+        return json(200, {
+          total: issue._comments.length,
+          startAt: 0,
+          maxResults: 100,
+          comments: issue._comments,
+        });
+      if (method === "POST") {
+        const id = String(++nextCommentId);
+        const comment = {
+          id,
+          author: { accountId: actor },
+          body: body?.body,
+          created: NOW,
+          updated: NOW,
+        };
+        issue._comments.push(comment);
+        return json(201, comment);
+      }
+    }
+
+    const transMatch = /^\/rest\/api\/3\/issue\/(\d+)\/transitions$/.exec(base);
+    if (transMatch) {
+      const issue = issues.get(transMatch[1]);
+      if (!issue) return json(404, {});
+      if (method === "GET")
+        return json(200, {
+          transitions: offeredTransitions().map((transition) => ({
+            id: transition.id,
+            name: transition.name,
+            to: { id: transition.to.id, name: transition.to.name },
+          })),
+        });
+      if (method === "POST") {
+        const transitionId = String(
+          (body?.transition as { id?: unknown } | undefined)?.id ?? "",
+        );
+        const choice = offeredTransitions().find((entry) => entry.id === transitionId);
+        if (!choice) return json(400, { errorMessages: ["Unknown transition"] });
+        const definition = allTransitions.find((entry) => entry.id === transitionId);
+        if (definition?.guarded) {
+          const payload = buildValidatorPayload(template, options.payloadShape, {
+            id: issue.id,
+            key: issue.key,
+          }, definition);
+          validatorPayloads.push(structuredClone(payload));
+          const validate = validatorRef.current;
+          if (!validate) throw new Error("Release validator is not wired.");
+          const verdict = await validate(payload);
+          if (!verdict.result)
+            return json(400, { errorMessages: [verdict.errorMessage ?? ""] });
+        }
+        issue.fields.status = { id: choice.to.id, name: choice.to.name };
+        return json(204, undefined);
+      }
+    }
+
+    const statusMatch = /^\/rest\/api\/3\/status\/([^/]+)$/.exec(base);
+    if (statusMatch) {
+      const id = decodeURIComponent(statusMatch[1]);
+      const inventoryName = statusEntries(fixture.inventory).find(
+        (entry) => entry.id === id,
+      )?.name;
+      const override = asApp ? appStatusNames.get(id) : undefined;
+      const name = override ?? (id === HELD_STATUS_ID ? "Held" : inventoryName);
+      if (typeof name !== "string") return json(404, { errorMessages: ["Status not found"] });
+      return json(200, { id, name });
+    }
+
+    return json(404, { errorMessages: [`Unhandled ${method} ${path}`] });
+  };
+
+  const userTransport = makeTransport(false);
+  const appTransport = makeTransport(true);
+  const appJira = new Jira(appTransport);
+  const userJira = new Jira(userTransport);
+  const service = new LabService(db, appJira, SAMPLES["mass-v3"]);
+  const containment = new ContainmentService(db, appJira, service);
+  const validateRelease = createReleaseValidator({ appContext, jira: appJira, containment });
+  validatorRef.current = validateRelease;
+  const workflows = new WorkflowSetup(userTransport);
+  const agentJira = new Jira(readOnlyJira(userTransport));
+  const actions = createAgentActions({
+    db: db.readOnly(),
+    user: agentJira,
+    service: new LabService(db.readOnly(), agentJira, SAMPLES["mass-v3"]),
+    now: () => clock(),
+  });
+  const setup = new SetupSelfTest(
+    db,
+    appJira,
+    (settings) => workflows.inspect(workflowInput(settings, runtime as never)),
+    undefined,
+    (site, settings, records) => containment.workflowProtection(site, settings, records),
+    async (site, issueId) => {
+      const answer = (await actions("run_lookback", { issueId }, site)) as unknown as {
+        issueKey?: unknown;
+        report?: { results?: unknown; hash?: unknown };
+      };
+      if (
+        typeof answer.issueKey !== "string" ||
+        !answer.report ||
+        !Array.isArray(answer.report.results) ||
+        typeof answer.report.hash !== "string"
+      )
+        throw new Error("The handler returned no look-back evidence.");
+      return {
+        issueKey: answer.issueKey,
+        results: answer.report.results.length,
+        hash: answer.report.hash,
+      };
+    },
+  );
+  const adminResolver = createAdminResolver({
+    db,
+    jira: userJira,
+    user: userJira,
+    service,
+    appContext,
+    recordsMode: "jira",
+    selectable: SELECTABLE_SAMPLES,
+    prepareStorage: () => storageDb.ensureSchema(),
+    preflightWorkflow: (settings) =>
+      workflows.preflight(workflowInput(settings, runtime as never)),
+    installGate: async (site, settings) => {
+      const result = await workflows.install(
+        workflowInput(settings, runtime as never),
+        async (update) => {
+          const owner = randomUUID();
+          if (!(await db.acquireLease(site, "sample", owner, WRITE_LEASE_SECONDS)))
+            throw new Error("Another lab operation is running. Retry shortly.");
+          try {
+            if (settingsVersion(settings) !== settingsVersion(await db.getSettings(site)))
+              throw new Error(SETTINGS_CHANGED);
+            return await update();
+          } finally {
+            await db.releaseLease(site, "sample", owner);
+          }
+        },
+      );
+      await options.afterInstallGate?.(db, site, result);
+      return result;
+    },
+    verifyGate: (site, access, target) =>
+      containment.verifyWorkflowProtection(
+        site,
+        target,
+        access,
+        (settings) => workflows.inspect(workflowInput(settings, runtime as never)),
+        (settings, issueId, coverage, beforePost) =>
+          workflows.observeReleaseRefusal(
+            workflowInput(settings, runtime as never),
+            issueId,
+            coverage,
+            beforePost,
+          ),
+      ),
+    selfTest: (site, verifyMappings) => setup.run(site, verifyMappings),
+  });
+  const labResolver = createLabResolver({
+    db,
+    readDb: db.readOnly(),
+    readService: new LabService(db.readOnly(), userJira, SAMPLES["mass-v3"]),
+    user: userJira,
+    service,
+    appContext,
+    containment,
+  });
+
+  const invokeAdmin = async (
+    name: string,
+    payload: unknown = {},
+    actor = ADMIN_ACCOUNT,
+  ): Promise<ResolverReply> => {
+    currentActor = actor;
+    return adminResolver({
+      call: { functionKey: name, payload },
+      context: { cloudId: SITE, accountId: actor },
+    }) as Promise<ResolverReply>;
+  };
+  const invokeLab = async (
+    name: string,
+    payload: unknown = {},
+    extension: Record<string, unknown> = { project: { id: options.projectId } },
+    actor = MEMBER_ACCOUNT,
+  ): Promise<ResolverReply> => {
+    currentActor = actor;
+    return labResolver(
+      {
+        call: { functionKey: name, payload },
+        context: { cloudId: SITE, accountId: actor, extension },
+      },
+      { principal: { accountId: actor } },
+    ) as Promise<ResolverReply>;
+  };
+
+  return {
+    options,
+    fixture,
+    db,
+    calls,
+    validatorPayloads,
+    guardedTransitions,
+    invokeAdmin,
+    invokeLab,
+    actions,
+    issueStatus: (issueId: string) => {
+      const issue = issues.get(issueId);
+      assert.ok(issue, `issue ${issueId} exists`);
+      return { ...issue.fields.status };
+    },
+    releasePost: (issueId: string, transitionId: string) =>
+      userTransport(`/rest/api/3/issue/${issueId}/transitions`, {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({ transition: { id: transitionId } }),
+      }),
+  };
+}
+
+type World = ReturnType<typeof createWorld>;
+
+const adminHtml = await readFile("static/index.html", "utf8");
+const adminBundle = await build({
+  entryPoints: ["static/admin.ts"],
+  bundle: true,
+  write: false,
+  format: "iife",
+  plugins: [
+    {
+      name: "local-bridge",
+      setup(plugin) {
+        plugin.onResolve({ filter: /^@forge\/bridge$/ }, () => ({
+          path: "bridge",
+          namespace: "fixture",
+        }));
+        plugin.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+          contents:
+            "export const invoke = (...args) => window.testBridge.invoke(...args); export const router = window.testBridge.router; export const requestTeamworkGraph = (...args) => window.testBridge.graph(...args); export const view = {theme:{enable:async()=>{}}, getContext: async () => ({ cloudId: 'fictional-cloud' })};",
+        }));
+      },
+    },
+  ],
+});
+const windows: JSDOM[] = [];
+afterEach(() => {
+  for (const dom of windows.splice(0)) dom.window.close();
+});
+
+interface AdminPage {
+  dom: JSDOM;
+  document: Document;
+  bridgeCalls: { name: string; payload: unknown }[];
+  bridgeReplies: { name: string; reply: ResolverReply }[];
+  delays: number[];
+  settled(timeout?: number): Promise<void>;
+}
+
+async function launchAdmin(world: World): Promise<AdminPage> {
+  const dom = new JSDOM(adminHtml, { runScripts: "outside-only", url: "http://localhost" });
+  windows.push(dom);
+  const delays: number[] = [];
+  const setTimeout = dom.window.setTimeout.bind(dom.window);
+  dom.window.setTimeout = (handler, timeout, ...args) => {
+    if (typeof timeout === "number" && timeout >= 1000) delays.push(timeout);
+    return setTimeout(
+      handler,
+      typeof timeout === "number" && timeout >= 1000 ? 0 : timeout,
+      ...args,
+    );
+  };
+  const bridgeCalls: { name: string; payload: unknown }[] = [];
+  const bridgeReplies: { name: string; reply: ResolverReply }[] = [];
+  Object.assign(dom.window, {
+    testBridge: {
+      async graph() {
+        throw new dom.window.Error("Teamwork Graph is unavailable in this fixture.");
+      },
+      router: { async open() {} },
+      async invoke(name: string, payload?: unknown) {
+        bridgeCalls.push({
+          name,
+          payload: payload === undefined ? undefined : structuredClone(payload),
+        });
+        const reply = await world.invokeAdmin(name, payload, ADMIN_ACCOUNT);
+        bridgeReplies.push({ name, reply: structuredClone(reply) });
+        return reply;
+      },
+    },
+  });
+  dom.window.eval(adminBundle.outputFiles[0].text);
+  const document = dom.window.document;
+  const settled = async (timeout = 20000) =>
+    waitFor(
+      () => {
+        assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "false");
+      },
+      { container: document.body, timeout },
+    );
+  await settled();
+  return { dom, document, bridgeCalls, bridgeReplies, delays, settled };
+}
+
+function railStates(document: Document): string[] {
+  return [...document.querySelectorAll("#setup-rail > li .rail-state")].map(
+    (element) => element.textContent ?? "",
+  );
+}
+
+async function configureAdmin(
+  page: AdminPage,
+  settings: {
+    projectId: string;
+    issueTypeId: string;
+    linkTypeId?: string;
+    releaseStatus: string;
+    additional?: string[];
+  },
+): Promise<void> {
+  const document = page.document;
+  const form = document.getElementById("settings-form")!;
+  const project = document.getElementById("project") as HTMLSelectElement;
+  project.value = settings.projectId;
+  project.dispatchEvent(new page.dom.window.Event("change", { bubbles: true }));
+  await page.settled();
+  const issueType = document.getElementById("issue-type") as HTMLSelectElement;
+  if (issueType.value !== settings.issueTypeId) {
+    issueType.value = settings.issueTypeId;
+    form.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  }
+  if (settings.linkTypeId) {
+    const linkType = document.getElementById("link-type") as HTMLSelectElement;
+    if (linkType.value !== settings.linkTypeId) {
+      linkType.value = settings.linkTypeId;
+      form.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+    }
+  }
+  const releaseStatus = document.getElementById("release-status") as HTMLInputElement;
+  if (releaseStatus.value !== settings.releaseStatus) {
+    releaseStatus.value = settings.releaseStatus;
+    form.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  }
+  const additional = document.getElementById("additional-release-statuses") as HTMLTextAreaElement;
+  const additionalText = (settings.additional ?? []).join("\n");
+  if (additional.value !== additionalText) {
+    additional.value = additionalText;
+    form.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  }
+  releaseStatus.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  await page.settled();
+}
+
+async function runGuidedSetup(page: AdminPage): Promise<void> {
+  const document = page.document;
+  const prepare = document.getElementById("prepare-walkthrough") as HTMLButtonElement;
+  assert.equal(prepare.disabled, false, "guided setup button is enabled");
+  prepare.click();
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+}
+
+function fiftyOneReleaseStatusesFixture(): WorkflowFixtureFile {
+  const base = loadFixture<WorkflowFixtureFile>("team-managed-workflow.json");
+  const inventory = base.inventory as {
+    workflows: Record<string, unknown>[];
+    statuses: Record<string, unknown>[];
+  };
+  const workflow = inventory.workflows[0];
+  const template = (workflow.transitions as Record<string, unknown>[])[0];
+  const statuses = [...inventory.statuses];
+  const workflowStatuses = [...(workflow.statuses as Record<string, unknown>[])];
+  const transitions = [...(workflow.transitions as Record<string, unknown>[])];
+  for (let index = 1; index <= 51; index += 1) {
+    const reference = String(100 + index);
+    const name = `Release ${index}`;
+    statuses.push({
+      id: reference,
+      name,
+      statusCategory: "DONE",
+      statusReference: reference,
+      scope: { type: "PROJECT" },
+      description: null,
+    });
+    workflowStatuses.push({
+      statusReference: reference,
+      properties: {},
+      layout: { x: index, y: 0 },
+      deprecated: false,
+    });
+    transitions.push({
+      ...template,
+      id: String(200 + index),
+      name,
+      toStatusReference: reference,
+    });
+  }
+  inventory.statuses = statuses;
+  workflow.statuses = workflowStatuses;
+  workflow.transitions = transitions;
+  return {
+    ...base,
+    input: {
+      ...base.input,
+      releaseStatus: "Release 1",
+      additionalReleaseStatuses: Array.from(
+        { length: 50 },
+        (_, index) => `Release ${index + 2}`,
+      ),
+    },
+  };
+}
+
+function assertStoragePreparation(page: AdminPage): void {
+  const bootstraps = page.bridgeReplies.filter(({ name }) => name === "bootstrap");
+  assert.ok(bootstraps.length >= 2, "bootstrap runs again after storage preparation");
+  assert.equal(bootstraps[0].reply.ok, false);
+  assert.equal(bootstraps[0].reply.pending, "storage");
+  assert.equal(bootstraps[bootstraps.length - 1].reply.ok, true);
+  const prepCalls = page.bridgeReplies.filter(({ name }) => name === "prepareStorage");
+  assert.ok(prepCalls.length >= 2, "prepareStorage advances the pending schema");
+  assert.ok(prepCalls.some(({ reply }) => reply.ok === false && reply.pending === "storage"));
+  assert.ok(page.delays.includes(3000), "the admin retry loop waited between attempts");
+}
+
+interface PanelLike {
+  report: LookBackReport;
+  containment: Pick<ContainmentView, "holds">;
+  protection?: WorkflowProtection;
+  lab: { measurements: unknown[] };
+}
+
+interface StandardChain {
+  title: string;
+  world: WorldOptions;
+  linkTypeId?: string;
+  expectWorkflowUpdate: number;
+}
+
+const STANDARD_CHAINS: StandardChain[] = [
+  {
+    title: "team-managed workflow",
+    world: {
+      fixture: "team-managed-workflow.json",
+      projectId: PROJECT_ID,
+      issueTypeId: TASK_ISSUE_TYPE_ID,
+      projectShape: "standard",
+      linkShape: "standard",
+      releaseStatus: "Done",
+      payloadShape: "string",
+    },
+    expectWorkflowUpdate: 1,
+  },
+  {
+    title: "company-managed workflow",
+    world: {
+      fixture: "company-managed-workflow.json",
+      projectId: PROJECT_ID,
+      issueTypeId: TASK_ISSUE_TYPE_ID,
+      projectShape: "standard",
+      linkShape: "standard",
+      releaseStatus: "Done",
+      payloadShape: "string",
+    },
+    expectWorkflowUpdate: 1,
+  },
+  {
+    title: "numeric ids everywhere",
+    world: {
+      fixture: "numeric-ids-workflow.json",
+      projectId: PROJECT_ID,
+      issueTypeId: TASK_ISSUE_TYPE_ID,
+      projectShape: "standard",
+      linkShape: "standard",
+      releaseStatus: "Done",
+      payloadShape: "numeric",
+    },
+    expectWorkflowUpdate: 1,
+  },
+  {
+    title: "several Done-category statuses",
+    world: {
+      fixture: "several-done-statuses.json",
+      projectId: PROJECT_ID,
+      issueTypeId: TASK_ISSUE_TYPE_ID,
+      projectShape: "standard",
+      linkShape: "standard",
+      releaseStatus: "Done",
+      additionalReleaseStatuses: ["Released"],
+      payloadShape: "string",
+    },
+    expectWorkflowUpdate: 1,
+  },
+  {
+    title: "localized Done status",
+    world: {
+      fixture: "localized-done-workflow.json",
+      projectId: PROJECT_ID,
+      issueTypeId: TASK_ISSUE_TYPE_ID,
+      projectShape: "standard",
+      linkShape: "standard",
+      releaseStatus: "Erledigt",
+      payloadShape: "string",
+    },
+    expectWorkflowUpdate: 1,
+  },
+  {
+    title: "non-Task work type",
+    world: {
+      fixture: "company-managed-workflow.json",
+      projectId: PROJECT_ID,
+      issueTypeId: STORY_ISSUE_TYPE_ID,
+      projectShape: "non-task",
+      linkShape: "standard",
+      releaseStatus: "Done",
+      payloadShape: "string",
+    },
+    expectWorkflowUpdate: 1,
+  },
+  {
+    title: "renamed link type",
+    world: {
+      fixture: "team-managed-workflow.json",
+      projectId: PROJECT_ID,
+      issueTypeId: TASK_ISSUE_TYPE_ID,
+      projectShape: "standard",
+      linkShape: "renamed",
+      releaseStatus: "Done",
+      payloadShape: "string",
+    },
+    linkTypeId: RENAMED_LINK_TYPE_ID,
+    expectWorkflowUpdate: 1,
+  },
+  {
+    title: "GLOBAL transitions",
+    world: {
+      fixture: "global-transitions.json",
+      projectId: PROJECT_ID,
+      issueTypeId: TASK_ISSUE_TYPE_ID,
+      projectShape: "standard",
+      linkShape: "standard",
+      releaseStatus: "Done",
+      payloadShape: "string",
+    },
+    expectWorkflowUpdate: 1,
+  },
+  {
+    title: "team-managed workflow with empty status descriptions",
+    world: {
+      fixture: "team-managed-empty-description.json",
+      projectId: PROJECT_ID,
+      issueTypeId: TASK_ISSUE_TYPE_ID,
+      projectShape: "standard",
+      linkShape: "standard",
+      releaseStatus: "Done",
+      payloadShape: "string",
+    },
+    expectWorkflowUpdate: 1,
+  },
+  {
+    title: "company-managed workflow with empty status descriptions",
+    world: {
+      fixture: "company-managed-empty-description.json",
+      projectId: PROJECT_ID,
+      issueTypeId: TASK_ISSUE_TYPE_ID,
+      projectShape: "standard",
+      linkShape: "standard",
+      releaseStatus: "Done",
+      payloadShape: "string",
+    },
+    expectWorkflowUpdate: 1,
+  },
+  {
+    title: "already gated shared workflow",
+    world: {
+      fixture: "shared-scheme-gated-workflow.json",
+      projectId: PROJECT_ID,
+      issueTypeId: TASK_ISSUE_TYPE_ID,
+      projectShape: "standard",
+      linkShape: "standard",
+      releaseStatus: "Done",
+      payloadShape: "string",
+    },
+    expectWorkflowUpdate: 0,
+  },
+];
+
+function assertValidatorAttempt(
+  payload: Record<string, unknown>,
+  world: World,
+  transition: TransitionInfo,
+  lot: { issueId: string; issueKey: string },
+): void {
+  const shape = world.options.payloadShape;
+  const issue = payload.issue as { id: unknown; key: unknown };
+  const change = payload.transition as { id: unknown; name: unknown; to: { id: unknown; name: unknown } };
+  assert.equal((payload.context as { cloudId?: unknown }).cloudId, SITE);
+  assert.deepEqual(issue.id, typedId(lot.issueId, shape));
+  assert.equal(typeof issue.id, shape === "numeric" ? "number" : "string");
+  assert.equal(issue.key, lot.issueKey);
+  assert.deepEqual(change.id, typedId(transition.id, shape));
+  assert.equal(typeof change.id, shape === "numeric" ? "number" : "string");
+  assert.equal(change.name, transition.name);
+  assert.deepEqual(change.to.id, typedId(transition.to.id, shape));
+  assert.equal(typeof change.to.id, shape === "numeric" ? "number" : "string");
+  assert.equal(change.to.name, transition.to.name);
+}
+
+async function runStandardChain(chain: StandardChain): Promise<void> {
+  const world = createWorld(chain.world);
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: chain.world.projectId,
+    issueTypeId: chain.world.issueTypeId,
+    linkTypeId: chain.linkTypeId ?? LINK_TYPE_ID,
+    releaseStatus: chain.world.releaseStatus,
+    additional: chain.world.additionalReleaseStatuses,
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  assert.equal(
+    document.getElementById("status")!.textContent,
+    "Guided setup ready. Open the failed calibration to begin.",
+  );
+  assert.equal(document.getElementById("problem")!.hidden, true);
+  const attempt = world.guardedTransitions[0];
+  assert.ok(attempt, "the fixture has a guarded release transition");
+  assert.equal(
+    document.getElementById("gate-protection")!.textContent,
+    `Workflow protection verified in Jira. The validator refused "${attempt.name}" (Jira transition ID ${attempt.id}) on the fictional lot, and its status stayed "Held". Validator coverage inspected separately on all ${world.guardedTransitions.length} configured release transitions.`,
+  );
+
+  const updates = world.calls.filter(
+    (call) => call.method === "POST" && basePath(call.path) === "/rest/api/3/workflows/update",
+  );
+  assert.equal(updates.length, chain.expectWorkflowUpdate);
+  const validations = world.calls.filter(
+    (call) =>
+      call.method === "POST" && basePath(call.path) === "/rest/api/3/workflows/update/validation",
+  );
+  assert.equal(validations.length, chain.expectWorkflowUpdate);
+
+  const records = await world.db.listRecords(SITE);
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
+  assert.equal(world.validatorPayloads.length, 1, "step 4 made one guarded transition attempt");
+  assertValidatorAttempt(world.validatorPayloads[0], world, attempt, {
+    issueId: lot.issueId,
+    issueKey: lot.issueKey,
+  });
+
+  const beforeRefusals = world.validatorPayloads.length;
+  for (const transition of world.guardedTransitions) {
+    const refusal = await world.releasePost(lot.issueId, transition.id);
+    assert.equal(refusal.status, 400);
+    assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+    assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
+    const payload = world.validatorPayloads[world.validatorPayloads.length - 1];
+    assertValidatorAttempt(payload, world, transition, {
+      issueId: lot.issueId,
+      issueKey: lot.issueKey,
+    });
+  }
+  assert.equal(
+    world.validatorPayloads.length,
+    beforeRefusals + world.guardedTransitions.length,
+  );
+
+  const selfTest = document.getElementById("self-test") as HTMLButtonElement;
+  selfTest.click();
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  await waitFor(
+    () => assert.equal(document.getElementById("self-test-results")!.hidden, false),
+    { container: document.body, timeout: 15000 },
+  );
+  const results = [...document.querySelectorAll("#self-test-results > li")];
+  assert.equal(results[0].querySelector("strong")!.textContent, "Reference arithmetic: passed");
+  assert.match(
+    results[0].querySelector("p")!.textContent ?? "",
+    /^71 of 71 reference rows match\./,
+  );
+  assert.deepEqual(
+    results.slice(1).map((item) => item.querySelector("strong")!.textContent),
+    [
+      "App permissions: passed",
+      "Software space: passed",
+      "Issue links: passed",
+      "Property write: passed",
+      "SQL storage: passed",
+    ],
+  );
+  const optional = [...document.querySelectorAll("#optional-results > li")];
+  const protectionRow = optional.find((item) =>
+    (item.querySelector("strong")!.textContent ?? "").startsWith("Workflow protection:"),
+  );
+  assert.ok(protectionRow, "self-test renders the Workflow protection row");
+  assert.equal(protectionRow.querySelector("strong")!.textContent, "Workflow protection: ready");
+  assert.match(
+    protectionRow.querySelector("p")!.textContent ?? "",
+    /^Workflow protection verified in Jira on .+\. The validator refused "/,
+  );
+  assert.equal(
+    document.getElementById("status")!.textContent,
+    "Investigation ready. Core setup self-test passed.",
+  );
+
+  const failure = records.find(
+    (entry) =>
+      entry.record.kind === "calibration" &&
+      entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  );
+  assert.ok(failure?.issueId, "the failed sample calibration is mapped");
+  const panelReply = await world.invokeLab(
+    "panelSnapshot",
+    {},
+    { project: { id: chain.world.projectId }, issue: { id: failure.issueId } },
+    MEMBER_ACCOUNT,
+  );
+  assert.equal(panelReply.ok, true, panelReply.error);
+  const panel = panelReply.value as unknown as PanelLike;
+  assert.deepEqual(panel.report.counts, BASELINE_COUNTS);
+  assert.equal(panel.report.results.length, BASELINE_RESULTS);
+  assert.equal(panel.report.results.filter(flagged).length, BASELINE_FLAGGED);
+  assert.equal(panel.lab.measurements.length, BASELINE_MEASUREMENTS);
+  const heldLot = panel.containment.holds.find((hold) => hold.lotId === FIXTURE_HOLD_LOT);
+  assert.ok(heldLot, "the panel shows the held sample lot");
+  assert.equal(heldLot.held, true);
+  assert.equal(heldLot.approved, false);
+  assert.equal(heldLot.gate, "awaiting-approval");
+  assert.equal(heldLot.fictionalHolder, true);
+  assert.ok(panel.protection, "the panel carries the recorded workflow protection receipt");
+  assert.equal(panel.protection.transitionId, attempt.id);
+  assert.equal(panel.protection.releaseStatus, chain.world.releaseStatus);
+  const savedSettings = await world.db.getSettings(SITE);
+  assert.deepEqual(
+    savedSettings?.releaseStatusIds,
+    [...new Set(world.guardedTransitions.map(({ to }) => to.id))],
+    "install persisted the resolved release status ids",
+  );
+}
+
+for (const chain of STANDARD_CHAINS)
+  test(`setup chain: ${chain.title}`, async () => {
+    await runStandardChain(chain);
+  });
+
+test("setup chain: read-only system workflow stops at Save settings with copy guidance and zero writes", async () => {
+  const world = createWorld({
+    fixture: "read-only-system-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  const callsBeforePrepare = page.bridgeCalls.length;
+  await runGuidedSetup(page);
+  const document = page.document;
+  const expected = 'Workflow "Default Jira Workflow" (release destinations: "Done"): This workflow is read-only. The workflow is shared with another space or its exclusive use could not be established. Ask a Jira administrator to copy it to an editable workflow, associate the copy with the configured work-item type in this space, and add this installation\'s validator to every release transition.';
+  assert.deepEqual(railStates(document), [`Stopped: ${expected}`, "Not started", "Not started", "Not started"]);
+  assert.equal(document.getElementById("error")!.textContent, expected);
+  assert.equal(document.getElementById("problem")!.hidden, false);
+  const actionCalls = page.bridgeCalls
+    .slice(callsBeforePrepare)
+    .map(({ name }) => name);
+  assert.ok(actionCalls.includes("preflightWorkflow"));
+  for (const writeResolver of [
+    "saveSettings",
+    "createSample",
+    "installReleaseGate",
+    "verifyReleaseGate",
+    "selfTest",
+  ])
+    assert.equal(actionCalls.includes(writeResolver), false, `${writeResolver} is not called`);
+  const isReadOnlyCall = (call: RecordedCall) =>
+    call.method === "GET" ||
+    (call.method === "POST" && basePath(call.path) === "/rest/api/3/workflows") ||
+    (call.method === "POST" && basePath(call.path) === "/rest/api/3/search/jql");
+  const writes = world.calls.filter((call) => !isReadOnlyCall(call));
+  assert.deepEqual(writes, []);
+  const settings = await world.db.getSettings(SITE);
+  assert.equal(settings, undefined);
+});
+
+test("setup chain: two read contexts (user read Fertig, app read Done) are refused fail-closed", async () => {
+  const world = createWorld({
+    fixture: "localized-done-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Fertig",
+    payloadShape: "string",
+    twoContext: true,
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Fertig",
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  const attempt = world.guardedTransitions[0];
+  assert.equal(
+    document.getElementById("gate-protection")!.textContent,
+    `Workflow protection verified in Jira. The validator refused "${attempt.name}" (Jira transition ID ${attempt.id}) on the fictional lot, and its status stayed "Held". Validator coverage inspected separately on all ${world.guardedTransitions.length} configured release transitions.`,
+  );
+  const records = await world.db.listRecords(SITE);
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
+  assert.equal(world.validatorPayloads.length, 1);
+  assertValidatorAttempt(world.validatorPayloads[0], world, attempt, {
+    issueId: lot.issueId,
+    issueKey: lot.issueKey,
+  });
+  assert.equal(world.issueStatus(lot.issueId).name, "Held");
+  const savedSettings = await world.db.getSettings(SITE);
+  assert.deepEqual(savedSettings?.releaseStatusIds, [attempt.to.id]);
+  const refused = await world.releasePost(lot.issueId, attempt.id);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
+  assert.equal(world.validatorPayloads.length, 2);
+  assertValidatorAttempt(world.validatorPayloads[1], world, attempt, {
+    issueId: lot.issueId,
+    issueKey: lot.issueKey,
+  });
+});
+
+test("two read contexts keep stored release status ids through a plain Configure Save", async () => {
+  const world = createWorld({
+    fixture: "localized-done-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Fertig",
+    payloadShape: "string",
+    twoContext: true,
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Fertig",
+  });
+  await runGuidedSetup(page);
+  const attempt = world.guardedTransitions[0];
+  assert.deepEqual((await world.db.getSettings(SITE))?.releaseStatusIds, [attempt.to.id]);
+  const document = page.document;
+  const group = document.getElementById("approver-group") as HTMLInputElement;
+  group.value = "qa-approvers";
+  group.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  const form = document.getElementById("settings-form") as HTMLFormElement;
+  form.dispatchEvent(new page.dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  assert.equal(document.getElementById("problem")!.hidden, true);
+  assert.equal(document.getElementById("status")!.textContent, "Settings saved.");
+  const saved = await world.db.getSettings(SITE);
+  assert.equal(saved?.approverGroup, "qa-approvers");
+  assert.deepEqual(saved?.releaseStatusIds, [attempt.to.id]);
+  const records = await world.db.listRecords(SITE);
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
+  const refused = await world.releasePost(lot.issueId, attempt.id);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
+});
+
+test("setup chain: removing stored release status ids flags protection unverified until guided setup restores them", async () => {
+  const world = createWorld({
+    fixture: "localized-done-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Fertig",
+    payloadShape: "string",
+    twoContext: true,
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Fertig",
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  const attempt = world.guardedTransitions[0];
+  const verified = await world.db.getSettings(SITE);
+  assert.ok(verified, "settings exist after guided setup");
+  assert.deepEqual(verified.releaseStatusIds, [attempt.to.id]);
+  const withoutIds = { ...verified };
+  delete withoutIds.releaseStatusIds;
+  await world.db.saveSettings(SITE, withoutIds);
+  assert.equal((await world.db.getSettings(SITE))?.releaseStatusIds, undefined);
+
+  const selfTest = document.getElementById("self-test") as HTMLButtonElement;
+  selfTest.click();
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  await waitFor(
+    () => assert.equal(document.getElementById("self-test-results")!.hidden, false),
+    { container: document.body, timeout: 15000 },
+  );
+  const optional = [...document.querySelectorAll("#optional-results > li")];
+  const protectionRow = optional.find((item) =>
+    (item.querySelector("strong")!.textContent ?? "").startsWith("Workflow protection:"),
+  );
+  assert.ok(protectionRow, "self-test renders the Workflow protection row");
+  assert.equal(protectionRow.querySelector("strong")!.textContent, "Workflow protection: needs attention");
+  assert.match(
+    protectionRow.querySelector("p")!.textContent ?? "",
+    /^Workflow protection is unverified\. /,
+  );
+
+  const bootstrapped = await world.invokeAdmin("bootstrap");
+  assert.equal(bootstrapped.ok, true, bootstrapped.error);
+  const generation = (bootstrapped.value!.sample as { generation?: unknown }).generation;
+  assert.equal(typeof generation, "string");
+  const stepFour = await world.invokeAdmin("verifyReleaseGate", {
+    generation,
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    releaseStatus: "Fertig",
+  });
+  assert.equal(stepFour.ok, true, stepFour.error);
+  assert.equal((stepFour.value as { verified?: unknown }).verified, false);
+  assert.match(
+    (stepFour.value as { message?: unknown }).message as string,
+    /Run guided setup \(install\) again to record the release status ids\.$/,
+  );
+
+  await runGuidedSetup(page);
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  const restored = await world.db.getSettings(SITE);
+  assert.deepEqual(restored?.releaseStatusIds, [attempt.to.id]);
+  const records = await world.db.listRecords(SITE);
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
+  const refused = await world.releasePost(lot.issueId, attempt.id);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
+});
+
+test("setup chain: a Save straight after guided setup succeeds without a stale settings version", async () => {
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  const form = document.getElementById("settings-form") as HTMLFormElement;
+  form.dispatchEvent(new page.dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  assert.equal(document.getElementById("problem")!.hidden, true);
+  assert.equal(document.getElementById("status")!.textContent, "Settings saved.");
+  assert.notEqual(document.getElementById("error")!.textContent, SETTINGS_CHANGED);
+});
+
+test("setup chain: a guided setup re-run after an edited form passes step 1 and keeps stored ids", async () => {
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  await runGuidedSetup(page);
+  const attempt = world.guardedTransitions[0];
+  const document = page.document;
+  const group = document.getElementById("approver-group") as HTMLInputElement;
+  group.value = "qa-approvers";
+  group.dispatchEvent(new page.dom.window.Event("input", { bubbles: true }));
+  const prepare = document.getElementById("prepare-walkthrough") as HTMLButtonElement;
+  assert.equal(prepare.disabled, false);
+  prepare.click();
+  assert.equal(document.getElementById("admin")!.getAttribute("aria-busy"), "true");
+  await page.settled();
+  assert.equal(railStates(document)[0], "Done", "the edited form save passes the first guided setup step");
+  assert.notEqual(document.getElementById("error")!.textContent, SETTINGS_CHANGED);
+  const saved = await world.db.getSettings(SITE);
+  assert.equal(saved?.approverGroup, "qa-approvers");
+  assert.deepEqual(saved?.releaseStatusIds, [attempt.to.id]);
+});
+
+test("setup chain: installReleaseGate skips storing ids when the release statuses changed during install", async () => {
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+    async afterInstallGate(db, site, result) {
+      const current = await db.getSettings(site);
+      assert.ok(current, "settings exist during install");
+      assert.ok(result.releaseStatusIds?.length, "install resolved release status ids");
+      await db.saveSettings(site, { ...current, releaseStatus: "Released" });
+    },
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  await runGuidedSetup(page);
+  const saved = await world.db.getSettings(SITE);
+  assert.equal(saved?.releaseStatus, "Released");
+  assert.equal(saved?.releaseStatusIds, undefined, "changed release statuses skip the id write");
+  assert.equal(railStates(page.document)[3], "Stopped");
+});
+
+test("setup chain: a version mismatch at install with only an approver change stores the ids", async () => {
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+    async afterInstallGate(db, site, result) {
+      const current = await db.getSettings(site);
+      assert.ok(current, "settings exist during install");
+      assert.ok(result.releaseStatusIds?.length, "install resolved release status ids");
+      await db.saveSettings(site, { ...current, approverGroup: "qa-approvers" });
+    },
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.deepEqual(railStates(document).slice(0, 3), ["Done", "Done", "Done"]);
+  const attempt = world.guardedTransitions[0];
+  const saved = await world.db.getSettings(SITE);
+  assert.equal(saved?.approverGroup, "qa-approvers");
+  assert.deepEqual(saved?.releaseStatusIds, [attempt.to.id]);
+});
+
+test("setup chain: 51 release statuses store 50 ids and the overflow stays protected by name", async () => {
+  const fixture = fiftyOneReleaseStatusesFixture();
+  const additional = fixture.input.additionalReleaseStatuses!;
+  assert.equal(additional.length, 50);
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    fixtureData: fixture,
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Release 1",
+    additionalReleaseStatuses: additional,
+    payloadShape: "string",
+  });
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Release 1",
+    additional,
+  });
+  await runGuidedSetup(page);
+  const document = page.document;
+  assert.equal(document.getElementById("problem")!.hidden, true);
+  assert.deepEqual(railStates(document), ["Done", "Done", "Done", "Done"]);
+  const saved = await world.db.getSettings(SITE);
+  assert.equal(saved?.releaseStatusIds?.length, 50);
+  const overflow = world.guardedTransitions.find((entry) => entry.to.name === "Release 51");
+  assert.ok(overflow, "the fixture has the overflow release transition");
+  assert.equal(saved?.releaseStatusIds?.includes(overflow.to.id), false);
+  assert.ok(saved?.additionalReleaseStatuses?.includes("Release 51"));
+  const records = await world.db.listRecords(SITE);
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
+  const refused = await world.releasePost(lot.issueId, overflow.id);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
+});
+
+test("missing release status lists at most eight workflow status names, Done-category first, without ids", async () => {
+  const base = loadFixture<WorkflowFixtureFile>("team-managed-workflow.json");
+  const doneNames = ["Zeta", "Eta", "Theta", "Iota", "Kappa", "Lambda"];
+  const otherNames = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"];
+  const statuses = [
+    ...otherNames.map((name, index) => ({
+      id: `90000${index + 1}`,
+      statusReference: `90000${index + 1}`,
+      name,
+      statusCategory: "TODO",
+    })),
+    ...doneNames.map((name, index) => ({
+      id: `91000${index + 1}`,
+      statusReference: `91000${index + 1}`,
+      name,
+      statusCategory: "DONE",
+    })),
+  ];
+  const workflow = {
+    id: "workflow-status-list",
+    name: "Status list workflow",
+    description: "Lists names for Configure",
+    scope: { type: "PROJECT" },
+    isEditable: true,
+    taskId: null,
+    statuses: statuses.map((status) => ({
+      statusReference: status.statusReference,
+      properties: {},
+      layout: { x: 0, y: 0 },
+      deprecated: false,
+    })),
+    transitions: [],
+    version: { id: "version-status-list", versionNumber: 1 },
+  };
+  const setup = new WorkflowSetup(async (path, init) => {
+    if (init.method === "POST" && path === "/rest/api/3/workflows")
+      return response(200, { statuses, workflows: [workflow] });
+    throw new Error(`Unexpected workflow request: ${init.method} ${path}`);
+  });
+  const input = { ...base.input, releaseStatus: "MissingStatus", additionalReleaseStatuses: undefined };
+  const preflight = await setup.preflight(input);
+  const expected = 'Workflow "Status list workflow" has no status named "MissingStatus". Statuses in this workflow (Done-category first): "Zeta", "Eta", "Theta", "Iota", "Kappa", "Lambda", "Alpha", "Beta" and 3 more. In Configure, choose release statuses that exist in this workflow. Nothing was changed.';
+  assert.equal(preflight.compatible, false);
+  assert.equal(preflight.message, expected);
+  const installed = await setup.install(input, () => assert.fail("No write lease expected"));
+  assert.equal(installed.installed, false);
+  assert.equal(installed.message, expected);
+  const listed = [...expected.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(listed.length, 10, "workflow name, MissingStatus and eight status names");
+  assert.equal(listed[0], "Status list workflow");
+  assert.equal(listed[1], "MissingStatus");
+  assert.deepEqual(listed.slice(2), [
+    "Zeta", "Eta", "Theta", "Iota", "Kappa", "Lambda", "Alpha", "Beta",
+  ]);
+  for (const forbidden of ["900001", "910001", "Fictional Customer", "GP-26Q4", "Gamma", "Epsilon"])
+    assert.equal(expected.includes(forbidden), false, `message does not include ${forbidden}`);
+});
+
+const RECORDED_CHAINS = (() => {
+  const files = readdirSync(FIXTURES).filter((name) => name.endsWith(".json")).sort();
+  const result: { file: string; options: WorldOptions }[] = [];
+  for (const file of files) {
+    const data = loadFixture<FixtureEnvelope>(file);
+    if (data.kind !== "workflow" || data.label !== "recorded") continue;
+    const fixture = data as unknown as WorkflowFixtureFile;
+    if (!fixture.input || !fixture.inventory) continue;
+    const inventory = fixture.inventory as {
+      workflows?: Record<string, unknown>[];
+      statuses?: unknown;
+    };
+    const workflow = Array.isArray(inventory.workflows) ? inventory.workflows[0] : undefined;
+    if (!workflow || (inventory.workflows?.length ?? 0) !== 1) continue;
+    if (workflow.isEditable !== true || workflow.taskId) continue;
+    const usages = fixture.usages ?? {};
+    const projects = new Set<string>();
+    const visited = new Set<string>();
+    let token: string | null = "";
+    let complete = false;
+    while (token !== null && !visited.has(token)) {
+      visited.add(token);
+      const page = usages[token] as
+        | { projects?: { values?: { id?: string | number }[]; nextPageToken?: unknown } }
+        | undefined;
+      if (!page?.projects || !Array.isArray(page.projects.values)) break;
+      for (const project of page.projects.values)
+        if (project.id !== undefined && project.id !== null) projects.add(String(project.id));
+      const next = page.projects.nextPageToken;
+      token = typeof next === "string" && next.length > 0 ? next : null;
+      if (token === null) complete = true;
+    }
+    if (!complete || projects.size !== 1 || !projects.has(String(fixture.input.projectId)))
+      continue;
+    const caps = fixture.capabilities as { forgeRules?: { id?: unknown; ruleType?: unknown; ruleKey?: unknown }[] } | undefined;
+    const extension = workflowExtension(fixture.input);
+    const hasRule = Array.isArray(caps?.forgeRules) && caps.forgeRules.some(
+      (rule) =>
+        rule.id === extension &&
+        rule.ruleType === "Validator" &&
+        rule.ruleKey === "forge:expression-validator",
+    );
+    if (!hasRule) continue;
+    const releaseStatus = fixture.input.releaseStatus;
+    const releaseStatuses = [releaseStatus, ...(fixture.input.additionalReleaseStatuses ?? [])].map(
+      (status) => status.trim().toLowerCase(),
+    );
+    const entries = statusEntries(inventory);
+    if (
+      !entries.some((entry) => releaseStatuses.includes(entry.name.trim().toLowerCase())) ||
+      fixtureTransitions(fixture, [releaseStatus, ...(fixture.input.additionalReleaseStatuses ?? [])])
+        .filter((transition) => transition.guarded).length === 0
+    )
+      continue;
+    result.push({
+      file,
+      options: {
+        fixture: file,
+        projectId: fixture.input.projectId,
+        issueTypeId: fixture.input.issueTypeId,
+        projectShape: "standard",
+        linkShape: "standard",
+        releaseStatus,
+        additionalReleaseStatuses: fixture.input.additionalReleaseStatuses,
+        payloadShape: hasNumericIds(fixture) ? "numeric" : "string",
+      },
+    });
+  }
+  return result;
+})();
+
+async function assertRecordedChain(result: StandardChain): Promise<void> {
+  const world = createWorld(result.world);
+  const existingGate = world.guardedTransitions.every((transition) =>
+    fixtureHasGate(world.fixture, transition.id, workflowExtension(world.fixture.input)),
+  );
+  result.expectWorkflowUpdate = existingGate ? 0 : 1;
+  await runStandardChain(result);
+}
+
+function fixtureHasGate(
+  fixture: WorkflowFixtureFile,
+  transitionId: string,
+  extension: string,
+): boolean {
+  const inventory = fixture.inventory as { workflows?: Record<string, unknown>[] };
+  const workflow = Array.isArray(inventory.workflows) ? inventory.workflows[0] : undefined;
+  const transitions = workflow && Array.isArray(workflow.transitions) ? workflow.transitions : [];
+  const transition = transitions.find(
+    (raw) =>
+      raw !== null &&
+      typeof raw === "object" &&
+      String((raw as { id?: unknown }).id) === transitionId,
+  ) as { validators?: { ruleKey?: unknown; parameters?: { key?: unknown; disabled?: unknown } }[] } | undefined;
+  return Boolean(
+    transition?.validators?.some(
+      (validator) =>
+        validator.ruleKey === "forge:expression-validator" &&
+        validator.parameters?.key === extension &&
+        (validator.parameters.disabled === undefined || validator.parameters.disabled === "false"),
+    ),
+  );
+}
+
+for (const recorded of RECORDED_CHAINS)
+  test(`setup chain: recorded fixture ${recorded.file}`, async () => {
+    await assertRecordedChain({
+      title: `recorded fixture ${recorded.file}`,
+      world: recorded.options,
+      expectWorkflowUpdate: 1,
+    });
+  });
+
+interface ClockAnswer {
+  snapshot: {
+    hash: string;
+    counts: Record<string, number>;
+    results: number;
+    flagged: number;
+    measurements: number;
+  };
+  gate: { status: number; errorMessages: string[]; lotStatus: { id: string; name: string } };
+  fit: Record<string, unknown>;
+  fitAt: string;
+}
+
+const clockAnswers: ClockAnswer[] = [];
+
+async function runClockCase(date: string): Promise<ClockAnswer> {
+  const world = createWorld({
+    fixture: "team-managed-workflow.json",
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    projectShape: "standard",
+    linkShape: "standard",
+    releaseStatus: "Done",
+    payloadShape: "string",
+    clock: () => date,
+  });
+  let prepared: ResolverReply | undefined;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    prepared = await world.invokeAdmin("prepareStorage");
+    if (prepared.ok) break;
+  }
+  assert.equal(prepared?.ok, true, prepared?.error);
+  const bootstrap = await world.invokeAdmin("bootstrap");
+  assert.equal(bootstrap.ok, true, bootstrap.error);
+  const saved = await world.invokeAdmin("saveSettings", {
+    settingsVersion: bootstrap.value!.settingsVersion,
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    policy: "step",
+    writeBack: "system",
+    releaseStatus: "Done",
+  });
+  assert.equal(saved.ok, true, saved.error);
+  let created = await world.invokeAdmin("createSample", {
+    sample: "mass-v3",
+    projectId: PROJECT_ID,
+  });
+  assert.equal(created.ok, true, created.error);
+  while (created.value && created.value.done !== true) {
+    const operation = created.value.operation;
+    assert.equal(typeof operation, "string");
+    created = await world.invokeAdmin("createSample", { operation });
+    assert.equal(created.ok, true, created.error);
+  }
+  const bootstrapped = await world.invokeAdmin("bootstrap");
+  assert.equal(bootstrapped.ok, true, bootstrapped.error);
+  const generation = (bootstrapped.value!.sample as { generation?: unknown }).generation;
+  assert.equal(typeof generation, "string");
+  const installed = await world.invokeAdmin("installReleaseGate");
+  assert.equal(installed.ok, true, installed.error);
+  assert.equal((installed.value as { installed?: unknown }).installed, true);
+  const verified = await world.invokeAdmin("verifyReleaseGate", {
+    generation,
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  assert.equal(verified.ok, true, verified.error);
+  assert.equal((verified.value as { verified?: unknown }).verified, true);
+  const records = await world.db.listRecords(SITE);
+  const failure = records.find(
+    (entry) =>
+      entry.record.kind === "calibration" &&
+      entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  );
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === FIXTURE_HOLD_LOT,
+  );
+  assert.ok(failure?.issueId && lot?.issueId);
+  const panelReply = await world.invokeLab(
+    "panelSnapshot",
+    {},
+    { project: { id: PROJECT_ID }, issue: { id: failure.issueId } },
+    MEMBER_ACCOUNT,
+  );
+  assert.equal(panelReply.ok, true, panelReply.error);
+  const panel = panelReply.value as unknown as PanelLike;
+  assert.deepEqual(panel.report.counts, BASELINE_COUNTS);
+  assert.equal(panel.report.results.length, BASELINE_RESULTS);
+  assert.equal(panel.report.results.filter(flagged).length, BASELINE_FLAGGED);
+  assert.equal(panel.lab.measurements.length, BASELINE_MEASUREMENTS);
+  const transition = world.guardedTransitions[0];
+  const refusal = await world.releasePost(lot.issueId, transition.id);
+  const errorMessages = JSON.parse(await refusal.text()).errorMessages as string[];
+  assert.equal(refusal.status, 400);
+  assert.deepEqual(errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  const lotStatus = world.issueStatus(lot.issueId);
+  assert.deepEqual(lotStatus, { id: HELD_STATUS_ID, name: "Held" });
+  const fit = (await world.actions(
+    "check_fit_for_use",
+    { instrumentId: "BAL-01" },
+    SITE,
+  )) as unknown as Record<string, unknown>;
+  assert.equal(fit.at, date);
+  assert.equal(fit.refused, true);
+  const fitAnswer = { ...fit };
+  delete fitAnswer.at;
+  return {
+    snapshot: {
+      hash: panel.report.hash,
+      counts: panel.report.counts as unknown as Record<string, number>,
+      results: panel.report.results.length,
+      flagged: panel.report.results.filter(flagged).length,
+      measurements: panel.lab.measurements.length,
+    },
+    gate: { status: refusal.status, errorMessages, lotStatus },
+    fit: fitAnswer,
+    fitAt: String(fit.at),
+  };
+}
+
+for (const date of ["2027-01-05T00:00:00.000Z", "2027-02-03T23:59:00.000Z"])
+  test(`judging clock ${date} keeps step 1 and the gate unchanged`, async () => {
+    const answer = await runClockCase(date);
+    assert.equal(answer.fitAt, date);
+    assert.equal(answer.gate.status, 400);
+    assert.deepEqual(answer.gate.errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+    assert.deepEqual(answer.snapshot.counts, { ...BASELINE_COUNTS });
+    assert.equal(answer.snapshot.results, BASELINE_RESULTS);
+    assert.equal(answer.snapshot.flagged, BASELINE_FLAGGED);
+    assert.equal(answer.snapshot.measurements, BASELINE_MEASUREMENTS);
+    assert.equal(answer.fit.instrumentId, "BAL-01");
+    assert.equal(answer.fit.refused, true);
+    assert.deepEqual(answer.fit.missingExpiry, ["BAL-01", "REF-100G"]);
+    assert.deepEqual(answer.fit.reasons, [
+      "REF-100G failed calibration CAL-REF100G-NOV-FAILED.",
+      "BAL-01 remains in the traceability window of failed calibration CAL-REF100G-NOV-FAILED.",
+    ]);
+    clockAnswers.push(answer);
+    if (clockAnswers.length === 2) {
+      const [first, second] = clockAnswers;
+      assert.deepEqual(second.snapshot, first.snapshot);
+      assert.deepEqual(second.gate, first.gate);
+      assert.deepEqual(second.fit, first.fit);
+    }
+  });

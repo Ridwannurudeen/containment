@@ -1,0 +1,75 @@
+# w9-setup-chain design note
+
+Lane: `w9-setup-chain` (worktree `app-w3-setup-chain`, branch `w3-setup-chain`, base `c6c474f`).
+Goal: one stateful test per Jira shape that drives the judge's real first ten minutes through real code: `admin.ts` in jsdom, the real admin resolver handlers, real `WorkflowSetup`, `Jira`, `LabService`, `ContainmentService`, `SetupSelfTest` and `createReleaseValidator`, over one fake Jira transport serving the `jira-shapes` fixtures and accepting workflow updates. Each successful chain starts at pending storage, runs all four guided-setup steps to Done, refuses a real release transition with the exact `RELEASE_APPROVAL_REQUIRED`, runs Self-test with 71 of 71 reference rows, and opens the step-1 panel snapshot with 49 / 8 / 8, 16 needing review, 65 in scope and 71 measurements.
+
+## Why
+
+Both live blockers so far were Jira-shape bugs at a seam that unit tests of the separate parts could not see (`nextPageToken: null` on a team-managed space, numeric validator ids in the validator payload). A third blocker at guided setup stops a judge at step 1. `jira-shapes.test.ts` tested `WorkflowSetup`, `observeReleaseRefusal` and the validator apart; `judge-integration.test.ts` drove the journey over doubles for preflight, gate install and Jira verify; `admin-ui.test.ts` used fake resolvers. This lane covers that seam with real classes only.
+
+## Chain shape
+
+`forge/test/setup-chain.test.ts`:
+
+- `createWorld` builds one fake Jira transport for both identities (`asApp` and the current user), backed by one in-memory SQLite adapter. Two `Database` instances share the adapter like `forge/src/index.ts`: a deferred `db` for the resolvers and services (first reads throw `StoragePendingError`) and a preparing `storageDb` behind `prepareStorage` that advances the schema in 8-statement steps. Every admin page therefore begins with the real storage-pending retry loop (3 second waits shortened to 0 in jsdom, delays recorded).
+- The admin page is `static/admin.ts` bundled by esbuild with a local `@forge/bridge` fixture (same approach as `admin-ui.test.ts`). `window.testBridge.invoke` calls the resolver returned by the real `createAdminResolver`, wired with the real `LabService`, `ContainmentService`, `WorkflowSetup`, `SetupSelfTest` (including the real Rovo/MCP `run_lookback` probe) and `createReleaseValidator`.
+- The fake transport serves `/rest/api/3/workflows`, `projectUsages`, `capabilities`, `update/validation` and `update` from the fixture. `update` merges the submitted workflow back into the inventory, so the verify reread and `inspect` see the installed gate. Every other endpoint is the same fake Jira used by `judge-integration.test.ts` (issues, properties, comments, links, transitions, statuses, permissions, projects, work types, link types).
+- The fake `/issue/{id}/transitions` POST for a guarded transition invokes the real `createReleaseValidator` with a payload shaped per chain: `payload-validator-numeric.json` (numeric ids) for the numeric fixture, `payload-validator-string-ids.json` (string ids) otherwise. The test asserts the exact id types and values for every invocation. A refused verdict becomes the Jira 400 `errorMessages`; an allowed verdict moves the lot to the transition target.
+- The guided-setup chain drives the real DOM controls: choose the space, work type, link type and release status, click **Run guided setup**, then assert the rail reads Done / Done / Done / Done, the `gate-protection` text names the refused transition and transition count, exactly the expected number of workflow updates and validations ran, the validator payload shape is exact, and every guarded transition then refuses a fresh POST with `[RELEASE_APPROVAL_REQUIRED]` while the lot stays `Held`. **Self-test** is clicked in the page and must show `Reference arithmetic: passed`, `71 of 71 reference rows match`, all five core checks passed, and `Workflow protection: ready`. The step-1 panel snapshot comes from the real lab resolver.
+- Clock cases prepare a world through the real admin resolver and lab resolver with a frozen action clock, then pin step 1 (panel snapshot and the default-now `check_fit_for_use` answer for `BAL-01`) and the gate refusal at `2027-01-05T00:00:00.000Z` and `2027-02-03T23:59:00.000Z`. The sample records no `validUntil`, so the fit answer and hash are identical across the judging window; the only field that changes is the echoed `at`.
+
+## Shapes covered
+
+Successful chains (each reaches all four guided-setup steps Done, a real validator refusal, Self-test 71 of 71, and step 1's 49 / 8 / 8 and 16):
+
+1. team-managed workflow (`team-managed-workflow.json`, string validator payload)
+2. company-managed workflow (`company-managed-workflow.json`)
+3. numeric ids everywhere (`numeric-ids-workflow.json`, numeric validator payload)
+4. several Done-category statuses (`several-done-statuses.json`, Done plus Released, three guarded transitions)
+5. localized Done status (`localized-done-workflow.json`, configured as Erledigt)
+6. non-Task work type (Story id 102 with `payload-project-non-task.json`)
+7. renamed link type (Relacionado id 10001 with `payload-link-types-without-relates.json`)
+8. GLOBAL transitions (`global-transitions.json`)
+9. team-managed workflow with empty status descriptions (`team-managed-empty-description.json`)
+10. company-managed workflow with empty status descriptions (`company-managed-empty-description.json`)
+11. already gated shared workflow (`shared-scheme-gated-workflow.json`, zero workflow updates)
+
+Other chains:
+
+- read-only system workflow (`read-only-system-workflow.json`): stops at rail step 1 (**Save settings**) with the full copy-and-associate guidance, `preflightWorkflow` is the last resolver called, no `saveSettings`, `createSample`, `installReleaseGate`, `verifyReleaseGate` or `selfTest` call happens, no Jira write or workflow update is sent, and no settings are saved.
+- two read contexts (user read `Fertig`, app read `Done`), see the outcome below.
+- recorded fixtures: any `kind: "workflow"` fixture labelled `recorded` that is a single editable workflow, exclusive to its configured space, with the validator capability and a guarded release transition is discovered at test time and added as a full chain. Recorded `kind: "payload"` fixtures whose ids match the chain shape are preferred as validator payload templates. No recorded fixtures were present in the worktree when this ran.
+- status-list message test pins the exact new wording, the Done-category ordering, the eight-name cap, truncation (`and 3 more`), and the absence of status ids and customer data.
+
+## Missing release status wording
+
+`forge/src/workflow.ts` (`readInstallation`, missing-status branch) now appends the workflow's status names as the workflow read returns them, Done-category first, at most 8, names only, followed by `and N more` when truncated:
+
+`Workflow "Workflow lokalisiert" has no status named "Done". Statuses in this workflow (Done-category first): "Erledigt", "Offen". In Configure, choose release statuses that exist in this workflow. Nothing was changed.`
+
+No ids, categories or customer data appear. Tests updated for the wording: `forge/test/jira-shapes.test.ts` line 441 expectation only, plus three existing expectations in `forge/test/workflow.test.ts` (`Shipped`, the plural `Shipped` and `Archived` case, and the partial-coverage case whose old `doesNotMatch /"Shipped"/` asserted the old wording; it now asserts `Shipped` is not named as missing while the status list names it, and `inspect` still does not list it).
+
+## Two read contexts: outcome
+
+Setup: `localized-done-workflow.json` patched in memory so the workflow read returns the Done status as `Fertig` for the user while the app read (`GET /rest/api/3/status/{id}`) returns `Done`; Configure saves `Fertig`.
+
+Outcome: **released (fail-open).**
+
+- Guided setup reports all four steps Done, including step 4 (`Workflow protection verified in Jira...`). Reason: `ContainmentService.validateRelease` checks its setup-check shortcut by `targetStatusId` before the name check, so the fictional hold's correlated refusal still fires during the verify attempt.
+- A real user release transition POST after setup is **accepted** (HTTP 204) and the fictional lot moves from `Held` to `Fertig`. Reason: the validator resolves the destination name through the app read (`Done`) and `isReleaseStatus` compares names only against the saved `Fertig`, so `validateRelease` returns `true`.
+- This lane does not change the gate. Per the lane spec this is the fail-open case for orchestrator decision 7: gate by resolved release status id (treat `targetStatusId` in the install-resolved release status ids as a release) and get an Opus high review plus a live staging re-check before the merge cutoff. The chain test pins the current fail-open behaviour and names it in the test title.
+
+## Bugs found
+
+None found in the setup chain code. No edits were needed in `setup.ts`, `jira.ts`, `jira-shapes.ts`, `containment.ts` or `admin.ts`. The only production change is the missing-status message in `workflow.ts`; the two-context fail-open is a reported risk, not fixed here.
+
+Mutation evidence (each source restored byte for byte afterwards; SHA-256 of restored files: `jira-shapes.ts` `7c1289bffe97b0b24246cfa1450608996acf8a30684ee1b25a3183dc5ae67131`, `workflow.ts` `3c0b1f0f2598c3dea34d0aa015890dfeb6d0505f86c21756cf868561637f1da7`, `admin.ts` `045322f903c2c92f8974e0b71d1a0082031bbd50e125f56fe9b44195df040a6c`):
+
+- `releaseValidatorIds` rejects numeric ids: numeric chain fails (`Done, Done, Done, Stopped` instead of four Done); 15 of 16 pass.
+- old `nextPageToken` handling (`null` no longer ends pagination): team-managed chain fails with `projectUsages.nextPageToken was null`, and 14 of 16 fail in total.
+- `prepareStorage` removed from the admin retry loop: every one of the 13 admin-driven chains fails (3 of 16 pass: the message test and the two clock cases, which do not use the admin page).
+
+## Verification
+
+- Focused run after restoring sources: `node --test dist/forge/test/setup-chain.test.js` -> 16 tests, 16 pass (about 6 s).
+- Locked gates and final commit details are recorded in `codex-runs/w2/REPORT-setup-chain.md`.

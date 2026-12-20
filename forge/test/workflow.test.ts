@@ -756,7 +756,13 @@ test("install and inspect enforce release validator across all configured releas
     const result = await partial.setup[action]({ ...input, additionalReleaseStatuses: ["Shipped", "Archived"] });
     assert.equal(result.installed, false);
     assert.match(result.message, /"Archived"/);
-    assert.doesNotMatch(result.message, /"Shipped"/);
+    if (action === "install") {
+      assert.ok(result.message.includes('has no status named "Archived".'), result.message);
+      assert.doesNotMatch(result.message, /has no status(?:es)? named [^.]*"Shipped"/);
+      assert.ok(result.message.includes('Statuses in this workflow (Done-category first): "Released", "Shipped", "Open".'), result.message);
+    } else {
+      assert.doesNotMatch(result.message, /"Shipped"/);
+    }
     assert.equal(partial.calls.some(({ path }) => path.includes("/update")), false);
   }
 });
@@ -773,7 +779,7 @@ test("a single release status keeps its exact coverage hash and messages", async
   for (const additionalReleaseStatuses of [[], ["  released "]])
     assert.deepEqual(await app.setup.inspect({ ...input, additionalReleaseStatuses }), single);
   const missing = await fixture().setup.install({ ...input, releaseStatus: "Shipped" });
-  assert.equal(missing.message, 'Workflow "Fictional workflow" has no status named "Shipped". In Configure, choose release statuses that exist in this workflow. Nothing was changed.');
+  assert.equal(missing.message, 'Workflow "Fictional workflow" has no status named "Shipped". Statuses in this workflow (Done-category first): "Released", "Open". In Configure, choose release statuses that exist in this workflow. Nothing was changed.');
   assert.equal((await fixture().setup.inspect({ ...input, releaseStatus: "Shipped" })).message,
     "No transition reaches the configured release status. Choose the actual release status and check again.");
 });
@@ -846,7 +852,7 @@ test("with several statuses configured and none reachable, inspect and install n
   const app = fixture();
   const installed = await app.setup.install(configured);
   assert.equal(installed.installed, false);
-  assert.equal(installed.message, 'Workflow "Fictional workflow" has no statuses named "Shipped", "Archived". In Configure, choose release statuses that exist in this workflow. Nothing was changed.');
+  assert.equal(installed.message, 'Workflow "Fictional workflow" has no statuses named "Shipped", "Archived". Statuses in this workflow (Done-category first): "Released", "Open". In Configure, choose release statuses that exist in this workflow. Nothing was changed.');
   assert.equal(app.calls.some(({ path }) => path.includes("/update")), false);
 });
 

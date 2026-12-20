@@ -41,7 +41,7 @@ export interface JiraIssue {
   key: string;
   fields: {
     project: { id: string };
-    status: { name: string };
+    status: { id?: string; name: string };
     labels: string[];
     description?: unknown;
     summary?: string;
@@ -577,6 +577,10 @@ export class Jira {
       status === undefined
         ? undefined
         : read.optionalText(status.name, "issue.fields.status.name");
+    const statusId =
+      status === undefined
+        ? undefined
+        : read.optionalIdentifier(status.id, "issue.fields.status.id");
     const labels =
       fields.labels === undefined || fields.labels === null
         ? undefined
@@ -631,6 +635,7 @@ export class Jira {
           : {
               status: {
                 ...status,
+                ...(statusId === undefined ? {} : { id: statusId }),
                 ...(statusName === undefined ? {} : { name: statusName }),
               },
             }),
