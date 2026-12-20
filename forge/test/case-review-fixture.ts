@@ -114,6 +114,7 @@ export interface ReviewWorld {
   deny(permission: string): void;
   failLabelUpdateOnce(status: number): void;
   afterCreate(action: () => void): void;
+  beforeJira(action: (path: string, request: Parameters<JiraTransport>[1]) => void): void;
   validateEvent(issueId: string, target?: string): Promise<{ result: boolean; errorMessage?: string }>;
   invoke<T>(functionKey: string, payload?: Record<string, unknown>): Promise<T>;
   savePressure(): Promise<CaseView>;
@@ -154,12 +155,14 @@ export async function createReviewWorld(
   let lastId: string | undefined;
   let failLabelUpdate: number | undefined;
   let afterCreate: (() => void) | undefined;
+  let beforeJira: Parameters<ReviewWorld["beforeJira"]>[0] | undefined;
   const reply = (value: unknown, status = 200) => ({
     status,
     ok: status < 400,
     text: async () => (value === undefined ? "" : JSON.stringify(value)),
   });
   const transport: JiraTransport = async (path, request) => {
+    beforeJira?.(path, request);
     const method = request.method ?? "GET";
     if (method === "GET" && path.startsWith("/rest/api/3/mypermissions")) {
       const url = new URL(`https://jira.example${path}`);
@@ -186,12 +189,13 @@ export async function createReviewWorld(
     if (method === "POST" && path === "/rest/api/3/issue") {
       const body = JSON.parse(request.body ?? "{}") as {
         fields: { labels?: string[]; description?: unknown; summary?: string };
+        properties?: { key: string; value: unknown }[];
       };
       const id = String(++nextIssueId);
       issues.set(id, {
         id,
         key: `LAB-${id}`,
-        properties: {},
+        properties: Object.fromEntries((body.properties ?? []).map(({ key, value }) => [key, value])),
         fields: {
           project: { id: settings.projectId },
           status: { id: "10", name: "To Do" },
@@ -367,6 +371,7 @@ export async function createReviewWorld(
       failLabelUpdate = status;
     },
     afterCreate: (action) => { afterCreate = action; },
+    beforeJira: (action) => { beforeJira = action; },
     validateEvent,
     invoke,
     savePressure,

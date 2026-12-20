@@ -263,6 +263,10 @@ test("IE-10 a recovered authoritative ID releases an unrelated provisional searc
   await world.invoke("checkCaseReview", check);
   assert.equal(world.storedReviews(saved.caseId)[0].issueId, issueId);
   assert.deepEqual(await destinations(world, "900"), [true, true]);
+  for (const target of ["Done", "Released"]) {
+    world.adapter.failBeforeQuery = "FROM asfound_case_review_bindings WHERE site_id = ? AND issue_id = ?";
+    assert.equal((await world.validateEvent("900", target)).result, true);
+  }
   await world.amend(saved);
   assert.deepEqual(await destinations(world, issueId), [false, false]);
 });

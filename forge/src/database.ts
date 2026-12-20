@@ -1137,13 +1137,15 @@ export class Database {
           // Only positive receipt provenance can restore authority. Legacy
           // references are retained for refusal even with no Jira metadata.
           const receipt = review.jiraReceipt === true ? review.issueId : undefined;
+          const provisional = review.jiraAdopted === true && receipt ? `legacy:${receipt}` : undefined;
           const key = !receipt && review.issueId ? `legacy:${review.issueId}` : `claim:${review.label}`;
           await this.adapter.execute(
             `INSERT IGNORE INTO asfound_case_review_bindings
              (site_id, binding_key, project_id, case_id, claim_label, issue_id, verified)
              SELECT ?, entries.binding_key, ?, ?, ?, entries.issue_id, entries.verified
              FROM (SELECT ? AS binding_key, ? AS issue_id, ? AS verified
-               ${receipt ? "UNION ALL SELECT ?, NULL, 0" : ""}) AS entries
+               ${receipt ? "UNION ALL SELECT ?, NULL, 0" : ""}
+               ${provisional ? "UNION ALL SELECT ?, NULL, 0" : ""}) AS entries
              LEFT JOIN asfound_case_review_bindings AS ready ON ready.site_id = '' AND ready.binding_key = ?
              WHERE ready.binding_key IS NULL AND EXISTS (
                SELECT 1 FROM asfound_imported_cases
@@ -1151,6 +1153,7 @@ export class Database {
              )`,
             [row.site_id, row.project_id, row.case_id, review.label, key, receipt ?? null, receipt ? 1 : 0,
               ...(receipt ? [`receipt:${receipt}`] : []),
+              ...(provisional ? [provisional] : []),
               CASE_REVIEW_READY, row.site_id, row.project_id, row.case_key, row.case_json],
           );
         }
@@ -1262,25 +1265,44 @@ export class Database {
   async hasUnresolvedCaseReview(
     site: string,
     issueId: string,
-    ref?: { caseId: string; calibrationId: string; revision: string; reportHash: string },
+    ref?: { marker: string } | { caseId: string; calibrationId: string; revision: string; reportHash: string },
   ): Promise<boolean> {
+    if (!ref) {
+      try {
+        const rows = await this.readRows<ReviewBindingRow>(
+          `SELECT binding_key, project_id, case_id, claim_label FROM asfound_case_review_bindings
+           WHERE site_id = ? AND binding_key IN (?, ?)`,
+          [site, `receipt:${issueId}`, `legacy:${issueId}`],
+        );
+        if (rows.some(({ binding_key }) => binding_key === `receipt:${issueId}`)) return true;
+        const legacy = rows.find(({ binding_key }) => binding_key === `legacy:${issueId}`);
+        if (legacy) {
+          const acknowledged = await this.getVerifiedCaseReviewIssue(site, legacy.project_id, legacy.case_id, legacy.claim_label);
+          return !acknowledged || acknowledged === issueId;
+        }
+      } catch {
+        // A missing or unreadable index can still have a retained case reference.
+      }
+    }
     try {
-      // Only a missing index needs the saved-ID fallback. Rows are serialized
-      // by JSON.stringify, and the final check reads the structured review.
+      const field = ref && "marker" in ref ? `"jiraMarker":"${ref.marker}"` : `"issueId":"${issueId}"`;
       const rows = await this.readRows<{ case_json: string }>(
-        ref
+        ref && "caseId" in ref
           ? "SELECT case_json FROM asfound_imported_cases WHERE site_id = ? AND case_id = ?"
           : "SELECT case_json FROM asfound_imported_cases WHERE site_id = ? AND case_json LIKE ?",
-        [site, ref?.caseId ?? `%"issueId":"${issueId}"%`],
+        [site, ref && "caseId" in ref ? ref.caseId : `%${field}%`],
       );
       for (const { case_json } of rows) {
         const saved = JSON.parse(case_json) as CaseDocument | { document: CaseDocument; reviews: CaseReview[] };
-        if ("document" in saved && saved.reviews.some((review) =>
-          review.issueId === issueId ||
-          (ref && review.jiraReceipt !== true && review.jiraCreation !== "prepared" &&
+        if ("document" in saved && saved.reviews.some((review) => {
+          if (review.issueId === issueId) return true;
+          if (!ref || review.jiraCreation === "prepared") return false;
+          if ("marker" in ref) return review.jiraMarker === ref.marker &&
+            (review.jiraReceipt !== true || review.jiraAdopted === true);
+          return !review.jiraMarker && review.jiraReceipt !== true &&
             review.calibrationId === ref.calibrationId && review.revision === ref.revision &&
-            review.reportHash === ref.reportHash)
-        )) return true;
+            review.reportHash === ref.reportHash;
+        })) return true;
       }
     } catch (error: unknown) {
       if (!missingTable(error)) throw error;

@@ -1262,7 +1262,7 @@ export function CaseImport({
                                 (key) => client.openIssue(key),
                               )}
                             >
-                              Open {review.state} Jira review
+                              {review.state === "pending" ? "Open Jira review" : `Open ${review.state} Jira review`}
                             </button>
                           )}
                           {review.state === "stale" && (
@@ -1281,7 +1281,24 @@ export function CaseImport({
                                 : "Check stale Jira review"}
                             </button>
                           )}
-                          {review.state === "pending" && (
+                          {review.state === "pending" && review.canConfirm && reviewKeys.has(review) ? (
+                            <button
+                              type="button"
+                              disabled={!!busy || !!refreshError}
+                              onClick={() => void request<CaseView>(
+                                "checkCaseReview",
+                                {
+                                  caseId: saved.caseId, revision: review.revision,
+                                  calibrationId: review.calibrationId, reportHash: review.reportHash,
+                                  confirmIssueKey: reviewKeys.get(review),
+                                },
+                                "Confirming Jira review…",
+                                applyReview,
+                              )}
+                            >
+                              Confirm {reviewKeys.get(review)} for closure
+                            </button>
+                          ) : review.state === "pending" && (
                             <button
                               type="button"
                               disabled={!!busy || !!refreshError}

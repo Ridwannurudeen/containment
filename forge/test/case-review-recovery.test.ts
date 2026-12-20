@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { CaseView } from "../src/case-import.ts";
 import { Database } from "../src/database.ts";
 import { caseReviewRefusalMessage } from "../src/containment.ts";
 import { createReviewWorld } from "./case-review-fixture.ts";
@@ -207,7 +208,9 @@ test("IE-06 missing comparison fields and duplicate matching review entries fail
   const missing = await world.validateEvent(issueId);
   world.corruptStoredCase(saved.caseId, JSON.stringify({ ...original, reviews: [entry, entry] }));
   const duplicate = await world.validateEvent(issueId);
+  const reopened = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
   assert.deepEqual([missing.result, duplicate.result], [false, false]);
+  assert.deepEqual(reopened.reviews?.map(({ state }) => state), ["pending", "pending"]);
 });
 
 test("IE-08 the validator exposes fixed typed guidance for the Jira adapter", async () => {

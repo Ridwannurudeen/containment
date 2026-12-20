@@ -1283,10 +1283,13 @@ test("an interrupted Jira create reconciles a pending claim and exposes its chec
       reviews: [{ revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: app.saved.report!.hash,
         state: "pending", hasIssue: false, jiraStalePending: false }],
     } as T;
+    if (name === "openCaseReview") return "LAB-321" as T;
     if (name === "checkCaseReview") return {
       ...app.saved,
       reviews: [{ revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: app.saved.report!.hash,
-        state: "current", hasIssue: true, jiraStalePending: false }],
+        state: payload?.confirmIssueKey === "LAB-321" ? "current" : "pending",
+        hasIssue: true, canConfirm: payload?.confirmIssueKey ? undefined : true,
+        jiraStalePending: false }],
     } as T;
     return original<T>(name, payload);
   };
@@ -1301,6 +1304,10 @@ test("an interrupted Jira create reconciles a pending claim and exposes its chec
   assert.ok(view.queryByRole("button", { name: "Create Jira review" }) === null);
   assert.ok(view.queryByText(/^Jira review key:/) === null);
   fireEvent.click(check);
+  const confirm = await view.findByRole("button", { name: "Confirm LAB-321 for closure" });
+  assert.ok(view.queryByRole("button", { name: "Open current Jira review" }) === null);
+  assert.match(view.getByRole("button", { name: "Open Jira review" }).textContent!, /Open Jira review/i);
+  fireEvent.click(confirm);
   await view.findByRole("button", { name: "Open current Jira review" });
 });
 
@@ -1850,6 +1857,7 @@ function realImportClient() {
   };
   const stored = new Map<string, SavedCaseRow>();
   const issues = new Map<string, JiraIssue>();
+  const claims = new Map<string, { projectId: string; caseId: string; issueId?: string }>();
   const writes: string[] = [];
   const read = async (_site: string, _project: string, caseId: string) =>
     stored.get(caseId);
@@ -1858,8 +1866,29 @@ function realImportClient() {
       getSettingsSnapshot: async () => ({ settings, json: settingsJson }),
       listImportedCases: async () => ({ cases: [] }),
       getImportedCase: read,
+      getCaseReviewTarget: async (_site, issueId) => {
+        for (const [claimLabel, entry] of claims) {
+          if (entry.issueId === issueId) return { ...entry, claimLabel };
+        }
+        return undefined;
+      },
     },
     db: {
+      writeCaseReviewClaim: async (_site, projectId, caseId, label) => {
+        if (!claims.has(label)) claims.set(label, { projectId, caseId });
+      },
+      clearCaseReviewClaim: async (_site, label) => { claims.delete(label); },
+      bindCaseReview: async (_site, projectId, caseId, label, issueId) => {
+        const claim = claims.get(label);
+        assert.equal(claim?.projectId, projectId);
+        assert.equal(claim?.caseId, caseId);
+        assert.ok(issues.has(issueId));
+        claims.set(label, { projectId, caseId, issueId });
+      },
+      getVerifiedCaseReviewIssue: async (_site, projectId, caseId, label) => {
+        const claim = claims.get(label);
+        return claim?.projectId === projectId && claim.caseId === caseId ? claim.issueId : undefined;
+      },
       getImportedCase: read,
       insertImportedCase: async (
         _site,

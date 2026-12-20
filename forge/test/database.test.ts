@@ -3393,12 +3393,17 @@ test(title, async () => {
     assert.equal((await invoke<CaseView>("openCase", { caseId: saved.caseId })).reviews?.[0].state, "pending");
     if (mode === "indexed") {
       searchFindsIssue = true;
-      for (liveIssue of ["unavailable", "changed labels", "changed description", "moved"] as const) {
+      for (liveIssue of ["unavailable", "changed labels", "moved"] as const) {
         await assert.rejects(invoke("checkCaseReview", check), /unavailable|does not match/i, liveIssue);
         const [pending] = (await invoke<CaseView>("openCase", { caseId: saved.caseId })).reviews!;
         assert.equal(pending.state, "pending");
         assert.equal(pending.hasIssue, false);
       }
+      // A new create marker remains useful through ordinary description edits.
+      liveIssue = "changed description";
+      const recovered = await invoke<CaseView>("checkCaseReview", check);
+      assert.equal(recovered.reviews?.[0].state, "pending");
+      assert.equal(recovered.reviews?.[0].hasIssue, true);
       liveIssue = "available";
     }
   } else {
@@ -3492,14 +3497,20 @@ test(title, async () => {
 }
 
 test("a create response after amendment recovery returns the confirmed stale review", async () => {
-  let issue: { id: string; key: string; fields: JiraIssue["fields"] };
+  let issue: JiraIssue;
   let amendDuringCreate: () => Promise<void>;
   const jira = new Jira(async (path, request) => {
     let response: unknown;
     if (path === `/rest/api/3/project/${settings.projectId}`)
       response = { id: settings.projectId, key: "LAB", self: `https://jira.example${path}` };
     else if (path === "/rest/api/3/issue" && request.method === "POST") {
-      issue = { id: "321", key: "LAB-321", fields: JSON.parse(request.body!).fields };
+      const body = JSON.parse(request.body!) as {
+        fields: JiraIssue["fields"]; properties: { key: string; value: unknown }[];
+      };
+      issue = {
+        id: "321", key: "LAB-321", fields: body.fields,
+        properties: Object.fromEntries(body.properties.map(({ key, value }) => [key, value])),
+      };
       await amendDuringCreate();
       response = { id: issue.id };
     } else if (path === "/rest/api/3/search/jql") {
