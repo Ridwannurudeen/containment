@@ -35,6 +35,7 @@ import { readOnlyJira } from "../src/mcp.ts";
 import { SETTINGS_CHANGED } from "../src/records.ts";
 import {
   LabService,
+  LEASE_WAIT_MS,
   settingsVersion,
   WRITE_LEASE_SECONDS,
 } from "../src/service.ts";
@@ -594,8 +595,19 @@ function createWorld(options: WorldOptions) {
     const base = basePath(path);
     const json = (status: number, value?: unknown) => response(status, value);
 
-    if (method === "POST" && base === "/rest/api/3/workflows")
-      return json(200, structuredClone(workflowInventory));
+    if (method === "POST" && base === "/rest/api/3/workflows") {
+      const requested: unknown = body?.projectAndIssueTypes;
+      const first: unknown =
+        Array.isArray(requested) && requested.length === 1 ? requested[0] : undefined;
+      const matches =
+        first !== null &&
+        typeof first === "object" &&
+        (first as { projectId?: unknown }).projectId === options.projectId &&
+        (first as { issueTypeId?: unknown }).issueTypeId === options.issueTypeId;
+      return matches
+        ? json(200, structuredClone(workflowInventory))
+        : json(200, { workflows: [] });
+    }
     if (method === "GET" && /^\/rest\/api\/3\/workflow\/[^/]+\/projectUsages$/.test(base)) {
       const token = new URL(path, "https://fictional.invalid").searchParams.get("nextPageToken") ?? "";
       if (!(token in usages)) return json(404, { errorMessages: ["Unknown usage page"] });
@@ -1418,6 +1430,20 @@ async function runStandardChain(chain: StandardChain): Promise<void> {
       call.method === "POST" && basePath(call.path) === "/rest/api/3/workflows/update/validation",
   );
   assert.equal(validations.length, chain.expectWorkflowUpdate);
+  const workflowReads = world.calls.filter(
+    (call) => call.method === "POST" && basePath(call.path) === "/rest/api/3/workflows",
+  );
+  assert.ok(workflowReads.length > 0, "the chain read the workflow inventory");
+  for (const read of workflowReads)
+    assert.deepEqual(
+      read.body,
+      {
+        projectAndIssueTypes: [
+          { projectId: chain.world.projectId, issueTypeId: chain.world.issueTypeId },
+        ],
+      },
+      "every workflow read is keyed by the configured space and work type",
+    );
 
   const records = await world.db.listRecords(SITE);
   const lot = records.find(
@@ -1554,7 +1580,11 @@ test("setup chain: read-only system workflow stops at Save settings with copy gu
   const actionCalls = page.bridgeCalls
     .slice(callsBeforePrepare)
     .map(({ name }) => name);
-  assert.ok(actionCalls.includes("preflightWorkflow"));
+  assert.equal(
+    actionCalls.at(-1),
+    "preflightWorkflow",
+    "preflightWorkflow is the last resolver called",
+  );
   for (const writeResolver of [
     "saveSettings",
     "createSample",
@@ -2206,6 +2236,15 @@ async function buildClockAnswer(date: string): Promise<ClockAnswer> {
     payloadShape: "string",
     clock: () => date,
   });
+  // With Date frozen, a lease wait would poll forever while another holder keeps the lease.
+  // Advance the mocked clock by the wait budget on each failed acquire so the wait loop
+  // reaches its deadline and fails fast with the lease message instead of hanging.
+  const acquireLease = world.db.acquireLease.bind(world.db);
+  world.db.acquireLease = async (site, name, owner, ttlSeconds) => {
+    const acquired = await acquireLease(site, name, owner, ttlSeconds);
+    if (!acquired) mock.timers.tick(LEASE_WAIT_MS);
+    return acquired;
+  };
   let prepared: ResolverReply | undefined;
   for (let attempt = 0; attempt < 12; attempt++) {
     prepared = await world.invokeAdmin("prepareStorage");
