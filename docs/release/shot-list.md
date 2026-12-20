@@ -58,18 +58,18 @@ The sample is one-way from R4 onward: Draft notice (R4), approval (R6), import (
 | R3 | Test yourself | O4, F3 | Baseline | Under **Test yourself**, click **Show the challenge**. For O4, in **2. Swap two readings** choose **No, the totals stay the same**, then **Reveal answer**. For F3, on each of the three cards choose a prediction before **Reveal answer**. Then click **Reset challenge**. |
 | R4 | Draft notice | B4 | Baseline | **Review containment**, **Draft notice** on GP-26Q2, **Open draft <KEY>**. One-shot. |
 | R5 | Pre-approval refusal | O2 only | GP-26Q4 held, not approved | Release transition in Jira, refusal. Slate this take "BEFORE APPROVAL". Never used in B1 or B8. |
-| R6 | Approval | B5 | GP-26Q4 held | Lot **Look-back**, **Approve release**. One-shot. |
+| R6 | Approval | B5 | GP-26Q4 held | Lot **Containment** panel marked **Lot**, **Approve release**. One-shot. |
 | R7 | Rovo state 1 | B11 | Approved, original evidence | New Rovo conversation with **Containment look-back**; ask the prompt. Keep this conversation open. |
 | R8 | Three outcomes | B10, F4, O5 | Approved, original evidence | **Edit lab**, **CSV import**, **Compare all three outcomes side by side**; then the three single preset buttons for F4; then the 151 explorer if O5 is approved. |
 | R9 | Correction | B6 | Approved, original evidence | **Load corrected export**, **Preview import**, **Import 2 measurements**, **Return to failed calibration**. One-shot. |
 | R10 | After the correction | B7, B8 (S23) | Corrected | Counts, consequence sentence, **What the correction changed**: Decision summary and its renew line, Totals, Affected lots, Approvals made stale. |
 | R11 | Rovo state 2 | B11 | Corrected, approval stale | Same Rovo conversation, same prompt. |
-| R12 | Stale refusal | B1, B8 | Corrected, approval stale | Two takes. R12a tight on the transition dialog and status for B1. R12b wide, one continuous take for B8: the failed calibration's Lots and customers row for GP-26Q4 ("Held · older evidence, a new hold is needed"), select GP-26Q4, its own Look-back showing "Release requirements are outstanding.", then the Jira transition, refusal and unchanged status. Repeat until both are clean; a refusal changes nothing. |
+| R12 | Stale refusal | B1, B8 | Corrected, approval stale | Two takes. R12a tight on the transition dialog and status for B1. R12b wide, one continuous take for B8: the failed calibration's Lots and customers row for GP-26Q4 ("Held · older evidence, a new hold is needed"), select GP-26Q4, its own **Containment** panel marked **Lot** showing "Release requirements are outstanding.", then the Jira transition, refusal and unchanged status. Repeat until both are clean; a refusal changes nothing. |
 | R13 | Withdrawal | B9 | Corrected | **Withdraw draft**, Jira draft with the label, **Impact record**, **Show the record**. One-shot. |
-| R14 | Re-hold and approve | B9 | Corrected | Lot **Look-back**, **Repair hold**, confirm the fictional holder, then **Approve release**. One-shot. |
+| R14 | Re-hold and approve | B9 | Corrected | Lot **Containment** panel marked **Lot**, **Repair hold**, confirm the fictional holder, then **Approve release**. One-shot. |
 | R15 | Rovo state 3 | B11 | Renewed approval, not released | Same Rovo conversation, same prompt. |
 | R16 | Release | B9 | Renewed approval | Jira release transition succeeds; status moves to the release status. One-shot. |
-| R17 | Onset preview | B12 | Released, Graph consent granted | **Measurement timeline**, **Linked onset candidates**, hold on the Graph line, **Teamwork Graph: two links away** marker, preview 16 to 11, **Clear preview**. |
+| R17 | Onset preview | B12 | Released, Graph consent granted | From the lot's **Containment** panel marked **Lot**, **Open source calibration <KEY>**, **Look-back** > **Measurement timeline**, **Linked onset candidates**, hold on the Graph line, **Teamwork Graph: two links away** marker, preview 16 to 11, **Clear preview**. |
 
 ## Shots
 
@@ -111,7 +111,7 @@ Times are edit times on the 30 fps timeline. Frame numbers are global and inclus
 
 | Shot | In | Sec | Source | Screen and zoom | Action | On-screen text or graphic | Audio cue |
 |---|---|---:|---|---|---|---|---|
-| S13 | 1:06 (f1980) | 5.0 | R6 | Jira `Lot: GP-26Q4`, **Look-back** panel source block, 1.2x | Open; hold on "Lot GP-26Q4", the Jira status line and "Held by the fictional sample technician." | App text | Click f+1 |
+| S13 | 1:06 (f1980) | 5.0 | R6 | Jira `Lot: GP-26Q4`, **Containment** panel marked **Lot**, source block, 1.2x | Expand the panel; hold on "Lot GP-26Q4", the Jira status line and "Held by the fictional sample technician." | App text | Click f+1 |
 | S14 | 1:11 (f2130) | 7.0 | R6 | Same block | **Approve release** | App text | Click f+1; soft confirm tone f+1 after "Current approval covers this source." appears |
 | S15 | 1:18 (f2340) | 6.0 | R6 | Punch-in 1.33x on "Second-person approval is current for the held source calibration." and "The current evidence satisfies the release requirements." (confirm on first take) | Hold | App text | Bed |
 
@@ -152,7 +152,7 @@ S22a is the thumbnail frame. O8 (optional, owner question 4) replaces S20 with t
 | S25 | 2:37 (f4710) | 5.0 | R13 | Failed calibration Look-back, notice area, 1.2x | **Withdraw draft** (shows the draft's key). Do the optional **Open obsolete draft** off the cut, or not at all. | App text | Click f+1 |
 | S26 | 2:42 (f4860) | 4.0 | R13 | Jira draft work item, labels field and description start | Hold | `asfound-notice-withdrawn` | Bed |
 | S27 | 2:46 (f4980) | 8.0 | R13 | **Impact record**, **Show the record**, one keyboard Page Down per section to **Withdrawn customer drafts**, stopping at **Superseding Lab revision** and keeping **Stored evidence** out of frame | Hold 3 s on the two revision rows | "Original Lab revision", "Superseding Lab revision" | Bed |
-| S28 | 2:54 (f5220) | 6.0 | R14 | Jira `Lot: GP-26Q4`, Look-back source block | **Repair hold**; wait for "Hold recorded for this source. Release needs second-person approval." | App text | Click f+1 |
+| S28 | 2:54 (f5220) | 6.0 | R14 | Jira `Lot: GP-26Q4`, **Containment** panel marked **Lot**, source block | **Repair hold**; wait for "Hold recorded for this source. Release needs second-person approval." | App text | Click f+1 |
 | S29 | 3:00 (f5400) | 6.0 | R14 | Same block, 1.2x | **Approve release** as the reviewer | "Current approval covers this source." | Click f+1 |
 | S30 | 3:06 (f5580) | 6.0 | R16 | Jira status and transition control | Release transition; status moves to the release status | Status lozenge | Resolving chord f+1 after the status changes |
 

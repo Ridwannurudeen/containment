@@ -26,7 +26,7 @@ The rehearsal references below name captures from the seven step offline run. Al
 
 ## 3. Refuse before approval, then approve (R5, R6, R7, R8)
 
-1. In **Lots and customers**, click **GP-26Q4**. Open the lot's **Look-back**. Expect `Lot GP-26Q4` and `Held by the fictional sample technician.`
+1. In **Lots and customers**, click **GP-26Q4**. On the Jira lot, expand the **Containment** panel marked **Lot**; only the failed calibration has a **Look-back** panel. Expect `Lot GP-26Q4` and `Held by the fictional sample technician.`
 2. Note the Jira status. Open the status menu, choose the configured release transition to **Done** and confirm if Jira opens a dialog. Capture the full Jira refusal beginning `Release requirements are outstanding.` and the unchanged status. This take is for O2 only.
 3. In the source block headed **CAL-REF100G-NOV-FAILED**, click **Approve release** as the second person. Wait for `Second-person approval recorded for this source. Release needs current approval of every outstanding cause.` and `Current approval covers this source.` Leave the Jira status as it was.
 4. **Live only · Rovo state 1.** Start a conversation with **Containment look-back**. Ask `For this failed calibration, is a lot held and what does release need?` Include the failed calibration key if needed and reuse the exact prompt for all three replies. Expect the answer to describe GP-26Q4's current approval and continued unreleased status. Keep the conversation open.
@@ -50,9 +50,9 @@ The rehearsal references below name captures from the seven step offline run. Al
 ## 5. Capture the stale refusal and withdraw the draft (R11, R12, R13)
 
 1. **Live only · Rovo state 2.** In the same conversation, send the same prompt. Expect unchanged totals and a stale GP-26Q4 approval. Capture before repairing the hold.
-2. For the wide take, start in the failed calibration's **Lots and customers** on GP-26Q4: `Held · older evidence, a new hold is needed`. Click **GP-26Q4** and open **Look-back**. Hold on `The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval.` and `Release requirements are outstanding.`
+2. For the wide take, start in the failed calibration's **Lots and customers** on GP-26Q4: `Held · older evidence, a new hold is needed`. Click **GP-26Q4** and expand its **Containment** panel marked **Lot**. Hold on `The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval.` and `Release requirements are outstanding.`
 3. With the lot status in frame, open Jira's status menu and select the release transition to **Done**. Confirm if prompted. Read the Jira refusal: `Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.` Hold on the refusal and the unchanged status. Repeat tightly framed for the cold open.
-4. Return to the failed calibration > **Look-back** > **Review containment**. In the GP-26Q2 row, **Open obsolete draft <KEY>** if capturing the draft before withdrawal. Back in the same row, choose **Withdraw draft <KEY>**. Wait for `Customer notice withdrawn. The Jira draft and its edits are preserved.` Click **Open withdrawn draft <KEY>** and show the retained text and `asfound-notice-withdrawn` label.
+4. On the lot's **Containment** panel, click **Open source calibration <KEY>** to return to the failed calibration, then open **Look-back** > **Review containment**. In the GP-26Q2 row, **Open obsolete draft <KEY>** if capturing the draft before withdrawal. Back in the same row, choose **Withdraw draft <KEY>**. Wait for `Customer notice withdrawn. The Jira draft and its edits are preserved.` Click **Open withdrawn draft <KEY>** and show the retained text and `asfound-notice-withdrawn` label.
 5. Return to the failed calibration's panel. Click **Impact record** > **Show the record**. Scroll to **Withdrawn customer drafts** and hold on **Original Lab revision** and **Superseding Lab revision**. Stop there and keep the record's **Stored evidence** section out of frame.
 
 **Recovery.** Repeat the transition from the same GP-26Q4 status before **Repair hold**. A permission error, timeout, setup verification reference or validator error needs the F8 check in the script. If withdrawal is unclear, refresh GP-26Q2's row before clicking again. Follow **Resume withdrawal for <KEY>** if offered for that same draft. Reopen the withdrawn draft and Impact record for read only retakes. To refilm the withdrawal click after it has landed, restart on the spare site and draft GP-26Q2 before importing.
@@ -61,10 +61,10 @@ The rehearsal references below name captures from the seven step offline run. Al
 
 ## 6. Repair the hold, approve and release (R14, R15, R16)
 
-1. Open the same **GP-26Q4** > **Look-back**. In **CAL-REF100G-NOV-FAILED**, click **Repair hold**. Wait for `Hold recorded for this source. Release needs second-person approval.`, `A different person needs to approve this source.` and `Held by the fictional sample technician.`
+1. Open the same **GP-26Q4** Jira lot and expand its **Containment** panel marked **Lot**. In **CAL-REF100G-NOV-FAILED**, click **Repair hold**. Wait for `Hold recorded for this source. Release needs second-person approval.`, `A different person needs to approve this source.` and `Held by the fictional sample technician.`
 2. With the fictional technician still shown as holder, use the same Jira reviewer to click **Approve release**. Wait for `Second-person approval recorded for this source. Release needs current approval of every outstanding cause.` and `Current approval covers this source.`
 3. **Live only · Rovo state 3.** In the original conversation, repeat the prompt before releasing. Expect current approval on the corrected evidence. Use F3 if the live replies cannot support the three state sequence.
-4. Open Jira's status menu and choose the transition to **Done**. Confirm if prompted. Capture **Done** in Jira and `Jira status Done.` in the same lot's **Look-back**.
+4. Open Jira's status menu and choose the transition to **Done**. Confirm if prompted. Capture **Done** in Jira and `Jira status Done.` in the same lot's **Containment** panel marked **Lot**.
 
 **Recovery.** On an unclear hold or approval, reread the source in **GP-26Q4** using **Retry** on the alert or **Refresh** in the toolbar. If the refreshed sample is awaiting approval and the holder is still the fictional technician, continue to **Approve release**. If the refreshed lot shows a real holder, restore the standard sample on the spare site. Current approval means proceed to the transition. If Jira already shows **Done**, capture the result again or use the spare site from step 1 for another transition take.
 
@@ -72,7 +72,7 @@ The rehearsal references below name captures from the seven step offline run. Al
 
 ## 7. Preview 14 July and clear (R17)
 
-1. Return to the same failed calibration and open **Look-back** > **Measurement timeline**. Find **Linked onset candidates**. Identify the 14 July marker by the number beside its candidate in the list.
+1. On the lot's **Containment** panel, click **Open source calibration <KEY>** to return to the same failed calibration, then open **Look-back** > **Measurement timeline**. Find **Linked onset candidates**. Identify the 14 July marker by the number beside its candidate in the list.
 2. **Live only · Teamwork Graph.** If the actual Graph query shows the 14 July candidate labelled **Teamwork Graph: two links away**, capture the Graph line including its caveat and click the matching marker. For F5, click the 14 July **Direct Jira link** marker instead.
 3. Hold on `Requiring review: 16 to 11.` and 54 still conforms, 4 now fails, 7 indeterminate. Click **Clear preview**. Confirm 49 / 8 / 8 and 16 results needing review again. GP-26Q4 stays **Done**.
 
