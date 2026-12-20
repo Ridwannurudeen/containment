@@ -182,9 +182,10 @@ The shared invoke decoder checks the success envelope and action-specific contra
 - RC-05. Record edit also confirms a same-revision save when the parsed record matches the ready record in both the starting snapshot and the returned Lab view. The mass-v3 and thermal tests cover equivalent resolutions, changed resolutions and repeated calibration dates.
 - RC-06. Hold and approval receipts that include an evidence hash must match the submitted hash. Both sample tests reject the earlier approval after a correction and a refused refresh. Matching full and minimal receipts still confirm.
 - RC-07. Draft notice receipts require a current draft id and key. Lots without drafts still load. The mass-v3 and thermal tests exercise the unchanged row and the successful draft receipt with a refused refresh.
+- RC-08. On the lot panel, a successful refresh must verify the requested hold or approval against the lot revision and source evidence. Reusing an earlier minimal approval receipt for either action shows the fixed unconfirmed guidance when the refreshed source is still stale or awaiting approval, respectively. The mass-v3 and thermal regressions also confirm genuine holds, repairs and approvals, followed by a guarded release to Done.
 
 The regression tests verify a single write per submission in these cases.
 
 ## Residual risk
 
-- RC-08. Hold and approval receipts without an evidence hash carry only lot id, held and approved. If an earlier success receipt were returned for a later Repair hold or Approve release, the lot panel would confirm the action even though the following refresh shows it did not take effect. The review reproduced this only by substituting the earlier receipt at the bridge; there is no evidence the resolver returns an old receipt. Planned hardening: when the post-write refresh succeeds, base the confirmation on the refreshed lot state rather than the receipt.
+- If the lot refresh fails, the panel still reports that the change was saved and asks the user to refresh before relying on the lot. Minimal receipts carry only the lot id, held and approved fields, so they cannot distinguish separate approvals of the same lot.

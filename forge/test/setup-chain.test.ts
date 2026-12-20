@@ -7,11 +7,12 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, mock, test } from "node:test";
 import { build } from "esbuild";
 import { JSDOM } from "jsdom";
-import { waitFor } from "@testing-library/dom";
+import { fireEvent, getByLabelText, getByRole, waitFor } from "@testing-library/dom";
 import { ForgeSQLAPIError } from "@forge/sql";
 import { flagged, type LookBackReport } from "../../shared/engine.ts";
 import { MASS_V3_JULY_ONSET, SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
 import { createAgentActions } from "../src/actions.ts";
+import { createAmendmentPreview } from "../src/amend.ts";
 import {
   ContainmentService,
   FIXTURE_HOLD_LOT,
@@ -40,6 +41,7 @@ import {
   LabService,
   LEASE_WAIT_MS,
   legacyResetGeneration,
+  type LotContext,
   sampleRecords,
   SETUP_REQUIRED,
   settingsVersion,
@@ -47,6 +49,7 @@ import {
 } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 import { WorkflowSetup, type WorkflowSetupInput } from "../src/workflow.ts";
+import { PLATFORM_WRITE_ERROR } from "../ui/src/platform-reply.ts";
 
 const SITE = "site-setup-chain";
 const PROJECT_ID = "10000";
@@ -1050,6 +1053,12 @@ function createWorld(options: WorldOptions, previous?: ReinstallState) {
     service,
     appContext,
     containment,
+    previewAmendment: createAmendmentPreview({
+      readDb: db.readOnly(),
+      readService: new LabService(db.readOnly(), userJira),
+      user: userJira,
+      appContext,
+    }),
   });
 
   const invokeAdmin = async (
@@ -2703,6 +2712,196 @@ async function freshGuidedPage(world: World): Promise<AdminPage> {
   assertStoragePreparation(page);
   await configureSecondRun(page, secondRunConfig(world));
   return page;
+}
+
+const lotConfirmationBundle = build({
+  entryPoints: ["ui/src/main.tsx"],
+  bundle: true,
+  write: false,
+  format: "iife",
+  loader: { ".css": "empty" },
+  plugins: [{
+    name: "local-lot-bridge",
+    setup(plugin) {
+      plugin.onResolve({ filter: /^@forge\/bridge(?:\/realtime)?$/ }, () => ({
+        path: "bridge",
+        namespace: "fixture",
+      }));
+      plugin.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+        contents: `
+          export const invoke = (...args) => window.testBridge.invoke(...args);
+          export const view = { theme: { enable: async () => {} }, getContext: window.testBridge.getContext };
+          export const router = {}, requestJira = async () => {}, requestTeamworkGraph = async () => {};
+          export const Jira = { Project: "project" };
+          export const realtime = { subscribe: async () => ({ async unsubscribe() {} }), publish: async () => ({}) };
+        `,
+      }));
+    },
+  }],
+});
+
+for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] as const) {
+  if (!SELECTABLE_SAMPLES.includes(sample)) continue;
+  test(`RC-08: ${sample} lot confirmation follows the refreshed source`, async () => {
+    const world = createWorld({ ...SECOND_RUN_OPTIONS });
+    const page = await freshGuidedPage(world);
+    if (sample === "mass-v3") {
+      await runGuidedSetup(page);
+      assert.deepEqual(railStates(page.document), ["Done", "Done", "Done", "Done"]);
+    }
+    fireEvent.submit(page.document.getElementById("settings-form")!);
+    await page.settled();
+    assert.equal(page.document.getElementById("status")!.textContent, "Settings saved.");
+    if (sample === "thermal") {
+      fireEvent.change(page.document.getElementById("sample-choice")!, { target: { value: sample } });
+      page.document.getElementById("create")!.click();
+      await page.settled();
+      const installed = await world.invokeAdmin("installReleaseGate");
+      assert.equal(installed.value?.installed, true, installed.error);
+    }
+    const records = await world.db.listRecords(SITE);
+    const issueId = (id: string) => {
+      const record = records.find(({ record }) => record.data.id === id);
+      assert.ok(record?.issueId, id);
+      return record.issueId;
+    };
+    const sourceId = SAMPLES[sample].failureId;
+    const holdConfirmed = "Hold recorded for this source. Release needs second-person approval.";
+    const approvalConfirmed = "Second-person approval recorded for this source. Release needs current approval of every outstanding cause.";
+
+    async function open(actor: string, issue?: string, substitute?: { name: string; reply: ResolverReply }) {
+      const dom = new JSDOM('<div id="root"></div>', { runScripts: "outside-only", url: "http://localhost" });
+      windows.push(dom);
+      const document = dom.window.document;
+      const extension = { project: { id: world.options.projectId }, ...(issue ? { issue: { id: issue } } : {}) };
+      const calls: { name: string; payload: Record<string, unknown>; reply: ResolverReply }[] = [];
+      if (substitute) {
+        const setTimeout = dom.window.setTimeout.bind(dom.window);
+        dom.window.setTimeout = (handler, timeout, ...args) =>
+          setTimeout(handler, timeout && timeout >= 1000 && timeout <= 30_000 ? 0 : timeout, ...args);
+      }
+      Object.assign(dom.window, {
+        ResizeObserver: class {
+          observe() {}
+          disconnect() {}
+        },
+        testBridge: {
+          getContext: async () => ({ extension, moduleKey: issue ? "asfound-lookback" : "asfound-lab" }),
+          async invoke(name: string, payload: Record<string, unknown> = {}) {
+            const reply = substitute?.name === name ? substitute.reply
+              : await world.invokeLab(name, payload, extension, actor);
+            calls.push({ name, payload, reply });
+            return structuredClone(reply);
+          },
+        },
+      });
+      dom.window.eval((await lotConfirmationBundle).outputFiles[0].text);
+      const ready = (check: () => void) => waitFor(check, { container: document.body, timeout: 5000 });
+      const click = async (name: string, role = "button") => {
+        const element = await waitFor(() => {
+          const button = getByRole(document.body, role, { name });
+          assert.notEqual(button.getAttribute("aria-disabled"), "true");
+          assert.equal((button as HTMLButtonElement).disabled, false);
+          return button;
+        }, { container: document.body, timeout: 5000 });
+        element.click();
+      };
+      return { dom, document, extension, calls, ready, click };
+    }
+
+    const source = (reply: ResolverReply) => {
+      assert.equal(reply.ok, true, reply.error);
+      const lot = reply.value?.lotContext as LotContext;
+      const entry = lot.sources.find(({ calibrationId }) => calibrationId === sourceId);
+      assert.ok(entry);
+      return { lot, entry };
+    };
+    async function step(
+      target: string,
+      verb: "Hold" | "Repair hold" | "Approve release",
+      expected: LotContext["approval"],
+      substitute?: ResolverReply,
+    ) {
+      const approving = verb === "Approve release";
+      const action = approving ? "signRelease" : "holdLot";
+      const actor = approving ? SIGNER_ACCOUNT : MEMBER_ACCOUNT;
+      const { dom, document, extension, calls, ready, click } = await open(actor, issueId(target),
+        substitute && { name: action, reply: substitute });
+      try {
+        const label = `${verb} for ${sourceId} on lot ${target}`;
+        await click(label);
+        const message = substitute ? PLATFORM_WRITE_ERROR : approving ? approvalConfirmed : holdConfirmed;
+        await ready(() => assert.match(document.body.textContent!, /Hold recorded for this source|Second-person approval recorded for this source|Saved\. The refreshed lot|Forge did not confirm this action/));
+        assert.deepEqual(calls.map(({ name }) => name), ["panelSnapshot", action, "panelSnapshot"]);
+        const [before, write, after] = calls;
+        assert.equal(write.reply.ok, true, write.reply.error);
+        const current = source(after.reply);
+        assert.equal(current.lot.revision, source(before.reply).lot.revision);
+        assert.equal(current.entry.hash, write.payload.hash);
+        assert.equal(current.entry.approval, expected);
+        assert.equal(current.entry.heldSource, true);
+        assert.equal(current.entry.approvedSource, expected === "current");
+        if (substitute) {
+          assert.equal(source(before.reply).entry.approval, expected);
+          assert.deepEqual(source(await world.invokeLab("panelSnapshot", {}, extension, actor)), current);
+          const button = getByRole(document.body, "button", { name: label }) as HTMLButtonElement;
+          assert.equal(button.disabled, false);
+          assert.equal(button.getAttribute("aria-disabled"), "false");
+          assert.deepEqual(calls.map(({ name }) => name), ["panelSnapshot", action, "panelSnapshot"]);
+        }
+        return { receipt: write.reply, hash: write.payload.hash, status: document.body.textContent!, message };
+      } finally {
+        dom.window.close();
+      }
+    }
+
+    const hold = await step(sample === "mass-v3" ? "GP-26Q2" : lotId, "Hold", "awaiting");
+    const old = await step(lotId, "Approve release", "current");
+    assert.deepEqual(old.receipt, { ok: true, value: { lotId, held: true, approved: true } });
+    const lab = await open(MEMBER_ACCOUNT);
+    await lab.click("CSV import", "tab");
+    if (sample === "mass-v3") {
+      await lab.click("Load corrected export");
+    } else {
+      const rows = (await labMeasurements(world)).filter(({ id }) => id === "AC1-13" || id === "AC2-05");
+      assert.equal(rows.length, 2);
+      const contents = await waitFor(() => getByLabelText(lab.document.body, "CSV contents"),
+        { container: lab.document.body });
+      fireEvent.change(contents, {
+        target: { value: ["id,instrumentId,at,value,lot", ...rows.map(({ id, instrumentId, at, lot }) =>
+          [id, instrumentId, at, 122.5, lot].join(","))].join("\n") },
+      });
+    }
+    await lab.click("Preview import");
+    await lab.click("Import 2 measurements");
+    await lab.ready(() => assert.ok(lab.document.body.textContent?.includes("Saved.")));
+    assert.equal(lab.calls.filter(({ name }) => name === "saveMeasurements").length, 1);
+    const saved = new Map((await labMeasurements(world)).map(({ id, value }) => [id, value]));
+    assert.deepEqual(sample === "mass-v3"
+      ? [saved.get("GP-BAL01-03"), saved.get("GP-BAL01-20")]
+      : [saved.get("AC1-13"), saved.get("AC2-05")],
+    sample === "mass-v3" ? [100015, 100034] : [122.5, 122.5]);
+    lab.dom.window.close();
+
+    const stale = await step(lotId, "Repair hold", "stale", old.receipt);
+    const repaired = await step(lotId, "Repair hold", "awaiting");
+    const awaiting = await step(lotId, "Approve release", "awaiting", old.receipt);
+    const approved = await step(lotId, "Approve release", "current");
+    assert.notEqual(stale.hash, old.hash);
+    assert.equal(awaiting.hash, stale.hash);
+    assert.deepEqual(approved.receipt, old.receipt);
+    const done = secondRunConfig(world).done;
+    assert.equal((await world.releasePost(issueId(lotId), done.id)).status, 204);
+    assert.equal(world.issueStatus(issueId(lotId)).name, "Done");
+    assert.deepEqual([stale, awaiting].map(({ status }) =>
+      [status.includes(PLATFORM_WRITE_ERROR), status.includes(holdConfirmed),
+        status.includes("Saved. The refreshed lot"), status.includes(approvalConfirmed)]),
+    [[true, false, false, false], [true, false, false, false]]);
+    for (const { status, message } of [hold, old, repaired, approved]) {
+      assert.ok(status.includes(message), message);
+      assert.ok(!status.includes(PLATFORM_WRITE_ERROR));
+    }
+  });
 }
 
 async function memberPanel(world: World, calibrationIssueId: string) {

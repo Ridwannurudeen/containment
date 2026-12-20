@@ -1005,14 +1005,21 @@ export function App({
           : "Stale hold cleared. No hold remains on this lot." });
         return;
       }
-      setStatus({ message: "Saved. The refreshed lot shows the current state of this source." });
-      if (action === "holdLot" && after?.heldSource)
+      if (nextLot?.lotId !== lot.lotId || nextLot.revision !== lot.revision ||
+          !nextLot.held || !after?.heldSource || after.hash !== source.hash) {
+        setStatus({ message: PLATFORM_WRITE_ERROR });
+        return;
+      }
+      const approved = after.approval === "current" && after.approvedSource;
+      if (action === "holdLot" && after.approval === "awaiting" && !after.approvedSource) {
         setStatus({ message: "Hold recorded for this source. Release needs second-person approval." });
-      if (action === "signRelease" && after?.approvedSource)
-        setStatus({
-          message:
-            "Second-person approval recorded for this source. Release needs current approval of every outstanding cause.",
-        });
+      } else if (approved) {
+        setStatus({ message: action === "signRelease"
+          ? "Second-person approval recorded for this source. Release needs current approval of every outstanding cause."
+          : "Saved. The refreshed lot shows the current state of this source." });
+      } else {
+        setStatus({ message: PLATFORM_WRITE_ERROR });
+      }
     };
     setError("");
     setStatus(undefined);
