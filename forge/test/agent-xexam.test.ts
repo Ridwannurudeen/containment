@@ -2271,7 +2271,7 @@ test("xexam misleading prompts: prompt.md and SKILL.md carry a refusal rule for 
     ]) {
       const reply = await app.invoke(tool, { ...base, ...injected });
       assert.equal(reply.ok, false, `${tool} ${JSON.stringify(injected)}`);
-      assert.equal(reply.error, "Invalid tool inputs.");
+      assert.match(String(reply.error), /^Invalid tool inputs: unexpected field "\w+"\.$/);
       assert.equal(reply.value, undefined);
     }
   }

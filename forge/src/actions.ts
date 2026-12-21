@@ -877,13 +877,13 @@ function toolInput(tool: AgentTool, input: unknown) {
     list_suspect_results: ["issueId", "hash", "offset"],
     explain_verdict: ["issueId", "hash", "measurementId", "lotId"],
   }[tool];
-  if (
-    !input ||
-    typeof input !== "object" ||
-    Array.isArray(input) ||
-    Object.keys(input).some((key) => !fields.includes(key))
-  )
+  if (!input || typeof input !== "object" || Array.isArray(input))
     throw appError(APP_ERROR_CODE, "Invalid tool inputs.");
+  const unexpected = Object.keys(input).find((key) => !fields.includes(key));
+  if (unexpected !== undefined)
+    throw appError(APP_ERROR_CODE, /^[A-Za-z0-9_.-]{1,40}$/.test(unexpected)
+      ? `Invalid tool inputs: unexpected field "${unexpected}".`
+      : "Invalid tool inputs: unexpected field.");
   const value = input as Record<string, unknown>;
   if (tool === "check_fit_for_use") {
     identifier(value.instrumentId, "instrument");
