@@ -357,7 +357,18 @@ export function verifiedEventIssue(
   return matches === 1;
 }
 
+/** A fixed name for the sample setup step a Jira refusal stopped. */
+export type SampleStep =
+  | "earlier-sample check"
+  | "sample search"
+  | "work-item create"
+  | "work-item read"
+  | "work-item link"
+  | "sample events";
+
 export class JiraError extends Error {
+  step?: SampleStep;
+
   constructor(
     readonly status: number,
     message: string,
@@ -807,15 +818,14 @@ export class Jira {
         await this.json<unknown>("/rest/api/3/search/jql", "POST", {
           jql: `project = ${Number(projectId)} AND labels = "${SAMPLE_LABEL}"`,
           fields: ["project", "status", "labels"],
+          // Jira returns at most five properties per search. These are the
+          // values the check reads; propertyKeys reports every other key.
           properties: [
             "asfound",
-            "asfound-lookback",
-            "asfound-containment",
             "asfound-notice",
             "asfound-notice-withdrawal",
             "asfound-event",
             "asfound-event-setup",
-            "asfound-check-proposal",
           ],
           maxResults: 100,
           ...(nextPageToken === undefined ? {} : { nextPageToken }),

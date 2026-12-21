@@ -78,8 +78,8 @@ export class UnexpectedReplyError extends Error {
 }
 
 export class EvidenceUnavailable extends Error {
-  constructor(cause?: unknown) {
-    super("The requested evidence is unavailable.", { cause });
+  constructor(cause?: unknown, step?: string) {
+    super(`The requested evidence is unavailable${step ? ` (${step})` : ""}.`, { cause });
     markDeliberate(this, ERROR_CODES.evidence);
   }
 }
@@ -93,7 +93,9 @@ export function publicError(error: unknown): unknown {
   if (error instanceof TransportFailureError) return new UnexpectedReplyError();
   if (error instanceof UnexpectedReplyError) return error;
   if (error instanceof JiraError)
-    return error.status === 429 ? error : new EvidenceUnavailable();
+    return error.status === 429
+      ? error
+      : new EvidenceUnavailable(undefined, error.step && `${error.step}, Jira HTTP ${error.status}`);
   if (isDeliberateAppError(error)) return error;
   if (error instanceof CalibrationError)
     return markDeliberate(error, ERROR_CODES.engine);
