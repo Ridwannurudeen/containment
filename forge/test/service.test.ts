@@ -1682,12 +1682,33 @@ test("Jira property values are authoritative and a real status named Failed also
 
 test("missing links and incomplete measurements fail closed without posting", async () => {
   const { service, fake, db, issueId } = await fixture();
+  const guarded = { measurements: 0, checks: 0, containment: 0 };
+  const listMeasurements = db.listMeasurements.bind(db);
+  db.listMeasurements = async (site: string) => {
+    guarded.measurements += 1;
+    return listMeasurements(site);
+  };
+  const listChecks = db.listChecks.bind(db);
+  db.listChecks = async (site: string) => {
+    guarded.checks += 1;
+    return listChecks(site);
+  };
+  const getContainment = db.getContainment.bind(db);
+  db.getContainment = async (site: string, issueId: string) => {
+    guarded.containment += 1;
+    return getContainment(site, issueId);
+  };
   const lot = [...fake.issues.values()].find(
     (issue) => (issue.properties?.asfound as LabRecord).kind === "lot",
   )!;
   const links = lot.fields.issuelinks;
   lot.fields.issuelinks = [];
   await assert.rejects(service.run(SITE, issueId), /Missing issue link/);
+  assert.deepEqual(
+    guarded,
+    { measurements: 0, checks: 0, containment: 0 },
+    "a missing-link refusal issued guarded reads",
+  );
   lot.fields.issuelinks = links;
   db.measurements.set(SITE, []);
   await assert.rejects(service.run(SITE, issueId), /Finish creating/);

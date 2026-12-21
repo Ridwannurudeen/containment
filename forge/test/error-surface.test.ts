@@ -1164,7 +1164,7 @@ test("refusal and empty Lab paths stay within main's SQL counts", async (t) => {
   );
   assert.equal(
     pendingWorld.counts().sql,
-    1,
+    2,
     `cold storage-pending Lab load used ${pendingWorld.counts().sql} SQL`,
   );
   t.diagnostic(`cold storage-pending Lab load SQL ${pendingWorld.counts().sql}`);

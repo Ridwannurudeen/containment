@@ -1803,18 +1803,10 @@ export class LabService {
       }),
     );
     const conflictsPending = this.db.lotCustomerConflicts(site);
-    const measurementsPending = this.db.listMeasurements(site);
-    const checksPending = this.db.listChecks(site);
-    const onsetStatesPending = this.prefetchOnsetStates(site, mappings);
     conflictsPending.catch(() => {});
-    measurementsPending.catch(() => {});
-    checksPending.catch(() => {});
-    onsetStatesPending.catch(() => {});
-    const conflicts = await conflictsPending;
-    if (items.some(({ record, issue }) => record.kind === "lot" && issue && conflicts.has(issue.id)))
-      throw appError(APP_ERROR_CODE, "Resolve the legacy Jira lot customer conflict before opening current evidence.");
+    let missingLink: string | undefined;
     if (settings.recordsMode === "jira") {
-      for (const { record, issue } of items) {
+      links: for (const { record, issue } of items) {
         for (const target of targets(record)) {
           const parent = items.find(
             (item) =>
@@ -1828,13 +1820,23 @@ export class LabService {
                 link.type.id === settings.linkTypeId &&
                 link.outwardIssue?.id === parent.issue!.id,
             )
-          )
-            throw appError(APP_ERROR_CODE,
-              `Missing issue link from ${record.data.id} to instrument ${target}. Repair the link before running.`,
-            );
+          ) {
+            missingLink = `Missing issue link from ${record.data.id} to instrument ${target}. Repair the link before running.`;
+            break links;
+          }
         }
       }
     }
+    const measurementsPending = missingLink ? Promise.resolve([]) : this.db.listMeasurements(site);
+    const checksPending = missingLink ? Promise.resolve([]) : this.db.listChecks(site);
+    const onsetStatesPending = missingLink ? Promise.resolve(undefined) : this.prefetchOnsetStates(site, mappings);
+    measurementsPending.catch(() => {});
+    checksPending.catch(() => {});
+    onsetStatesPending.catch(() => {});
+    const conflicts = await conflictsPending;
+    if (items.some(({ record, issue }) => record.kind === "lot" && issue && conflicts.has(issue.id)))
+      throw appError(APP_ERROR_CODE, "Resolve the legacy Jira lot customer conflict before opening current evidence.");
+    if (missingLink) throw appError(APP_ERROR_CODE, missingLink);
     const lab: Lab = {
       instruments: [],
       calibrations: [],

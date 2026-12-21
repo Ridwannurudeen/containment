@@ -949,13 +949,7 @@ export class Database {
       const required = feature === "core"
         ? CORE_MIGRATIONS.filter(({ name }) => !/^asfound_02[3-7]_/.test(name))
         : feature === "privacy" ? CORE_MIGRATIONS : MIGRATIONS;
-      const versionPending = cached
-        ? this.schemaVersionReady(feature)
-        : namesPending.then((names) =>
-            required.every(({ name }) => names.has(name))
-              ? this.schemaVersionReady(feature)
-              : false,
-          );
+      const versionPending = this.schemaVersionReady(feature);
       versionPending.catch(() => {});
       let names: Set<string>;
       try {
