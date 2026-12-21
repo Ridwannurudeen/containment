@@ -57,7 +57,7 @@ Source documents:
 
 Measured on 21 December 2026 at commit `7be79c6` with the in-repo commands below. The applied README records these counts and the runs include the 302-run lifecycle matrix.
 
-- `forge`: measured with `cd forge && npm test` after `npm run build`: 2,886 tests in 29 suites, 2,886 pass, 0 fail, 0 skipped. Recovery fuzz diagnostic measured in the same run: 305 sequences (38 from empty setup, 262 from a prepared lab, 5 directed claim-insert) across 4 workers, 2,248 operations, 510 injected faults.
+- `forge`: measured with `cd forge && npm test` after `npm run build`: 2,887 tests in 29 suites, 2,887 pass, 0 fail, 0 skipped. Recovery fuzz diagnostic measured in the same run: 305 sequences (38 from empty setup, 262 from a prepared lab, 5 directed claim-insert) across 4 workers, 2,248 operations, 510 injected faults.
 - `forge`: measured with `cd forge && npm run test:lifecycle`: 302 of 302 lifecycle runs, pass 1, fail 0.
 - `bench-bridge`: measured with `cd bench-bridge && npm test`: 20 tests in 4 suites, 20 pass, 0 fail.
 - `node --test scripts/judge-rehearsal/rehearsal.test.mjs`: measured at commit `7be79c6`: 56 tests, 56 pass, 0 fail.
