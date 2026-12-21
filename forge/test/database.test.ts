@@ -147,6 +147,15 @@ class MemorySql implements SqlAdapter {
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }> {
     this.calls.push({ statement, parameters: [...parameters] });
+    if (/\bLIMIT \?/i.test(statement))
+      throw new ForgeSQLAPIError(
+        { status: 400, statusText: "Bad Request" },
+        {
+          code: "SQL_EXECUTION_ERROR",
+          message: "Incorrect arguments to LIMIT",
+          context: { debug: { code: "ER_WRONG_ARGUMENTS", errno: 1210, sqlState: "HY000" } },
+        },
+      );
     if (statement === "SELECT name FROM __migrations")
       return { rows: [...this.migrations].map((name) => ({ name })) };
     if (!/^\s*(SELECT|INSERT|UPDATE|DELETE)\b/i.test(statement))
@@ -725,7 +734,8 @@ describe("Forge SQL schema and bound queries", () => {
           call.parameters.some((parameter) => parameter === "migration:ready:v2" || parameter === "migration:cursor:v2"))
         continue;
       if (call.statement.includes("WHERE (site_id, project_id, case_key) > (?, ?, ?)")) {
-        assert.deepEqual(call.parameters, ["", "", "", 50]);
+        assert.deepEqual(call.parameters, ["", "", ""]);
+        assert.match(call.statement, /\bLIMIT 50\b/);
         continue;
       }
       if (/^UPDATE asfound_runs SET posting_state/.test(call.statement)) {
@@ -4505,7 +4515,7 @@ test("putMeasurements and putResults chunk writes >100 rows and privacyIssueIds 
     statement.includes("FROM asfound_imported_cases"),
   );
   assert.equal(caseSelects.length, 2, "Expected 55 cases to paginate in 2 bounded queries (50 + 5)");
-  assert.ok(caseSelects.every(({ statement }) => /\bLIMIT\s+\?/i.test(statement)));
+  assert.ok(caseSelects.every(({ statement }) => /\bLIMIT 51\b/.test(statement) && !/\bLIMIT \?/.test(statement)));
   adapter.calls.length = 0;
   const pagedIds = await database.privacyIssueIds(pagedSite, reviewTargets);
   assert.ok(pagedIds.includes("3055"));

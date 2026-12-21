@@ -610,6 +610,56 @@ for (const chain of STANDARD_CHAINS)
     await runStandardChain(chain);
   });
 
+test("setup chain: a fresh space creates the sample within Jira's five-property search cap", async () => {
+  const world = createWorld(STANDARD_CHAINS[0].world);
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  await runGuidedSetup(page);
+  assert.deepEqual(railStates(page.document), ["Done", "Done", "Done", "Done"]);
+  assert.equal(page.document.getElementById("problem")!.hidden, true);
+  const searches = world.calls.filter(
+    (call) => call.method === "POST" && basePath(call.path) === "/rest/api/3/search/jql",
+  );
+  assert.ok(searches.length > 0, "Create searched for earlier sample work items");
+  for (const call of searches)
+    assert.ok(
+      ((call.body as { properties?: unknown[] }).properties ?? []).length <= 5,
+      "every search stays within five issue properties",
+    );
+  assert.ok(sampleIssues(world).length > 0, "the sample work items exist");
+});
+
+test("setup chain: a Jira refusal before the first create names its setup step and creates nothing", async () => {
+  const world = createWorld(STANDARD_CHAINS[0].world);
+  const page = await launchAdmin(world);
+  assertStoragePreparation(page);
+  await configureAdmin(page, {
+    projectId: PROJECT_ID,
+    issueTypeId: TASK_ISSUE_TYPE_ID,
+    linkTypeId: LINK_TYPE_ID,
+    releaseStatus: "Done",
+  });
+  world.refuseNextSearch(400);
+  await runGuidedSetup(page);
+  const expected = "The requested evidence is unavailable (earlier-sample check, Jira HTTP 400).";
+  assert.deepEqual(railStates(page.document), ["Done", "Stopped", "Not started", "Not started"]);
+  assert.equal(page.document.getElementById("error")!.textContent, expected);
+  assert.equal(page.document.getElementById("problem")!.hidden, false);
+  assert.equal(
+    world.calls.some((call) => call.method === "POST" && basePath(call.path) === "/rest/api/3/issue"),
+    false,
+    "no work item was created",
+  );
+  assert.deepEqual(sampleIssues(world), []);
+  assert.deepEqual(await world.db.listRecords(SITE), []);
+});
+
 test("setup chain: read-only system workflow stops at Save settings with copy guidance and zero writes", async () => {
   const world = createWorld({
     fixture: "read-only-system-workflow.json",

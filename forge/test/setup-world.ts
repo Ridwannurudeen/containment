@@ -530,6 +530,7 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
   ]);
   let loseNoticeAck = false;
   let loseEventAck: string | undefined;
+  let refuseSearch: number | undefined;
   const state: ReinstallState = previous ?? {
     issues: new Map<string, FakeIssue>(),
     workflowInventory,
@@ -706,6 +707,14 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
       const requestedProperties = Array.isArray(body?.properties)
         ? (body.properties as unknown[]).filter((key): key is string => typeof key === "string")
         : [];
+      if (refuseSearch !== undefined) {
+        const status = refuseSearch;
+        refuseSearch = undefined;
+        return json(status, { errorMessages: ["Fictional search refusal."] });
+      }
+      // Jira's search API documents "up to 5 issue properties" per request.
+      if (requestedProperties.length > 5)
+        return json(400, { errorMessages: ["A search can include at most 5 issue properties."] });
       return json(200, {
         issues: list.map((issue) => ({
           id: issue.id,
@@ -1081,6 +1090,9 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
     },
     loseNextEventAck: (eventId: string) => {
       loseEventAck = eventId;
+    },
+    refuseNextSearch: (status: number) => {
+      refuseSearch = status;
     },
     calls,
     validatorPayloads,

@@ -137,9 +137,9 @@ Live installation, consent and grants on the judged build are pending live proof
 
 ## Privacy, terms and support
 
-- Privacy policy: [OWNER: public HTTPS policy URL]
-- End-user terms: [OWNER: public HTTPS terms URL]
-- Support: [OWNER: support URL or email]
+- Privacy policy: https://ridwannurudeen.github.io/containment-legal/privacy
+- End-user terms: https://ridwannurudeen.github.io/containment-legal/terms
+- Support: https://ridwannurudeen.github.io/containment-legal/
 
 Draft policy and terms text is kept in `docs/privacy-policy-draft.md` and `docs/terms-draft.md`; those drafts are not publication-ready and carry owner fields.
 
