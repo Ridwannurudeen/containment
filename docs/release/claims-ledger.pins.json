@@ -1,5 +1,5 @@
 {
-  "pin": "755363d",
+  "pin": "9e5140f",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|416": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -365,7 +365,7 @@
     "still conforms|forge/ui/src/reply-shapes.ts|97": "403084d803a58548c8df6330239f23a198d0de196276ef842b5eb01dc695b0db",
     "storagePendingMessage|forge/src/index.ts|675-676": "617c2c4557dc36147b40d5ae4d0067e707ae2d9f340cdc62d9303ac8ac62d9e6",
     "supplies the native skill and MCP discovery metadata|docs/release/manifest-truth.md|11": "fb45acaa0a37bcd2f71a833a2dcb162dbc4de5ad86c7f28724a263aa779ccd35",
-    "sweepReleasedLots|forge/src/release-sweep.ts|63-131": "bc559128a50af6ce414416e86f28bf48fd7cd71ecfbc5c2b546f11b87e08c19b",
+    "sweepReleasedLots|forge/src/release-sweep.ts|63-127": "7c1744bbe9fe2ecdfd7ed9e4e63cf083d191ce52f08e917ef8433c64420616f6",
     "test:lifecycle|forge/package.json|10-11": "86fd1005d52d64e0658bbbeefb7f7a9e93d0099d14473b0b6323e324b1bb39a0",
     "the Teamwork Graph probe waits for a ready sample in Jira records mode|forge/test/admin-ui.test.ts|2970": "959b32a2bdeecfc859fad95e78fb718a7944e3c029770bd295cf34d3aa044320",
     "the canonical hero correction reads as one decision summary built from its record|forge/ui/test/decision-delta.test.tsx|160": "5180528f9b29c54ff3eb35055e13baceda9cc02f5b886bb0d0ee988fea2ff417",
