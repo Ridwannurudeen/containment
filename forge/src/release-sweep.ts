@@ -17,12 +17,13 @@ export const RELEASE_SWEEP_BUDGET_MS = 8_000;
 const RELEASE_SWEEP_SCAN_LIMIT = 100;
 
 /**
- * Stated clock and commit skew allowance. A verifiedRelease matches a Jira
- * changelog entry when its stored transition time (enteredAt when a guard
- * stored one, otherwise its own recorded time) is within this window of the
- * entry. A revision mark or correction whose pre-write time is within this
- * window of the verified time and the entry is treated as raced with the
- * transition (the tie rule).
+ * Stated clock and commit skew allowance. A verifiedRelease whose enteredAt
+ * was stored by the issue-update guard matches only that exact Jira changelog
+ * entry time. A validator record without enteredAt matches when its own
+ * recorded time is within this window of the entry and its hold generation is
+ * still the current one. A revision mark or correction whose pre-write time
+ * is within this window of the verified time and the entry is treated as raced
+ * with the transition (the tie rule).
  */
 export const RELEASE_ENTRY_SKEW_MS = 120_000;
 
@@ -71,13 +72,17 @@ function rateLimited(error: unknown): boolean {
  * reversible review flag (label RELEASE_REVIEW_LABEL plus one comment) and
  * leaves the decision to a person.
  *
- * An entry before asfound-verified-since is never flagged automatically. An
- * entry at or after it is confirmed only by a bound verifiedRelease record;
- * otherwise it is flagged for review. A read error, SQL error or other throw
- * skips that lot for this run without any Jira write, and the failure is
- * rethrown after the run's state is saved. Flagged and confirmed lots are not
- * re-read every pass: entries are rechecked hourly at most, and a real status
- * change into a release status clears the lot's decision.
+ * An entry before asfound-verified-since is not flagged automatically when
+ * Jira's changelog gives its entry time. An entry at or after it is confirmed
+ * only by a verifiedRelease record the issue-update guard bound to that exact
+ * entry time, or by a validator record within RELEASE_ENTRY_SKEW_MS that
+ * matches the current hold generation; otherwise it is flagged for review. An
+ * entry time that cannot be read is flagged once for review. A read error, SQL
+ * error or other throw skips that lot for this run without any Jira write, and
+ * the failure is rethrown after the run's state is saved. Flagged and confirmed lots are not
+ * re-read every pass: entries are rechecked hourly at most. A real status
+ * change into a release status, or a recheck that finds the lot out of
+ * release, clears the lot's decision.
  */
 export async function sweepReleasedLots(dependencies: {
   db: ReleaseSweepStore;
@@ -134,16 +139,23 @@ export async function sweepReleasedLots(dependencies: {
 
   const examineLot = async (id: string): Promise<void> => {
     const issue = await jira.issue(id);
+    if (issue.id !== id || issue.fields.project.id !== settings!.projectId)
+      return;
     if (
-      issue.id !== id ||
-      issue.fields.project.id !== settings!.projectId ||
       !isReleaseStatus(
         settings!,
         issue.fields.status.name,
         issue.fields.status.id,
       )
-    )
+    ) {
+      // Out of release: drop the old decision so it cannot hide a later entry.
+      if (state.confirmed[id] || state.flagged[id]) {
+        delete state.confirmed[id];
+        delete state.flagged[id];
+        decisionsChanged = true;
+      }
       return;
+    }
     const entry = await jira.previousStatusChange(id);
     const enteredAt = entry?.at;
     if (typeof enteredAt !== "number" || !Number.isFinite(enteredAt)) {

@@ -1023,9 +1023,15 @@ function buildWorld(
   const reconcile = async (): Promise<void> => {
     let failure: unknown;
     let failed = false;
+    let moreWork = true;
     for (const step of [
-      () => service.reconcile(SITE),
-      () => containment.reconcileReleases(SITE, (key) => `/lab/${key}`),
+      async () => {
+        moreWork =
+          (await containment.reconcileReleases(SITE, (key) => `/lab/${key}`)) !== false;
+      },
+      async () => {
+        if (moreWork) await service.reconcile(SITE);
+      },
       () => sweep(),
     ]) {
       try {

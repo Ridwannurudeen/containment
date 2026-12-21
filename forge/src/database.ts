@@ -881,7 +881,7 @@ export class Database {
     private readonly options: {
       deferSchema?: boolean;
       invocationId?: () => string;
-      /** The long-lived invocation database can trust the schema version row on warm invocations. */
+      /** Scheduled jobs only: trust the schema version row without reading the migration names. */
       fastSchema?: boolean;
       codeVersion?: () => string;
     } = {},
@@ -1792,7 +1792,9 @@ export class Database {
 
   /**
    * One statement reads the SQL inputs the calibration reconcile depends on
-   * plus the last converged stamp, and hashes them for change detection.
+   * plus the last converged stamp, and hashes them for change detection. Only
+   * the release sweep's own row is left out: the calibration reconcile never
+   * reads it, and the sweep rewrites it after most ticks.
    */
   async reconcileProbe(site: string): Promise<{
     fingerprint: string;
@@ -1826,7 +1828,7 @@ export class Database {
          FROM asfound_checks WHERE site_id = ?
        UNION ALL
        SELECT 'containment', lot_issue_id, '', state_json, '', '', '', ''
-         FROM asfound_containment WHERE site_id = ?
+         FROM asfound_containment WHERE site_id = ? AND lot_issue_id <> ?
        UNION ALL
        SELECT 'run', issue_id, run_hash, '', comment_id, posting_state, '', ''
          FROM asfound_runs WHERE site_id = ?
@@ -1859,7 +1861,9 @@ export class Database {
          FROM asfound_schema`,
       [
         site, RECONCILE_STAMP,
-        site, site, site, site, site, site, site, site, site, site, site, site, site, site,
+        site, site, site, site,
+        site, releaseSweepKey(),
+        site, site, site, site, site, site, site, site, site,
       ],
     );
     const norm = (value: unknown) =>

@@ -397,10 +397,11 @@ export interface ContainmentRecord {
   /**
    * The transition into a release status that Containment checked for this
    * lot: the evidence it verified, when it recorded the check, and the hold
-   * generation then in effect ("" when the lot had no hold row). The
-   * scheduled sweep matches it to the Jira changelog entry time within
-   * RELEASE_ENTRY_SKEW_MS, and a guard pass over a real issue-update event also
-   * stores the entry time it covered; a stale record never covers a later entry.
+   * generation then in effect ("" when the lot had no hold row). A guard pass
+   * over a real issue-update event also stores the entry time it covered, and
+   * the scheduled sweep then matches only that exact Jira changelog entry time.
+   * Without a stored entry time the sweep matches the recorded time within
+   * RELEASE_ENTRY_SKEW_MS, and only for the current hold generation.
    */
   verifiedRelease?: {
     hash: string;

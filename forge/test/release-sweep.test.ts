@@ -1109,6 +1109,33 @@ test("a reviewed flag on an unreadable entry time is not re-raised", async () =>
   );
 });
 
+test("N1: a lot seen out of release loses its unreadable-time decision, so a second lost event is flagged again", async () => {
+  const f = fixture();
+  const issue = f.issues.get(f.lot.issueId!)!;
+  f.faults.hideHistoryTimes = true;
+  f.commitStatus(issue.id, "42", "Done");
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), true);
+  assert.ok(f.sweepState().flagged[issue.id], "the first bypass is flagged");
+
+  // A person reviews it and moves it out of release; the hourly recheck sees that.
+  issue.fields.labels = issue.fields.labels.filter((label) => label !== REVIEW_LABEL);
+  f.commitStatus(issue.id, "41", "Held");
+  ageDecision(f, "flagged", issue.id);
+  const before = f.calls.length;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(f.sweepState().flagged[issue.id], undefined);
+  assert.equal(f.sweepState().confirmed[issue.id], undefined);
+  assert.deepEqual(writesSince(f, before), [], "leaving release writes nothing to Jira");
+
+  // It returns to release, that event is lost too and the time is still unreadable.
+  f.commitStatus(issue.id, "42", "Done");
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Done");
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), true);
+  assert.equal(f.reviewComments(issue.id).length, 1);
+});
+
 test("M4: the sweep returns before any read under 2 s left and caps its slice at 20 s from started", async (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   try {
@@ -1224,7 +1251,7 @@ test("M4: scheduled reconcile passes its start time to the sweep", async (contex
         },
       } as never,
       prepareStorage: async () => {},
-      containment: { reconcileReleases: async () => {} },
+      containment: { reconcileReleases: async () => undefined },
       jira: {} as never,
       service: {
         async reconcile() {

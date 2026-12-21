@@ -50,8 +50,9 @@ const VERIFIED_SINCE_KEY = "asfound-verified-since";
 
 /**
  * One containment row records the first run time of this build. A release
- * whose entry is at or after this time needs a verifiedRelease record bound
- * to that entry; an earlier entry is never flagged automatically.
+ * whose entry is at or after this time needs a verifiedRelease record that
+ * matches that entry; an earlier entry is not flagged automatically when
+ * Jira's changelog gives its entry time.
  */
 export const verifiedSinceKey = () => VERIFIED_SINCE_KEY;
 

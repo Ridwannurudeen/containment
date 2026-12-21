@@ -854,6 +854,16 @@ test("Forge SQL and Forge API error classes map to fixed sentences with the clas
   });
 });
 
+test("the interactive database in index.ts keeps the options the cold counts are pinned with", () => {
+  const source = readFileSync(new URL("../../../src/index.ts", import.meta.url), "utf8");
+  assert.ok(
+    source.includes(
+      "const db = new Database(undefined, undefined, { deferSchema: true, invocationId });",
+    ),
+  );
+  assert.match(source, /createLabResolver\(\{\n  db,\n  readDb: db\.readOnly\(\),/);
+});
+
 test("one cold production-configured panelSnapshot stays pinned to 35 SQL and 30 Jira calls", async (t) => {
   const w = await coldWorld();
   const records = await w.db.listRecords(SITE);
@@ -1025,9 +1035,9 @@ test("a cold thermal sample without saved onsets stays pinned to 12 SQL on Lab a
     await prepareAndConfigure(w);
     await createSampleFully(w, "thermal");
     const saved = w.sql.db
-      .prepare("SELECT COUNT(*) AS count FROM asfound_containment")
+      .prepare("SELECT COUNT(*) AS count FROM asfound_containment WHERE lot_issue_id <> 'asfound-evidence-revision'")
       .get() as { count: number };
-    assert.equal(saved.count, 0, "the thermal sample has no saved containment rows");
+    assert.equal(saved.count, 0, "the thermal sample has no saved containment rows besides the revision mark");
     return w;
   };
   const labWorld = await thermalWorld();

@@ -99,6 +99,7 @@ async function reconcileTick(
     db,
     prepareStorage: (feature) => storage.ensureSchema(feature),
     containment,
+    jira: world.appJira,
     service,
     labPath: (projectKey) => `/jira/software/projects/${projectKey}/apps/a/e`,
   });
@@ -133,23 +134,28 @@ async function privacyRun(
   return { result, statements: world.sql.statements, reports };
 }
 
-test("scheduled reconcile idle tick uses at most three SQL statements", async (t) => {
+test("scheduled reconcile idle tick uses five SQL statements after a first tick of eight", async (t) => {
   const world = await configuredWorld();
   try {
     const first = await reconcileTick(world, 1);
     assert.deepEqual(first.reply, { statusCode: 204 });
-    assert.ok(
-      first.statements <= 3,
-      `idle reconcile tick used ${first.statements} SQL statements, above 3`,
+    assert.equal(
+      first.statements,
+      8,
+      "the first tick also writes the sweep's verified-since mark",
     );
     const second = await reconcileTick(world, 2);
     assert.deepEqual(second.reply, { statusCode: 204 });
-    assert.ok(
-      second.statements <= 3,
-      `second idle reconcile tick used ${second.statements} SQL statements, above 3`,
+    assert.equal(
+      second.statements,
+      5,
+      "an idle tick makes 3 reconcile statements and 2 sweep statements",
     );
+    const third = await reconcileTick(world, 3);
+    assert.deepEqual(third.reply, { statusCode: 204 });
+    assert.equal(third.statements, 5);
     t.diagnostic(
-      `idle reconcile SQL per tick ${first.statements} (before 11); per day per install ${first.statements * 288} (before ${11 * 288})`,
+      `idle reconcile SQL per tick ${second.statements} (before 11), first tick ${first.statements}; per day per install ${second.statements * 288} (before ${11 * 288})`,
     );
   } finally {
     world.close();
@@ -189,6 +195,127 @@ test("scheduled reconcile tick with one open hold does full work once then at mo
       `one open hold reconcile SQL tick 1 ${first.statements} (before 141), settle tick ${second.statements}, steady tick ${third.statements} (before 135)`,
     );
   } finally {
+    world.close();
+  }
+});
+
+/** Adds tracked lots (containment rows with a Jira work item) that are outside any release status. */
+async function addTrackedLots(world: World, count: number): Promise<string[]> {
+  const records = await world.db.listRecords(SITE);
+  const lot = records.find(
+    (entry) => entry.record.kind === "lot" && entry.issueId,
+  )!;
+  const source = world.issues.get(lot.issueId!)!;
+  const ids: string[] = [];
+  for (let index = 0; index < count; index++) {
+    const id = String(90001 + index);
+    world.issues.set(id, {
+      ...source,
+      id,
+      key: `TRACKED-${index}`,
+      fields: {
+        ...structuredClone(source.fields),
+        status: { id: "1", name: "To Do" },
+        labels: [],
+        issuelinks: [],
+      },
+      _comments: [],
+      _props: new Map(),
+    });
+    await world.db.putContainment(SITE, {
+      version: 1,
+      lotId: `TRACKED-${index}`,
+      lotIssueId: id,
+    });
+    ids.push(id);
+  }
+  return ids;
+}
+
+test("the release sweep's own cursor writes do not defeat the reconcile skip with 16 lots outside release", async (t) => {
+  const world = await configuredWorld();
+  try {
+    await createSample(world);
+    const ids = await addTrackedLots(world, 12);
+    const cursor = async () =>
+      (await world.db.getReleaseSweepRecord(SITE)).state.cursor;
+    const statements: number[] = [];
+    const cursors: string[] = [];
+    for (let tick = 1; tick <= 8; tick++) {
+      const run = await reconcileTick(world, tick);
+      assert.deepEqual(run.reply, { statusCode: 204 });
+      statements.push(run.statements);
+      cursors.push(await cursor());
+    }
+    assert.ok(statements[0] > 10 && statements[1] > 10, "the first two ticks do full work");
+    assert.ok(new Set(cursors.slice(2)).size > 1, "the sweep cursor keeps moving");
+    for (const [index, count] of statements.slice(2).entries())
+      assert.ok(
+        count <= 10,
+        `tick ${index + 3} with 16 lots outside release used ${count} SQL statements, above 10`,
+      );
+    // Only the sweep's own row is left out: a changed lot row still forces full work.
+    await world.db.putContainment(SITE, {
+      version: 1,
+      lotId: "TRACKED-0-CHANGED",
+      lotIssueId: ids[0],
+    });
+    const changed = await reconcileTick(world, 9);
+    assert.ok(
+      changed.statements > 10,
+      `a changed lot row must run the full work; used ${changed.statements}`,
+    );
+    const settled = await reconcileTick(world, 10);
+    assert.ok(settled.statements <= 10, `settled tick used ${settled.statements}`);
+    t.diagnostic(
+      `16 lots outside release reconcile SQL ticks ${statements.join(", ")}; changed lot row ${changed.statements}; settled ${settled.statements}`,
+    );
+  } finally {
+    world.close();
+  }
+});
+
+test("the release sweep flags a bypass during a run that skips the calibration work, with only a label and a comment", async (t) => {
+  const world = await configuredWorld();
+  const readRecord = Database.prototype.getReleaseSweepRecord;
+  try {
+    await createSample(world);
+    for (let tick = 1; tick <= 3; tick++) await reconcileTick(world, tick);
+    const records = await world.db.listRecords(SITE);
+    const lot = records.find(
+      (entry) => entry.record.kind === "lot" && entry.issueId,
+    )!;
+    const issue = world.issues.get(lot.issueId!)!;
+    // The bypass lands after the skip decision, so only the sweep can see it.
+    Database.prototype.getReleaseSweepRecord = async function (
+      this: Database,
+      site: string,
+    ) {
+      issue.fields.status = { id: "3", name: "Done" };
+      return readRecord.call(this, site);
+    };
+    const calls = world.calls.length;
+    const comments = issue._comments.length;
+    const run = await reconcileTick(world, 4);
+    assert.deepEqual(run.reply, { statusCode: 204 });
+    assert.ok(
+      run.statements <= 12,
+      `the calibration work was not skipped; used ${run.statements} SQL statements`,
+    );
+    assert.equal(issue.fields.labels.includes("asfound-release-review"), true);
+    assert.equal(issue._comments.length, comments + 1);
+    assert.equal(issue.fields.status.name, "Done", "the sweep never moves a lot");
+    const writes = world.calls
+      .slice(calls)
+      .filter((call) => call.method !== "GET" && !call.path.startsWith("/rest/api/3/search"))
+      .map((call) => `${call.method} ${call.path.split("?")[0]}`);
+    assert.deepEqual(writes, [
+      `POST /rest/api/3/issue/${issue.id}/comment`,
+      `PUT /rest/api/3/issue/${issue.id}`,
+    ]);
+    t.diagnostic(`bypass flagged during a skipped run, reconcile SQL ${run.statements}`);
+  } finally {
+    Database.prototype.getReleaseSweepRecord = readRecord;
     world.close();
   }
 });

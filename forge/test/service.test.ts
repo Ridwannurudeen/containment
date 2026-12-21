@@ -34,11 +34,12 @@ import {
   type ContainmentRecord,
 } from "../src/containment.ts";
 import { authorizeLabRead, EvidenceUnavailable } from "../src/read-auth.ts";
-import { createAdminResolver, createIssueUpdated, createLabResolver, createReconcile, createReleaseValidator, type InvestigationPreview } from "../src/index.ts";
+import { createAdminResolver, createIssueUpdated, createLabResolver, createReconcile, createReleaseValidator, reconcile, type InvestigationPreview } from "../src/index.ts";
 import { createAmendmentPreview, type AmendmentComparison } from "../src/amend.ts";
 import { createAgentActions } from "../src/actions.ts";
 import { onsetKey } from "../src/onset-key.ts";
 import {
+  Database,
   StoragePendingError,
   type MappedRecord,
   type ReleaseGuard,
@@ -2978,7 +2979,111 @@ test("reconcile stops starting new calibrations after its 12 s time budget", asy
   assert.deepEqual(runs, [calibrations[0].issueId]);
 });
 
-test("scheduled reconcile runs service work first, then pending release guards, then the sweep even when the guards fail", async () => {
+test("scheduled reconcile counts storage preparation and pending release guards against its 12 s budget", async (context) => {
+  const { db } = await fixture();
+  const records = await db.listRecords(SITE);
+  const calibrations = records.filter(
+    (entry) => entry.record.kind === "calibration" && entry.issueId,
+  );
+  assert.ok(calibrations.length > 0);
+  const runtime = {
+    aaid: "scheduled-reconcile",
+    appContext: {
+      appId: "fictional-app",
+      environmentId: "fictional-environment",
+      installationId: "fictional-installation",
+      invocationId: "scheduled-reconcile",
+      installation: { contexts: [{ cloudId: SITE }] },
+    },
+    lambdaContext: {},
+  };
+  const previous = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "__forge_runtime__",
+  );
+  Object.defineProperty(globalThis, "__forge_runtime__", {
+    configurable: true,
+    value: runtime,
+  });
+  context.after(() => {
+    if (previous)
+      Object.defineProperty(globalThis, "__forge_runtime__", previous);
+    else Reflect.deleteProperty(globalThis, "__forge_runtime__");
+  });
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  context.mock.method(Database.prototype, "ensureSchema", async (feature?: string) => {
+    if (feature === undefined) context.mock.timers.tick(5_000);
+  });
+  context.mock.method(ContainmentService.prototype, "reconcileReleases", async () => {
+    context.mock.timers.tick(7_001);
+  });
+  context.mock.method(Database.prototype, "getReleaseSweepRecord", async () => ({
+    state: { cursor: "", confirmed: {}, flagged: {} },
+  }));
+  context.mock.method(Database.prototype, "getSettings", async () => undefined);
+  context.mock.method(Database.prototype, "reconcileProbe", async () =>
+    assert.fail("The probe must not run once the budget is spent."),
+  );
+  context.mock.method(Database.prototype, "listRecords", async () => records);
+  const runs: string[] = [];
+  context.mock.method(LabService.prototype, "run", async (_site: string, issueId: string) => {
+    runs.push(issueId);
+    return undefined;
+  });
+  assert.deepEqual(await reconcile({}, { cloudId: SITE }), { statusCode: 204 });
+  assert.deepEqual(runs, []);
+  context.mock.timers.reset();
+});
+
+test("reconcile counts its own probe and Jira change reads against the 12 s budget", async (context) => {
+  const { db, service } = await fixture();
+  const probing = db as typeof db &
+    Partial<Pick<Database, "reconcileProbe" | "saveReconcileStamp">>;
+  let probeMs = 12_001;
+  let jiraMs = 0;
+  const saved: (string | null)[] = [];
+  probing.reconcileProbe = async () => {
+    context.mock.timers.tick(probeMs);
+    return {
+      fingerprint: "f",
+      stamp: undefined,
+      issueIds: ["1"],
+      calibrationIssueIds: [],
+    };
+  };
+  probing.saveReconcileStamp = async (_site, stamp) => {
+    saved.push(stamp);
+  };
+  const reader = (service as unknown as { jira: Jira }).jira;
+  context.mock.method(reader, "issue", async () => {
+    context.mock.timers.tick(jiraMs);
+    return {} as never;
+  });
+  const runs: string[] = [];
+  context.mock.method(
+    service as unknown as { runWork(site: string, issueId: string): Promise<undefined> },
+    "runWork",
+    async (_site: string, issueId: string) => {
+      runs.push(issueId);
+      return undefined;
+    },
+  );
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  await service.reconcile(SITE);
+  assert.deepEqual(runs, [], "a slow probe leaves no budget for a calibration");
+  probeMs = 0;
+  jiraMs = 12_001;
+  await service.reconcile(SITE);
+  assert.deepEqual(runs, [], "slow Jira change reads leave no budget for a calibration");
+  assert.deepEqual(saved, [], "an unfinished tick saves no stamp");
+  jiraMs = 0;
+  await service.reconcile(SITE);
+  context.mock.timers.reset();
+  assert.ok(runs.length > 0, "a fast probe leaves the budget to the calibrations");
+  assert.equal(saved.length, 1, "a finished tick saves its stamp");
+});
+
+test("scheduled reconcile runs pending release guards first, then service work, then the sweep even when the guards fail", async () => {
   const order: string[] = [];
   const reconcile = createReconcile({
     appContext: () => ({}) as never,
@@ -3011,7 +3116,48 @@ test("scheduled reconcile runs service work first, then pending release guards, 
     reconcile({}, { cloudId: SITE }),
     /persistent guard failure/,
   );
-  assert.deepEqual(order, ["service", "guards", "sweep"]);
+  assert.deepEqual(order, ["guards", "service", "sweep"]);
+});
+
+test("scheduled reconcile always runs the guards and the sweep when there is no calibration work, and a service failure does not skip the sweep", async () => {
+  const order: string[] = [];
+  const make = (moreWork: boolean) =>
+    createReconcile({
+      appContext: () => ({}) as never,
+      db: {
+        ensureSchema: async () => {},
+        getReleaseSweepRecord: async () => {
+          order.push("sweep");
+          return {
+            state: { cursor: "", confirmed: {}, flagged: {} },
+          };
+        },
+        getSettings: async () => undefined,
+      } as never,
+      prepareStorage: async () => {},
+      containment: {
+        reconcileReleases: async () => {
+          order.push("guards");
+          return moreWork;
+        },
+      },
+      jira: {} as never,
+      service: {
+        reconcile: async () => {
+          order.push("service");
+          throw new Error("persistent service failure");
+        },
+      },
+      labPath: () => "/lab",
+    });
+  assert.deepEqual(await make(false)({}, { cloudId: SITE }), { statusCode: 204 });
+  assert.deepEqual(order, ["guards", "sweep"]);
+  order.length = 0;
+  await assert.rejects(
+    make(true)({}, { cloudId: SITE }),
+    /persistent service failure/,
+  );
+  assert.deepEqual(order, ["guards", "service", "sweep"]);
 });
 
 test("reconcile swallows a pending cases storage preparation and rethrows a real cases preparation error", async () => {
@@ -3033,7 +3179,7 @@ test("reconcile swallows a pending cases storage preparation and rethrows a real
         prepared.push(feature);
         throw preparationError;
       },
-      containment: { reconcileReleases: async () => {} },
+      containment: { reconcileReleases: async () => undefined },
       jira: {} as never,
       service: { reconcile: async () => {} },
       labPath: () => "/lab",

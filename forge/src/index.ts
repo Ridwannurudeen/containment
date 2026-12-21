@@ -1380,7 +1380,9 @@ export function createLabResolver(dependencies: LabDependencies) {
 }
 
 const invocationId = () => runtimeContext().invocationId;
-const db = new Database(undefined, undefined, {
+const db = new Database(undefined, undefined, { deferSchema: true, invocationId });
+// Scheduled jobs only: the fast schema check would add a statement to cold panel and Lab reads.
+const jobDb = new Database(undefined, undefined, {
   deferSchema: true,
   invocationId,
   fastSchema: true,
@@ -1403,10 +1405,14 @@ const user = new Jira((path, options) =>
 );
 const service = new LabService(db, jira);
 const privacy = createPrivacyHandler({
-  database: db, jira, prepareStorage: () => storagePreparation.ensureSchema("privacy"),
+  database: jobDb, jira, prepareStorage: () => storagePreparation.ensureSchema("privacy"),
 });
 const releaseIntake = db.releaseGuardIntake();
 const containment = new ContainmentService(db, jira, service, releaseIntake);
+const jobService = new LabService(jobDb, jira);
+const jobContainment = new ContainmentService(
+  jobDb, jira, jobService, jobDb.releaseGuardIntake(),
+);
 const workflows = new WorkflowSetup((path, options) =>
   sdkCall(() => api.asUser().requestJira(assumeTrustedRoute(path), options)),
 );
@@ -1874,10 +1880,10 @@ export function createReconcile(dependencies: {
 
 export const reconcile = createReconcile({
   appContext: getAppContext,
-  db,
+  db: jobDb,
   prepareStorage: (feature) => storagePreparation.ensureSchema(feature),
-  containment,
+  containment: jobContainment,
   jira,
-  service,
+  service: jobService,
   labPath,
 });
