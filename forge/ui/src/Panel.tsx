@@ -1390,7 +1390,6 @@ export function Panel({
   attachRecord,
   impact,
   onLotAction,
-  hideEscalation,
 }: {
   data: PanelData;
   openIssue(key: string): void;
@@ -1417,8 +1416,6 @@ export function Panel({
   };
   /** Hold, approve or clear one source calibration's hold from the lot's own panel. */
   onLotAction?(action: LotAction, calibrationIssueId: string): void;
-  /** ReleaseBlockers already shows the council escalation sentence. */
-  hideEscalation?: boolean;
 }) {
   const historyTitle = useId();
   const reasonId = useId();
@@ -1520,20 +1517,9 @@ export function Panel({
     const source = lot.sources.find((entry) => entry.heldSource);
     // Observed from the lot issue's current Jira status, by name or by stored status id.
     const released = isReleaseStatus(data.settings, lot.status, lot.statusId);
-    const staleSources = lot.sources.filter((entry) =>
-      reviewGuidance({
-        released,
-        flagged: entry.readings.length > 0 && !entry.clearable,
-        evidence: entry.approval === "stale" ? "stale" : "current",
-        signed: entry.priorApproval === true,
-        approved: entry.approval === "current",
-        markerMismatch: entry.markerMismatch === true,
-      }).escalate,
-    );
     const restricted = lot.revision === undefined ||
       lot.releaseBlocked === undefined ||
       lot.sources.some(({ readingsUnavailable, approval }) => readingsUnavailable || approval === undefined);
-    const escalating = staleSources.length > 0;
     // Missing or hidden sources leave a released lot's complete approval state unknown.
     const unknownReview = released && restricted;
     const review = released
@@ -1563,7 +1549,7 @@ export function Panel({
         "Second-person approval is current for the held source calibration.",
       stale: staleGuidance,
       repair: lot.blocked
-        ? "Containment actions on this lot are blocked. Repair the Jira hold from the source calibration."
+        ? undefined
         : actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
           ? "The Jira hold needs repair. Use Repair hold below."
           : "The Jira hold needs repair. Open the source calibration and use Repair hold.",
@@ -1613,19 +1599,10 @@ export function Panel({
               </p>
             </section>
           )}
-          {escalating && !unknownReview && !hideEscalation && (
-            <section className="advisory" role="note" data-state="released-stale">
-              <p>{RELEASE_ESCALATION}</p>
-              <p className="muted">
-                {staleSources.length === 1 ? "Source needing action: " : "Sources needing action: "}
-                {staleSources.map((entry) => entry.calibrationId).join(", ")}.
-              </p>
-            </section>
-          )}
           {lot.fictionalHolder && (
             <p>Held by the fictional sample technician.</p>
           )}
-          {(lot.approval !== "none" || (!lot.releaseBlocked && !lot.held)) && <p>{approval}</p>}
+          {approval && (lot.approval !== "none" || (!lot.releaseBlocked && !lot.held)) && <p>{approval}</p>}
           {lot.releaseBlocked !== undefined && (
             <p className="gate">
               {released
@@ -1689,9 +1666,7 @@ export function Panel({
                 awaiting: "A different person needs to approve this source.",
                 current: "Current approval covers this source.",
                 stale: "Review this source again. Its hold or approval is for older evidence.",
-                repair: lot.blocked
-                  ? "Containment actions on this lot are blocked. Repair this hold from the source calibration."
-                  : "Repair this source's hold before approval.",
+                repair: lot.blocked ? "" : "Repair this source's hold before approval.",
                 "resume-approval": actionable
                   ? "Use Approve release to finish."
                   : "Open this source and use Approve release to finish.",

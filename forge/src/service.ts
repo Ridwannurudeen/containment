@@ -2143,7 +2143,7 @@ export class LabService {
       const blocked = !validLot
         ? "The hold or work item does not match this lot. Verify its Containment mapping before changing it."
         : state?.releaseCheck
-          ? "A workflow protection check is unconfirmed. Verify the lot's workflow protection before changing it."
+          ? "A workflow protection check is unconfirmed. Review the fictional lot's history, then reset the fictional sample before changing this lot."
           : undefined;
       const actions = (
         hold: (typeof holds)[number] | undefined,

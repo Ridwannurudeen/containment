@@ -10,6 +10,7 @@ import type { Client } from "../src/client.ts";
 import type { ImpactRecordData } from "../src/impact-record.ts";
 import { uncertaintyNotes } from "../src/CaseImport.tsx";
 import { Panel, type PanelData } from "../src/Panel.tsx";
+import { ReleaseBlockers } from "../src/ReleaseBlockers.tsx";
 import { labReplies } from "../src/lab-replies.ts";
 import { decodeReply, PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError } from "../src/platform-reply.ts";
 
@@ -808,17 +809,24 @@ for (const [action, verb, confirmation] of [
   });
 }
 
-test("a released lot whose only stale source no longer flags it does not escalate in the lot panel", () => {
+test("a released lot whose only stale source no longer flags it does not escalate in the App lot view", () => {
   const done = data();
   const lot = done.lotContext!;
   done.settings.releaseStatus = "Done";
   Object.assign(lot, { status: "Done", approval: "stale", revision: "a".repeat(64), releaseBlocked: true, holdRenewalAvailable: true });
   const [source] = lot.sources;
   Object.assign(source, { approval: "stale", hash: undefined, clearable: true, readings: [], approvedSource: false });
-  const view = render(<Panel data={done} openIssue={() => {}} onLotAction={() => {}} />);
+  const view = render(
+    <>
+      <ReleaseBlockers lot={lot} released />
+      <Panel data={done} openIssue={() => {}} onLotAction={() => {}} />
+    </>,
+  );
   assert.ok(!view.container.querySelector('.advisory[data-state="released-stale"]'), "element is absent");
-  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality/);
+  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality|This lot is in a release status/);
   assert.match(view.container.textContent!, /no longer flags this lot/);
+  assert.equal((view.container.querySelector('[data-readiness]') as HTMLElement | null)?.dataset.readiness, "blocked");
+  assert.match(view.container.textContent!, /Clear the stale hold from CAL-/);
   assert.ok(view.getByRole("button", { name: `Clear stale hold from ${source.calibrationId} on lot GP-26Q4` }));
 });
 

@@ -20,7 +20,7 @@ import type { MappedRecord } from "../../src/database.ts";
 import { SAMPLE_LABEL, commentBody, type JiraIssue } from "../../src/jira.ts";
 import { correctionKey, correctionOutboxKey } from "../../src/onset-key.ts";
 import { EvidenceUnavailable } from "../../src/read-auth.ts";
-import type { SiteSettings } from "../../src/records.ts";
+import { isReleaseStatus, type SiteSettings } from "../../src/records.ts";
 import {
   addCorrectionRecords,
   changedMeasurements,
@@ -38,6 +38,7 @@ import {
   type LabSnapshot,
 } from "../../src/service.ts";
 import { Panel, type PanelData } from "../src/Panel.tsx";
+import { lotApprovalUnknown, ReleaseBlockers } from "../src/ReleaseBlockers.tsx";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
 import { recordTime } from "../src/Reversal.tsx";
@@ -414,6 +415,24 @@ async function panelData(f: Fixture): Promise<PanelData> {
   const view = await f.containment.snapshot(SITE, f.failureIssueId, JUDGE);
   const panel = await f.service.panel(SITE, f.failureIssueId);
   return { ...panel, containment: view };
+}
+
+/** The App lot view: ReleaseBlockers beside the Panel, with App's unknown-approval masking. */
+function AppLot({ data }: { data: PanelData }) {
+  const lot = data.lotContext!;
+  const released = isReleaseStatus(data.settings, lot.status, lot.statusId);
+  return (
+    <>
+      <ReleaseBlockers lot={lot} released={released} />
+      <Panel
+        data={released && lotApprovalUnknown(lot)
+          ? { ...data, lotContext: { ...lot, releaseBlocked: undefined } }
+          : data}
+        openIssue={() => {}}
+        onLotAction={() => {}}
+      />
+    </>
+  );
 }
 
 /**
@@ -1626,6 +1645,14 @@ test("N4: a failed save preflight with a passing fallback validation still stage
 const RELEASE_ESCALATION =
   "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
 
+function lotEscalation(view: ReturnType<typeof render>, lotId: string): string {
+  const region = view.getByRole("region", { name: `Release readiness for lot ${lotId}` });
+  const sentence = Array.from(region.querySelectorAll("p"))
+    .find((p) => p.textContent?.includes("Escalate to Quality"));
+  assert.equal(sentence?.textContent, RELEASE_ESCALATION, `lot ${lotId} shows the council sentence`);
+  return region.textContent ?? "";
+}
+
 test("after approval, release to Done and a correction, both Jira panels show the escalation state", async () => {
   const hero = await runReleasedHero();
   const data = await panelData(hero.f);
@@ -1694,18 +1721,13 @@ test("after approval, release to Done and a correction, both Jira panels show th
     { readIssue: async (id: string) => hero.f.jira.issue(id), actor: JUDGE },
   );
   assert.equal(lotPanel.lotContext?.status, "Done");
-  const lotView = render(
-    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
-  );
-  const review = lotView.container.querySelector(
-    '.advisory[data-state="released-stale"]',
-  ) as HTMLElement | null;
-  assert.ok(review, "the lot panel shows the escalation review state");
-  const reviewText = review.textContent ?? "";
-  assert.equal(review.querySelector("p")?.textContent, RELEASE_ESCALATION);
-  assert.match(reviewText, /Source needing action: CAL-REF100G-NOV-FAILED\./);
-  assert.match(lotView.container.textContent ?? "", /Jira status Done\./);
+  const lotView = render(<AppLot data={lotPanel} />);
+  const reviewText = lotEscalation(lotView, "GP-26Q4");
+  assert.match(reviewText, /Repair the hold for CAL-REF100G-NOV-FAILED\. It covers older evidence\./);
+  assert.match(reviewText, /Jira status Done\./);
   assert.doesNotMatch(reviewText, /Renew the hold|before renewed approval|before release/);
+  assert.equal((lotView.container.textContent ?? "").match(/Escalate to Quality/g)?.length, 1);
+  assert.ok(!lotView.container.querySelector('.advisory[data-state="released-stale"]'));
   // Existing remediation controls remain available, and no action ran by itself.
   assert.ok(
     lotView.getByRole("button", {
@@ -1872,9 +1894,9 @@ test("a released lot with a withdrawable customer draft stops escalating once no
   assert.equal(source.approval, "stale");
   assert.equal(lotPanel.lotContext!.status, "Done");
   assert.equal(lotPanel.lotContext!.approval, "stale");
-  const lotView = render(<Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />);
+  const lotView = render(<AppLot data={lotPanel} />);
   assert.ok(!lotView.container.querySelector('.advisory[data-state="released-stale"]'), "element is absent");
-  assert.doesNotMatch(lotView.container.textContent ?? "", /Escalate to Quality/);
+  assert.doesNotMatch(lotView.container.textContent ?? "", /Escalate to Quality|This lot is in a release status/);
   assert.match(lotView.container.textContent ?? "", /no longer flags this lot/);
   assert.ok(lotView.getByRole("button", { name: `Clear stale hold from ${source.calibrationId} on lot GP-26Q2` }));
 });
@@ -1969,7 +1991,7 @@ test("a released, unflagged lot with no hold never escalates", async () => {
   assert.equal(lot.held, false);
   assert.equal(lot.sources.length, 0);
   assert.equal(lot.releaseBlocked, false);
-  const lotView = render(<Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />);
+  const lotView = render(<AppLot data={lotPanel} />);
   assert.ok(!lotView.container.querySelector('.advisory[data-state="released-stale"]'), "element is absent");
   assert.doesNotMatch(lotView.container.textContent ?? "", /Escalate to Quality|no longer flags/);
   assert.match(
@@ -2012,12 +2034,8 @@ test("a released lot flagged with no hold escalates on both panels and keeps the
     { readIssue: async (id: string) => f.jira.issue(id), actor: JUDGE },
   );
   assert.equal(lotPanel.lotContext!.status, "Done");
-  const lotView = render(<Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />);
-  const review = lotView.container.querySelector(
-    '.advisory[data-state="released-stale"]',
-  ) as HTMLElement | null;
-  assert.ok(review, "the lot panel shows the escalation review state");
-  assert.equal(review.querySelector("p")?.textContent, RELEASE_ESCALATION);
+  const lotView = render(<AppLot data={lotPanel} />);
+  lotEscalation(lotView, "GP-26Q4");
   assert.ok(lotView.getByRole("button", { name: /^Hold for .* on lot GP-26Q4$/ }));
   assert.equal(f.jiraWrites(), 0);
   assert.equal(f.dataWrites(), 0);
@@ -2055,12 +2073,9 @@ test("shipped flagged lots moved to Done with no hold escalate on the calibratio
       { readIssue: async (id: string) => f.jira.issue(id), actor: JUDGE },
     );
     assert.equal(lotPanel.lotContext!.status, "Done", lotId);
-    const lotView = render(<Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />);
-    const review = lotView.container.querySelector(
-      '.advisory[data-state="released-stale"]',
-    ) as HTMLElement | null;
-    assert.ok(review, `the lot panel escalates ${lotId}`);
-    assert.equal(review.querySelector("p")?.textContent, RELEASE_ESCALATION, lotId);
+    const lotView = render(<AppLot data={lotPanel} />);
+    lotEscalation(lotView, lotId);
+    assert.equal((lotView.container.textContent ?? "").match(/Escalate to Quality/g)?.length, 1, lotId);
     assert.ok(lotView.getByRole("button", { name: new RegExp(`^Hold for .* on lot ${lotId}$`) }), lotId);
     lotView.unmount();
   }
@@ -2174,6 +2189,43 @@ test("a blocked fixture lot hides lot actions and never points to a hidden butto
   assert.equal(lotView.queryByRole("button", { name: /^Repair hold for / }) === null, true);
   assert.doesNotMatch(text, /Use Repair hold below|Repair this source's hold before approval/);
   assert.match(text, /workflow protection check is unconfirmed/i);
+  assert.doesNotMatch(text, /Repair/);
+  lotView.unmount();
+
+  // Repairing the hold is accepted, but the unconfirmed check still blocks the lot.
+  const repaired = await f.containment.hold(
+    SITE,
+    f.failureIssueId,
+    "GP-26Q4",
+    reportBefore.hash,
+    JUDGE,
+    undefined,
+    initial.revision,
+  );
+  assert.equal(repaired.gate, "awaiting-approval");
+  const afterPanel = await f.service.panel(
+    SITE,
+    q4,
+    undefined,
+    undefined,
+    { readIssue: async (id: string) => f.jira.issue(id), actor: JUDGE },
+  );
+  assert.equal(afterPanel.lotContext!.blocked, lot.blocked, "the check stays unconfirmed after repair");
+  const afterBlocked = render(
+    <Panel data={afterPanel} openIssue={() => {}} onLotAction={() => assert.fail("blocked lot action")} />,
+  );
+  const blockedText = afterBlocked.container.textContent ?? "";
+  assert.match(blockedText, /workflow protection check is unconfirmed/i);
+  assert.match(blockedText, /reset the fictional sample/i);
+  assert.doesNotMatch(blockedText, /Repair/);
+  afterBlocked.unmount();
+
+  // The App lot view names the working remedy (reset) and never tells the user to repair.
+  const appView = render(<AppLot data={afterPanel} />);
+  const appText = appView.container.textContent ?? "";
+  assert.match(appText, /workflow protection check is unconfirmed/i);
+  assert.match(appText, /reset the fictional sample/i);
+  assert.doesNotMatch(appText, /Repair/);
 });
 
 test("removing the Jira hold label from a released, still-flagged corrected lot keeps the escalation on both panels", async () => {
@@ -2220,12 +2272,10 @@ test("removing the Jira hold label from a released, still-flagged corrected lot 
   );
   assert.equal(lotPanel.lotContext!.status, "Done");
   assert.equal(lotPanel.lotContext!.sources[0].readings.length, 8);
-  const lotView = render(
-    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
-  );
-  const review = lotView.container.querySelector('.advisory[data-state="released-stale"]') as HTMLElement | null;
-  assert.ok(review, "the lot panel keeps the escalation review state");
-  assert.equal(review.querySelector("p")?.textContent, RELEASE_ESCALATION);
+  const lotView = render(<AppLot data={lotPanel} />);
+  const reviewText = lotEscalation(lotView, "GP-26Q4");
+  assert.match(reviewText, new RegExp(`Repair the hold for ${lotPanel.lotContext!.sources[0].calibrationId}\\. It covers older evidence\\.`));
+  assert.equal((lotView.container.textContent ?? "").match(/Escalate to Quality/g)?.length, 1);
   assert.ok(
     lotView.getByRole("button", {
       name: `Repair hold for ${lotPanel.lotContext!.sources[0].calibrationId} on lot GP-26Q4`,
@@ -2291,10 +2341,9 @@ test("a damaged Jira hold marker on a released flagged lot escalates on both pan
     { readIssue: async (id: string) => f.jira.issue(id), actor: JUDGE },
   );
   assert.equal(lotPanel.lotContext!.sources[0].approval, "repair");
-  const lotView = render(<Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />);
-  const review = lotView.container.querySelector('.advisory[data-state="released-stale"]') as HTMLElement | null;
-  assert.ok(review, "the lot panel shows the escalation review state");
-  assert.equal(review.querySelector("p")?.textContent, RELEASE_ESCALATION);
+  const lotView = render(<AppLot data={lotPanel} />);
+  const reviewText = lotEscalation(lotView, "GP-26Q4");
+  assert.match(reviewText, new RegExp(`Repair the hold for ${lotPanel.lotContext!.sources[0].calibrationId} before approval\\.`));
   assert.match(lotView.container.textContent ?? "", /Use Repair hold below/);
   assert.ok(
     lotView.getByRole("button", {
@@ -2408,9 +2457,7 @@ test("an unreleased stale lot keeps release refusal and renewal guidance on both
     undefined,
     { readIssue: async (id: string) => hero.f.jira.issue(id), actor: JUDGE },
   );
-  const lotView = render(
-    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
-  );
+  const lotView = render(<AppLot data={lotPanel} />);
   assert.ok(!lotView.container.querySelector('.advisory[data-state="released-stale"]'));
   assert.doesNotMatch(lotView.container.textContent ?? "", /already in Done|Escalate to Quality/);
   assert.match(lotView.container.textContent ?? "", /Release requirements are outstanding\./);
@@ -2477,9 +2524,7 @@ test("a released lot with renewed valid approval receives no false escalation", 
     },
   );
   assert.equal(lotPanel.lotContext?.approval, "current");
-  const lotView = render(
-    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
-  );
+  const lotView = render(<AppLot data={lotPanel} />);
   assert.ok(!lotView.container.querySelector('.advisory[data-state="released-stale"]'));
   assert.doesNotMatch(lotView.container.textContent ?? "", /already in Done|Escalate to Quality/);
   assert.match(
@@ -2511,9 +2556,7 @@ test("restricted or missing evidence on a released stale lot shows an unknown st
   assert.equal(lot.approval, "stale");
   assert.equal(lot.sources.length, 1, "hidden sources are not listed");
   assert.equal(lot.sources[0].readingsUnavailable, true);
-  const lotView = render(
-    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
-  );
+  const lotView = render(<AppLot data={lotPanel} />);
   const unknown = lotView.container.querySelector(
     '.advisory[data-state="unknown"]',
   ) as HTMLElement | null;
@@ -2557,18 +2600,14 @@ test("multiple calibration causes on a released lot remain independently represe
     clearable: undefined,
   };
   lot.sources = [stale, current];
-  const view = render(
-    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
-  );
-  const review = view.container.querySelector(
-    '.advisory[data-state="released-stale"]',
-  ) as HTMLElement;
-  assert.ok(review);
-  assert.match(
-    review.textContent ?? "",
-    new RegExp(`Source needing action: ${stale.calibrationId}\\.`),
-  );
-  assert.doesNotMatch(review.textContent ?? "", /CAL-SECOND-CAUSE/);
+  const view = render(<AppLot data={lotPanel} />);
+  const reviewText = lotEscalation(view, "GP-26Q4");
+  assert.match(reviewText, new RegExp(`Repair the hold for ${stale.calibrationId}\\. It covers older evidence\\.`));
+  const items = within(view.getByRole("region", { name: "Release readiness for lot GP-26Q4" }))
+    .getAllByRole("listitem")
+    .map((item) => item.textContent ?? "");
+  assert.ok(items.some((item) => item.startsWith("Done: CAL-SECOND-CAUSE: current second-person approval covers the current evidence.")));
+  assert.equal((view.container.textContent ?? "").match(/Escalate to Quality/g)?.length, 1);
   const currentRegion = view.getByRole("region", { name: "Source calibration CAL-SECOND-CAUSE" });
   assert.match(currentRegion.textContent ?? "", /Current approval covers this source\./);
   assert.ok(!within(currentRegion).queryByRole("button", { name: /Repair hold|Approve release|Clear stale hold/ }));
@@ -2693,14 +2732,9 @@ test("exact restoration, hold replacement and renewed approval each produce the 
     { readIssue: async (id: string) => replacedHero.f.jira.issue(id), actor: JUDGE },
   );
   assert.equal(replacedPanel.lotContext?.approval, "awaiting");
-  const replacedLotView = render(
-    <Panel data={replacedPanel} openIssue={() => {}} onLotAction={() => {}} />,
-  );
-  const replacedReview = replacedLotView.container.querySelector(
-    '.advisory[data-state="released-stale"]',
-  ) as HTMLElement | null;
-  assert.ok(replacedReview, "the lot panel shows the escalation review state");
-  assert.equal(replacedReview.querySelector("p")?.textContent, RELEASE_ESCALATION);
+  const replacedLotView = render(<AppLot data={replacedPanel} />);
+  lotEscalation(replacedLotView, "GP-26Q4");
+  assert.equal((replacedLotView.container.textContent ?? "").match(/Escalate to Quality/g)?.length, 1);
   assert.match(
     replacedLotView.container.textContent ?? "",
     /The hold needs approval from a different person\./,
@@ -2751,12 +2785,10 @@ test("reading the escalation on both panels makes no Jira write and changes no s
     { readIssue: async (id: string) => hero.f.jira.issue(id), actor: JUDGE },
   );
   const view = render(<Panel data={data} openIssue={() => {}} />);
-  const lotView = render(
-    <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />,
-  );
+  const lotView = render(<AppLot data={lotPanel} />);
   assert.ok(view.container.querySelector(".decision-delta-escalation"));
   assert.ok(view.container.querySelector(".decision-escalation"));
-  assert.ok(lotView.container.querySelector('.advisory[data-state="released-stale"]'));
+  lotEscalation(lotView, "GP-26Q4");
   assert.equal(hero.f.jiraWrites(), 0, "no Jira write");
   assert.equal(hero.f.dataWrites(), writesBefore, "no stored data write");
   assert.deepEqual([...hero.f.states.entries()], statesBefore, "stored containment state is unchanged");
@@ -2802,10 +2834,8 @@ test("delayed or reordered Jira release events do not produce false claims", asy
     { readIssue: async (id: string) => hero.f.jira.issue(id), actor: JUDGE },
   );
   assert.equal(reorderedPanel.lotContext?.status, "Done");
-  const reorderedLotView = render(
-    <Panel data={reorderedPanel} openIssue={() => {}} onLotAction={() => {}} />,
-  );
-  assert.ok(reorderedLotView.container.querySelector('.advisory[data-state="released-stale"]'));
+  const reorderedLotView = render(<AppLot data={reorderedPanel} />);
+  lotEscalation(reorderedLotView, "GP-26Q4");
   reorderedLotView.unmount();
 
   // The release guard moves the item back: the next read observes that and stops escalating.
@@ -2831,8 +2861,7 @@ test("delayed or reordered Jira release events do not produce false claims", asy
     { readIssue: async (id: string) => hero.f.jira.issue(id), actor: JUDGE },
   );
   assert.equal(revertedPanel.lotContext?.status, "Held");
-  const revertedLotView = render(
-    <Panel data={revertedPanel} openIssue={() => {}} onLotAction={() => {}} />,
-  );
-  assert.ok(!revertedLotView.container.querySelector('.advisory[data-state="released-stale"]'));
+  const revertedLotView = render(<AppLot data={revertedPanel} />);
+  assert.doesNotMatch(revertedLotView.container.textContent ?? "", /Escalate to Quality/);
+  assert.doesNotMatch(revertedLotView.container.textContent ?? "", /This lot is in a release status/);
 });
