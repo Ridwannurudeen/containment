@@ -512,7 +512,7 @@ test("each deviation names what is still possible, the next action and what cann
       check: ({ recoveries: [recovery], headline }) => {
         assert.equal(recovery.title, "An onset is saved");
         assert.equal(headline, `Saved onset: An onset is saved. Next action: ${recovery.next}`);
-        assert.match(recovery.next, /^Open the failed calibration, then choose Propose restoring/);
+        assert.match(recovery.next, /^Open the failed calibration, then choose Propose unpinning onset/);
       } },
     { context: "lot-only", deviation: "different-onset", name: "onset needs re-approval without readings",
       build: () => lotOnly(snapshot("stale"), "stale", { onsetNeedsReapproval: true }), expected: ["different-onset"],
@@ -524,7 +524,7 @@ test("each deviation names what is still possible, the next action and what cann
       build: () => saveOnset(labOnly(snapshot()), MASS_V3_JULY_ONSET), expected: ["different-onset"],
       check: ({ recoveries: [recovery] }) => {
         assert.match(recovery.next, /^Continue the saved-onset exercise\./);
-        assert.match(recovery.next, /To return to the hero run instead, open the failed calibration, then choose Propose restoring/);
+        assert.match(recovery.next, /To return to the hero run instead, open the failed calibration, then choose Propose unpinning onset/);
       } },
     { context: "calibration", deviation: "newer-correction", name: "a later saved record",
       build: () => withRecords(snapshot("stale", true), hero(), correction([[other.id, other.value]])),
@@ -623,12 +623,12 @@ test("the saved-onset exercise continues instead of being sent back to the unpin
     assert.equal(recovery.deviation, "different-onset", label);
     if (step.next === "exercise") {
       assert.match(recovery.next, /^Continue the saved-onset exercise\. .*Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4\./, label);
-      assert.doesNotMatch(recovery.next, /^(Open the failed calibration, then c|C)hoose Propose restoring/, `${label}: restoring is not the next step`);
+      assert.doesNotMatch(recovery.next, /^(Open the failed calibration, then c|C)hoose Propose unpinning onset/, `${label}: restoring is not the next step`);
       assert.match(recovery.next, /To return to the hero run instead, (open the failed calibration, then )?choose Propose unpinning onset\. A different person/, label);
     } else if (step.next === "applied") {
       assert.match(recovery.next, /^The saved-onset exchange is applied\. Hold, approve and release on this evidence if you want to show it\. To return to the hero run, (open the failed calibration, then )?choose Propose unpinning onset\. A different person then chooses Approve restoration/, label);
       assert.match(result.headline!, /^Saved onset: The 14 July onset is saved\. Next action: The saved-onset exchange is applied\./, label);
-      assert.doesNotMatch(result.headline!, /Next action: (?:Open the failed calibration, then )?[Cc]hoose Propose restoring/, `${label}: the header does not lead with restoring`);
+      assert.doesNotMatch(result.headline!, /Next action: (?:Open the failed calibration, then )?[Cc]hoose Propose unpinning onset/, `${label}: the header does not lead with restoring`);
       assert.doesNotMatch(recovery.next, /saved-onset exercise/, label);
     } else {
       assert.match(recovery.next, /^Choose Propose unpinning onset\./, label);
@@ -661,7 +661,7 @@ test("an applied saved-onset exchange keeps the header on hold, approve and rele
   const headline = rail.querySelector(".walkthrough-action")!.textContent!;
   assert.match(headline, /^Saved onset: The 14 July onset is saved\. Next action: The saved-onset exchange is applied\. Hold, approve and release on this evidence if you want to show it\./);
   const next = headline.slice(headline.indexOf("Next action: ") + "Next action: ".length);
-  assert.doesNotMatch(next, /^(?:Open the failed calibration, then )?[Cc]hoose Propose restoring/);
+  assert.doesNotMatch(next, /^(?:Open the failed calibration, then )?[Cc]hoose Propose unpinning onset/);
   assert.match(next, /To return to the hero run, choose Propose unpinning onset\. A different person then chooses Approve restoration/);
   assert.match(rail.querySelector('[data-deviation="different-onset"]')!.textContent!, /A current hold, a second-person approval and the release on this evidence remain possible/);
   view.unmount();

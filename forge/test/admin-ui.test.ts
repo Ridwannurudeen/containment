@@ -3511,7 +3511,7 @@ for (const buttonId of ["preview-investigation-button", "preview-correction-butt
     await click(buttonId);
     assert.equal(report.hidden, true, "an inconsistent default must never render");
     assert.equal(problem.hidden, false);
-    assert.match(problem.textContent!, /canonical/i);
+    assert.match(problem.textContent!, /The preview did not match the default example\. Choose Retry to run it again\./);
 
     reply = previewValue;
     await click("retry");

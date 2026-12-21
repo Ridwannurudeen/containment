@@ -1867,7 +1867,7 @@ test("a released lot with a withdrawable customer draft stops escalating once no
   assert.doesNotMatch(rowText, /Use Repair hold/);
   assert.ok(within(row).queryByRole("button", { name: "Repair hold on lot GP-26Q2" }) === null);
   const lotKey = data.lots.find(({ id }) => id === "GP-26Q2")!.issueKey!;
-  fireEvent.click(within(row).getByRole("button", { name: "Open lot GP-26Q2" }));
+  fireEvent.click(within(row).getByText("Open lot GP-26Q2", { selector: "button" }));
   assert.deepEqual(opened, [lotKey]);
   assert.doesNotMatch(rowText, /approval covers older evidence/);
   assert.match(
@@ -1946,7 +1946,7 @@ test("an unreleased human hold whose source no longer flags the lot points to th
   assert.doesNotMatch(rowText, /A different person/);
   assert.ok(within(row).queryByRole("button", { name: "Repair hold on lot GP-26Q2" }) === null);
   const lotKey = data.lots.find(({ id }) => id === "GP-26Q2")!.issueKey!;
-  fireEvent.click(within(row).getByRole("button", { name: "Open lot GP-26Q2" }));
+  fireEvent.click(within(row).getByText("Open lot GP-26Q2", { selector: "button" }));
   assert.deepEqual(opened, [lotKey]);
   view.unmount();
   const lotPanel = await f.service.panel(
