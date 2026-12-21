@@ -1125,6 +1125,301 @@ describe("submission-truth facts match the engine and sample", () => {
     });
   });
 
+  test("scripts/repin-ledger.mjs keeps a hand-added citation written at HEAD line numbers", () => {
+    tempRepo((directory) => {
+      const git = (...args: string[]) => gitWithTestConfig(directory, ...args);
+      mkdirSync(path.join(directory, "docs/release"), { recursive: true });
+      mkdirSync(path.join(directory, "src"), { recursive: true });
+      const source = path.join(directory, "src/sample.ts");
+      const body = [
+        'export const header = "header";',
+        "export function beacon() {",
+        ...Array.from({ length: 27 }, (_, index) => `  const pad${index} = ${index};`),
+        "  return beacon;",
+        "}",
+      ];
+      writeFileSync(source, `${body.join("\n")}\n`);
+      git("init", "-q");
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "base source");
+      const base = git("rev-parse", "--short", "HEAD");
+      const ledgerPath = path.join(directory, "docs/release/claims-ledger.md");
+      writeFileSync(
+        ledgerPath,
+        [
+          "# Claims ledger",
+          "",
+          `Pins verified at commit \`${base}\`.`,
+          "",
+          "`header, src/sample.ts:1`",
+          "",
+        ].join("\n"),
+      );
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "ledger");
+      const script = fileURLToPath(new URL("scripts/repin-ledger.mjs", root));
+      const seed = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(seed.status, 0, `seeding the pin hashes failed: ${seed.stdout}${seed.stderr}`);
+      git("add", "-A");
+      git("commit", "-q", "-m", "seed pins");
+      const shifted = [
+        body[0],
+        ...Array.from({ length: 5 }, (_, index) => `// shift probe ${index}`),
+        ...body.slice(1),
+      ];
+      writeFileSync(source, `${shifted.join("\n")}\n`);
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "insert lines above the cited range");
+      const withHandAdded = readFileSync(ledgerPath, "utf8").replace(
+        "`header, src/sample.ts:1`",
+        "`header, src/sample.ts:1`\n`beacon, src/sample.ts:7-35`",
+      );
+      writeFileSync(ledgerPath, withHandAdded);
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "hand-add a citation at HEAD line numbers");
+      const target = git("rev-parse", "--short", "HEAD");
+      const run = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(run.status, 0, `repin-ledger failed: ${run.stdout}${run.stderr}`);
+      assert.match(run.stdout, /0 shifted/);
+      assert.match(run.stdout, /0 review/);
+      const updated = readFileSync(ledgerPath, "utf8");
+      assert.ok(updated.includes("`beacon, src/sample.ts:7-35`"), "the hand-added citation keeps its HEAD line numbers");
+      assert.equal(updated.includes("12-40"), false, "the hand-added citation is not diff-mapped a second time");
+      assert.ok(updated.includes(`Pins verified at commit \`${target}\`.`), "the header advances because the pins changed");
+      const check = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(check.status, 0, `repin-ledger --check failed: ${check.stdout}${check.stderr}`);
+    });
+  });
+
+  test("scripts/repin-ledger.mjs keeps queueReleaseGuard pinned when a review block is deleted whole", () => {
+    tempRepo((directory) => {
+      const git = (...args: string[]) => gitWithTestConfig(directory, ...args);
+      mkdirSync(path.join(directory, "docs/release"), { recursive: true });
+      mkdirSync(path.join(directory, "src"), { recursive: true });
+      const source = path.join(directory, "src/sample.ts");
+      const body = [
+        'export const header = "header";',
+        "// pad 1",
+        "// pad 2",
+        "// pad 3",
+        "export async function queueReleaseGuard() {",
+        "  const first = 1;",
+        "  const second = 2;",
+        "  const third = 3;",
+        "  const fourth = 4;",
+        "  const fifth = 5;",
+        "  const sixth = 6;",
+        "  const seventh = 7;",
+        "  const eighth = 8;",
+        "  const ninth = 9;",
+        "  return queueReleaseGuard;",
+        "}",
+        'export const loose = "loose marker";',
+        "export const footer = 1;",
+      ];
+      writeFileSync(source, body.join("\n"));
+      git("init", "-q");
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "base source");
+      const base = git("rev-parse", "--short", "HEAD");
+      const ledgerPath = path.join(directory, "docs/release/claims-ledger.md");
+      writeFileSync(
+        ledgerPath,
+        [
+          "# Claims ledger",
+          "",
+          `Pins verified at commit \`${base}\`.`,
+          "",
+          "`queueReleaseGuard, src/sample.ts:5-15`",
+          "`loose marker, src/sample.ts:17`",
+          "",
+        ].join("\n"),
+      );
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "ledger");
+      const script = fileURLToPath(new URL("scripts/repin-ledger.mjs", root));
+      const seed = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(seed.status, 0, `seeding the pin hashes failed: ${seed.stdout}${seed.stderr}`);
+      git("add", "-A");
+      git("commit", "-q", "-m", "seed pins");
+      const changed = body.map((line, index) =>
+        index === 16 ? 'export const loose = "loose marker rewritten";' : line,
+      );
+      const shifted = [
+        changed[0],
+        ...Array.from({ length: 5 }, (_, index) => `// shift probe ${index}`),
+        ...changed.slice(1),
+      ];
+      writeFileSync(source, shifted.join("\n"));
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "shift the guard and rewrite the loose line");
+      const partialRun = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(partialRun.status, 1, `the rewritten line needs review: ${partialRun.stdout}${partialRun.stderr}`);
+      assert.match(partialRun.stdout, /REVIEW src\/sample\.ts:17 "loose marker"/);
+      const partial = readFileSync(ledgerPath, "utf8");
+      assert.ok(partial.includes("`queueReleaseGuard, src/sample.ts:10-20`"), "the first run shifts the guard once");
+      assert.ok(partial.includes("<!-- repin-review:start target="));
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "commit the partial re-pin");
+      const fixed = partial
+        .replace(/<!-- repin-review:start[\s\S]*?<!-- repin-review:end -->\r?\n?/, "")
+        .replace("`loose marker, src/sample.ts:17`", "`loose marker, src/sample.ts:22`");
+      writeFileSync(ledgerPath, fixed);
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "fix the loose citation and delete the whole review block");
+      const target = git("rev-parse", "--short", "HEAD");
+      const secondRun = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(secondRun.status, 0, `repin-ledger failed: ${secondRun.stdout}${secondRun.stderr}`);
+      assert.match(secondRun.stdout, /0 shifted/);
+      assert.match(secondRun.stdout, /0 review/);
+      const finalLedger = readFileSync(ledgerPath, "utf8");
+      assert.ok(finalLedger.includes("`queueReleaseGuard, src/sample.ts:10-20`"), "the guard is not shifted a second time");
+      assert.equal(finalLedger.includes("15-25"), false, "the guard is not mis-pinned by a second diff map");
+      assert.ok(finalLedger.includes("`loose marker, src/sample.ts:22`"), "the hand-fixed citation stays at its HEAD line");
+      assert.ok(finalLedger.includes(`Pins verified at commit \`${target}\`.`), "the header advances to HEAD");
+      const check = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(check.status, 0, `repin-ledger --check failed: ${check.stdout}${check.stderr}`);
+    });
+  });
+
+  test("scripts/repin-ledger.mjs flags a changed pinned text inside a cited range for review", () => {
+    tempRepo((directory) => {
+      const git = (...args: string[]) => gitWithTestConfig(directory, ...args);
+      mkdirSync(path.join(directory, "docs/release"), { recursive: true });
+      mkdirSync(path.join(directory, "src"), { recursive: true });
+      const source = path.join(directory, "src/sample.ts");
+      const body = [
+        'export const header = "header";',
+        "export const pad = 0;",
+        "export const gap = 0;",
+        "export async function revertRelease() {",
+        "  const one = 1;",
+        "  const two = 2;",
+        "  const three = 3;",
+        "  const four = 4;",
+        "  const five = 5;",
+        "  const six = 6;",
+        "  const seven = 7;",
+        "  const eight = 8;",
+        "  const nine = 9;",
+        "  return 1;",
+        "}",
+        "export const footer = 1;",
+        "",
+      ];
+      writeFileSync(source, body.join("\n"));
+      git("init", "-q");
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "base source");
+      const base = git("rev-parse", "--short", "HEAD");
+      const ledgerPath = path.join(directory, "docs/release/claims-ledger.md");
+      const pinsPath = path.join(directory, "docs/release/claims-ledger.pins.json");
+      writeFileSync(
+        ledgerPath,
+        [
+          "# Claims ledger",
+          "",
+          `Pins verified at commit \`${base}\`.`,
+          "",
+          "`revertRelease, src/sample.ts:4-14`",
+          "",
+        ].join("\n"),
+      );
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "ledger");
+      const script = fileURLToPath(new URL("scripts/repin-ledger.mjs", root));
+      const seed = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(seed.status, 0, `seeding the pin hashes failed: ${seed.stdout}${seed.stderr}`);
+      git("add", "-A");
+      git("commit", "-q", "-m", "seed pins");
+      const seededLedger = readFileSync(ledgerPath, "utf8");
+      const headerBefore = /^Pins verified at commit `([0-9a-f]{7,40})`\.$/m.exec(seededLedger)?.[1];
+      assert.ok(headerBefore, "the seeded ledger carries its pin header");
+      const key = "revertRelease|src/sample.ts|4-14";
+      const oldHash = JSON.parse(readFileSync(pinsPath, "utf8")).hashes[key] as string;
+      assert.ok(oldHash, "the seeded pins carry the range hash");
+      const edited = [...body];
+      edited[8] = "  const five = 55;";
+      writeFileSync(source, edited.join("\n"));
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "edit an interior line of the cited range");
+      const driftHead = git("rev-parse", "--short", "HEAD");
+      const beforeCheck = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(beforeCheck.status, 1, "the check is red after the pinned text changed");
+      const run = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(run.status, 1, `repin-ledger must stop on a changed pinned text: ${run.stdout}${run.stderr}`);
+      assert.match(run.stdout, /REVIEW src\/sample\.ts:4-14 "revertRelease"/);
+      assert.match(run.stdout, /pinned text changed/);
+      const pending = readFileSync(ledgerPath, "utf8");
+      assert.ok(pending.includes(`<!-- repin-review:start target=${driftHead} -->`));
+      assert.ok(pending.includes('- src/sample.ts:4-14 "revertRelease" (pinned text changed; check by hand)'));
+      assert.ok(pending.includes(`Pins verified at commit \`${headerBefore}\`.`), "the header does not advance while review is pending");
+      const pendingPins = JSON.parse(readFileSync(pinsPath, "utf8"));
+      assert.equal(pendingPins.pin, headerBefore);
+      assert.equal(pendingPins.hashes[key], oldHash, "the old hash is not silently replaced");
+      const checkPending = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(checkPending.status, 1, "the check stays red while the changed text is pending review");
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "record the review block");
+      const checkCommitted = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(checkCommitted.status, 1, "the committed review block keeps the check red");
+      const rerun = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(rerun.status, 1);
+      assert.match(rerun.stdout, /REVIEW src\/sample\.ts:4-14 "revertRelease"/);
+      const resolved = readFileSync(ledgerPath, "utf8").replace(
+        '- src/sample.ts:4-14 "revertRelease" (pinned text changed; check by hand)\n',
+        "",
+      );
+      writeFileSync(ledgerPath, resolved);
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "resolve the changed text review");
+      const finalHead = git("rev-parse", "--short", "HEAD");
+      const finish = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(finish.status, 0, `repin-ledger finalize failed: ${finish.stdout}${finish.stderr}`);
+      const finalLedger = readFileSync(ledgerPath, "utf8");
+      assert.equal(/<!-- repin-review:start/.test(finalLedger), false, "the review block is removed once resolved");
+      assert.ok(finalLedger.includes(`Pins verified at commit \`${finalHead}\`.`));
+      const finalPins = JSON.parse(readFileSync(pinsPath, "utf8"));
+      assert.equal(finalPins.pin, finalHead);
+      const editedDigest = createHash("sha256")
+        .update(edited.slice(3, 14).join("\n"))
+        .digest("hex");
+      assert.equal(finalPins.hashes[key], editedDigest, "the resolved hash records the edited range");
+      const finalCheck = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(finalCheck.status, 0, `repin-ledger --check failed: ${finalCheck.stdout}${finalCheck.stderr}`);
+    });
+  });
+
   test("the README scope table and ledger scopes match the manifest", () => {
     const manifestLines = readRepo("forge/manifest.yml").split(/\r?\n/);
     const scopesAt = manifestLines.findIndex((line) => /^  scopes:\s*$/.test(line));
@@ -2035,6 +2330,8 @@ function gitWithTestConfig(directory: string, ...args: string[]): string {
     [
       "-C",
       directory,
+      "-c",
+      "core.hooksPath=",
       "-c",
       "commit.gpgsign=false",
       "-c",
