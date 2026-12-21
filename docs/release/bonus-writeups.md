@@ -42,6 +42,7 @@ The owner live check is pending. Staging candidate 4 had no Rovo entry point on 
 
 Containment defines a native Rovo agent, **Containment look-back**, with one Rovo skill and five Rovo actions [1][2]. They answer the questions a quality team asks right after a calibration fails, from the evidence the person asking is allowed to see:
 
+- `list_open_investigations`: list the failed Calibrations and imported case reviews the person asking can open, with Jira key, evidence revision, counts, flagged lots and recorded hold and approval state. It needs no input, so a cold chat can start here.
 - `run_lookback`: compute the current look-back for a failed Calibration, by Jira key, under the saved onset policy. It returns the evidence revision and a hash for follow-up questions.
 - `list_suspect_results`: page through the failed and indeterminate results.
 - `explain_verdict`: explain one measurement or one lot, including the lot's recorded approval state, kept separate from the evidence revision.
