@@ -163,9 +163,9 @@ const readPinsFile = () => {
   }
 };
 
-const writePinsFile = (pinValue) => {
+const buildPins = (ledgerText, pinValue) => {
   const hashes = {};
-  for (const line of readFileSync(ledgerPath, "utf8").split(/\r?\n/)) {
+  for (const line of ledgerText.split(/\r?\n/)) {
     for (const span of line.matchAll(/`([^`\n]+)`/g)) {
       const match = named.exec(span[1]);
       if (!match) continue;
@@ -175,7 +175,11 @@ const writePinsFile = (pinValue) => {
   }
   const sorted = {};
   for (const key of Object.keys(hashes).sort()) sorted[key] = hashes[key];
-  const content = `${JSON.stringify({ pin: pinValue, hashes: sorted }, null, 2)}\n`;
+  return `${JSON.stringify({ pin: pinValue, hashes: sorted }, null, 2)}\n`;
+};
+
+const writePinsFile = (pinValue, ledgerText = readFileSync(ledgerPath, "utf8")) => {
+  const content = buildPins(ledgerText, pinValue);
   if (!existsSync(pinsPath) || readFileSync(pinsPath, "utf8") !== content) {
     writeFileSync(pinsPath, content);
   }
@@ -312,7 +316,7 @@ if (existingReview) {
     .replace(/(?:\r?\n)?<!-- repin-review:start[\s\S]*?<!-- repin-review:end -->/, "")
     .replace(pinPattern, `Pins verified at commit \`${head}\`.`);
   writeFileSync(ledgerPath, cleaned);
-  writePinsFile(head);
+  writePinsFile(head, cleaned);
   console.log(
     `repin-ledger: review cleared; pin ${base} -> ${head}; ${Object.keys(readPinsFile().hashes).length} pinned citations hashed`,
   );
@@ -321,6 +325,15 @@ if (existingReview) {
 
 const reviewEntries = [];
 let changed = false;
+const pinnedBefore = readPinsFile();
+const pinnedHashes =
+  pinnedBefore &&
+  pinnedBefore.pin === base &&
+  pinnedBefore.hashes &&
+  typeof pinnedBefore.hashes === "object"
+    ? pinnedBefore.hashes
+    : null;
+const pinnedKeys = pinnedHashes ? new Set(Object.keys(pinnedHashes)) : null;
 const result = ledger.replace(/`([^`\n]+)`/g, (whole, token) => {
   const match = named.exec(token);
   if (!match) return whole;
@@ -331,6 +344,7 @@ const result = ledger.replace(/`([^`\n]+)`/g, (whole, token) => {
   const nameLines = lines.flatMap((text, at) => (pattern.test(text) ? [at + 1] : []));
   const parts = ranges.split(",").map((part) => part.trim().split("-").map(Number));
   const has = (first, last) => nameLines.some((at) => at >= first && at <= (last ?? first));
+  const originalKey = pinKey(name, file, ranges);
 
   if (nameLines.length === 0) {
     stats.missing += 1;
@@ -338,6 +352,17 @@ const result = ledger.replace(/`([^`\n]+)`/g, (whole, token) => {
     return whole;
   }
 
+  if (pinnedKeys && !pinnedKeys.has(originalKey)) {
+    if (!parts.some(([first, last]) => has(first, last ?? first))) {
+      stats.review += 1;
+      const entry = `${file}:${ranges} ${JSON.stringify(name)} (not pinned at ${base}; written against HEAD; check by hand)`;
+      reviewEntries.push(entry);
+      console.log(`REVIEW ${entry}`);
+    } else stats.hunkMapped += 1;
+    return whole;
+  }
+
+  let flagged = false;
   let mapped = parts.map(([first, last]) => {
     const newFirst = mapLine(file, first, false);
     const newLast = last === undefined ? undefined : mapLine(file, last, false);
@@ -353,6 +378,7 @@ const result = ledger.replace(/`([^`\n]+)`/g, (whole, token) => {
   });
 
   if (mapped.some((part) => part === null)) {
+    flagged = true;
     mapped.forEach((part, index) => {
       if (part !== null) return;
       const [first, last] = parts[index];
@@ -383,6 +409,13 @@ const result = ledger.replace(/`([^`\n]+)`/g, (whole, token) => {
     changed = true;
     stats.shifted += 1;
   }
+  const oldDigest = pinnedHashes ? pinnedHashes[originalKey] : undefined;
+  if (oldDigest !== undefined && !flagged && pinDigest(lines, nextRanges) !== oldDigest) {
+    stats.review += 1;
+    const entry = `${file}:${nextRanges} ${JSON.stringify(name)} (pinned text changed; check by hand)`;
+    reviewEntries.push(entry);
+    console.log(`REVIEW ${entry}`);
+  }
   return "`" + `${name}, ${file}:` + nextRanges + "`";
 });
 
@@ -409,10 +442,14 @@ if (stats.review > 0) {
 }
 
 const target = head;
-const finalPin = changed ? target : base;
-const output = changed ? result.replace(pinPattern, `Pins verified at commit \`${target}\`.`) : result;
+const basePinsContent = buildPins(result, base);
+const pinsChanged =
+  pinnedBefore === null || readFileSync(pinsPath, "utf8") !== basePinsContent;
+const changedNow = changed || pinsChanged;
+const finalPin = changedNow ? target : base;
+const output = changedNow ? result.replace(pinPattern, `Pins verified at commit \`${target}\`.`) : result;
 if (output !== ledger) writeFileSync(ledgerPath, output);
-writePinsFile(finalPin);
+writePinsFile(finalPin, output);
 console.log(
   `repin-ledger: ${stats.citations} citations, ${stats.hunkMapped} hunk-mapped, ${stats.nameFallback} name-mapped, ${stats.shifted} shifted, ${stats.review} review, ${stats.missing} missing; pin ${base} -> ${finalPin}`,
 );
