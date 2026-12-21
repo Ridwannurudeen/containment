@@ -16,14 +16,15 @@ const forgeDirectory = path.resolve(
 // is needed. Do not widen the 5 percent margin to make room.
 //
 // Measured 2026-12-21 after `npm run build` on the merged integ4 tree
-// (w3-theme, w3-coldlow, w3-refshort and w3-uxcopy merged on integ3, Node
+// (w3-theme, w3-coldlow, w3-refshort and w3-uxcopy merged on integ3 with the
+// refshort and uxcopy review fixes, Node
 // 24.22.3, zlib gzip level 9). The Lab route is a lazy chunk, so it is deferred
 // and left out of the initial total. Initial assets:
-//   static/lookback/assets/index-D20hFQfh.js 130176
+//   static/lookback/assets/index-CrhBZmvc.js 130174
 //   static/lookback/assets/index-CNd5LcEz.css 6060
 //   static/build/admin.css 2348
 //   static/build/admin.js 45759
-const BASELINE_INITIAL_GZIP_BYTES = 184_343;
+const BASELINE_INITIAL_GZIP_BYTES = 184_341;
 const BASELINE_MEASURED_ON = "2026-12-21";
 const BUDGET_PERCENT = 1.05;
 const DEFAULT_BUDGET_BYTES = Math.ceil(

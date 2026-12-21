@@ -1229,7 +1229,8 @@ test(`the native lot panel scopes its ${check} to caller visibility`, async () =
     result: false,
     errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
   });
-  assert.match(refusal.errorMessage!, /lot panel/i);
+  assert.equal(refusal.errorMessage,
+    "The recorded approval covers earlier evidence. Use Repair hold, then a different person approves, or Clear stale hold if the panel shows it.");
   for (const identity of [f.failure.issueId, start.report!.hash, revised.report!.hash, start.revision, revised.revision])
     assert(!refusal.errorMessage?.includes(identity), "workflow refusal exposed restricted evidence identity");
 });

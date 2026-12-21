@@ -2046,9 +2046,9 @@ test("main deliberate messages enumerated from source pass unchanged", async () 
   const containment = forgeSource("src/containment.ts");
   const release = /export const RELEASE_APPROVAL_REQUIRED =\s*"([^"]+)"/.exec(containment)?.[1];
   assert.ok(release, "source enumeration finds RELEASE_APPROVAL_REQUIRED");
-  const suffix = /`\$\{RELEASE_APPROVAL_REQUIRED\}([^`]*)`/.exec(containment)?.[1];
-  assert.ok(suffix !== undefined, "source enumeration finds the verification-reference form");
-  const releaseMessages = [release, substituted(`${release}${suffix}`)];
+  const setupCheck = /`(Release requirements are not verified for this lot\. Verification reference [^`]*)`/.exec(containment)?.[1];
+  assert.ok(setupCheck, "source enumeration finds the verification-reference form");
+  const releaseMessages = [release, substituted(setupCheck)];
 
   const guided = new Set<string>();
   for (const file of ["src/service.ts", "src/setup.ts", "src/containment.ts", "src/index.ts", "src/workflow.ts"]) {
