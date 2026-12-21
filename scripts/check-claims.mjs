@@ -28,6 +28,7 @@ export const SOURCE_DOCS = [
   { label: "README.md", path: "README.md", claimNumbersOnly: true },
   { label: "docs/release/recording-sequence.md", path: "docs/release/recording-sequence.md", claimNumbersOnly: true },
   { label: "docs/validation/swap-experiment.md", path: "docs/validation/swap-experiment.md", claimNumbersOnly: true },
+  { label: "docs/validation/impact-measure.md", path: "docs/validation/impact-measure.md", claimNumbersOnly: true },
   { label: "film-kit/copy.json", path: "../film-kit/copy.json", json: true, optional: true },
 ];
 
@@ -258,6 +259,49 @@ export function deriveFixtureFacts(reader = makeReader()) {
     };
   };
 
+  // Counting-model facts for docs/validation/impact-measure.md.
+  const series = [];
+  const seriesCounts = new Map();
+  for (const row of lab.measurements) {
+    const prefix = row.id.replace(/-\d+$/, "");
+    if (!seriesCounts.has(prefix)) series.push(prefix);
+    seriesCounts.set(prefix, (seriesCounts.get(prefix) ?? 0) + 1);
+  }
+  const impactFailedCalibration = lab.calibrations.some((row) => row.id === sample.failureId) ? 0 : 1;
+  const impactChainInstruments = new Set(baselineRun.result.exposures.flatMap((entry) => entry.path));
+  const impactChainCalibrations = new Set(
+    baselineRun.result.exposures
+      .map((entry) => entry.calibrationId)
+      .filter((id) => id !== undefined),
+  );
+  const impactLots = new Set(lab.measurements.map((row) => row.lot));
+  const noticeDrafts = baselineRun.result.customers.reduce((sum, group) => sum + group.lots.length, 0);
+  const noticeDraftsToKeep = correctedRun.result.customers.reduce((sum, group) => sum + group.lots.length, 0);
+  const correctedCustomerNames = new Set(correctedRun.result.customers.map((group) => group.customer));
+  const noticeDraftsToWithdraw = baselineRun.result.customers
+    .filter((group) => !correctedCustomerNames.has(group.customer))
+    .reduce((sum, group) => sum + group.lots.length, 0);
+  const noticeDraftsAfter = noticeDraftsToKeep + noticeDraftsToWithdraw;
+  const impact = {
+    series: series.map((prefix) => ({ prefix, count: seriesCounts.get(prefix) })),
+    passingCalibrations: lab.calibrations.filter((row) => row.result === "pass").length,
+    calibrationRecords: lab.calibrations.length + impactFailedCalibration,
+    measurements: lab.measurements.length,
+    measurementsInScope: baselineRun.result.results.length,
+    failedCalibration: impactFailedCalibration,
+    chainInstruments: impactChainInstruments.size,
+    chainCalibrations: impactChainCalibrations.size,
+    lots: impactLots.size,
+    noticeDrafts,
+    noticeDraftsAfter,
+    noticeDraftsToKeep,
+    noticeDraftsToWithdraw,
+    secondPersonApproval: baselineRun.result.held.length,
+    jiraWorkItems: impactFailedCalibration + impactChainInstruments.size + impactLots.size + noticeDrafts,
+    jiraWorkItemsAfter: impactFailedCalibration + impactChainInstruments.size + impactLots.size + noticeDraftsAfter,
+    approvalsStale: baselineRun.result.hash !== correctedRun.result.hash ? baselineRun.result.held.length : 0,
+  };
+
   return {
     sample: {
       measurements: baseline.measurements,
@@ -327,6 +371,7 @@ export function deriveFixtureFacts(reader = makeReader()) {
       balanceReadings: new Set(census.flatMap((pair) => [pair.left, pair.right])).size,
       balanceByLot,
     },
+    impact,
   };
 }
 
@@ -1820,6 +1865,83 @@ function buildNumberRules(facts, runtime, reader) {
       c.violation(`version ${value} is not the recorded CLI or schema version`);
     }
   });
+
+  // Impact measure counting model, separate from the release narrative.
+  const im = f.impact;
+  add("impact-series-counts", /\| Measurement rows recorded \| (\d+) \| [^|]*?= (\d+(?: \+ \d+)+) rows from the (\d+) series\b/g, (m, c) => {
+    c.expect(1, im.measurements, "facts.impact.measurements");
+    c.expectString(2, im.series.map((entry) => entry.count).join(" + "), "facts.impact.series counts");
+    c.expect(3, im.series.length, "facts.impact.series.length");
+  });
+  add("impact-measurement-rows-recorded", /\| Measurement rows recorded \| (\d+) \|/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-recorded-measurement-rows", /\b(\d+)\s+recorded measurement rows\b/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-out-of-recorded", /\bout of (\d+) recorded\b/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-corrected-export-rows", /\| Corrected export rows compared with the recorded values \| (\d+) \|/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-compares-export-rows", /\bcompares (\d+) export rows\b/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-measurement-rows-forge", /\| Measurement rows \| (\d+) \| Forge SQL, (\d+) in scope/g, (m, c) => {
+    c.expect(1, im.measurements, "facts.impact.measurements");
+    c.expect(2, im.measurementsInScope, "facts.impact.measurementsInScope");
+  });
+  add("impact-measurement-rows-prose", /\b(\d+) measurement rows in Forge SQL, (\d+) in scope\b/g, (m, c) => {
+    c.expect(1, im.measurements, "facts.impact.measurements");
+    c.expect(2, im.measurementsInScope, "facts.impact.measurementsInScope");
+  });
+  add("impact-measurement-rows", /\b(\d+) measurement rows\b/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-passing-calibrations", /\bfixture holds (\d+) passing calibrations\b[^|\n]*?calibration records to (\d+)/g, (m, c) => {
+    c.expect(1, im.passingCalibrations, "facts.impact.passingCalibrations");
+    c.expect(2, im.calibrationRecords, "facts.impact.calibrationRecords");
+  });
+  add("impact-failed-calibration-row", /\| Failed calibration \| (\d+) \|/g, (m, c) => c.expect(1, im.failedCalibration, "facts.impact.failedCalibration"));
+  add("impact-chain-instruments-row", /\| Chain instruments \| (\d+) \|/g, (m, c) => c.expect(1, im.chainInstruments, "facts.impact.chainInstruments"));
+  add("impact-lot-records-row", /\| Lot records \| (\d+) \|/g, (m, c) => c.expect(1, im.lots, "facts.impact.lots"));
+  add("impact-notice-drafts-row", /\| Notice drafts \| (\d+) \|/g, (m, c) => c.expect(1, im.noticeDrafts, "facts.impact.noticeDrafts"));
+  add("impact-jira-work-items-total", /\| Jira work items, total \| (\d+) \| (\d+) \+ (\d+) \+ (\d+) \+ (\d+) \|/g, (m, c) => {
+    c.expect(1, im.jiraWorkItems, "facts.impact.jiraWorkItems");
+    c.expect(2, im.failedCalibration, "facts.impact.failedCalibration");
+    c.expect(3, im.chainInstruments, "facts.impact.chainInstruments");
+    c.expect(4, im.lots, "facts.impact.lots");
+    c.expect(5, im.noticeDrafts, "facts.impact.noticeDrafts");
+  });
+  add("impact-jira-work-items-after", /\| Jira work items after the canonical correction \| (\d+) \| notice drafts stay at (\d+):/g, (m, c) => {
+    c.expect(1, im.jiraWorkItemsAfter, "facts.impact.jiraWorkItemsAfter");
+    c.expect(2, im.noticeDraftsAfter, "facts.impact.noticeDraftsAfter");
+  });
+  add("impact-jira-work-items-prose", /\b(\d+) Jira work items\b/g, (m, c) => c.expect(1, im.jiraWorkItems, "facts.impact.jiraWorkItems"));
+  add("impact-jira-work-items-stay", /\bJira work items stay at (\d+)\b/g, (m, c) => c.expect(1, im.jiraWorkItemsAfter, "facts.impact.jiraWorkItemsAfter"));
+  add("impact-notice-drafts-stay", /\bnotice drafts stay at (\d+)\b/g, (m, c) => c.expect(1, im.noticeDraftsAfter, "facts.impact.noticeDraftsAfter"));
+  add("impact-consult-components", /\b(\d+) failed calibration, (\d+) chain instruments, (\d+) lot records and (\d+) notice drafts\b/g, (m, c) => {
+    c.expect(1, im.failedCalibration, "facts.impact.failedCalibration");
+    c.expect(2, im.chainInstruments, "facts.impact.chainInstruments");
+    c.expect(3, im.lots, "facts.impact.lots");
+    c.expect(4, im.noticeDrafts, "facts.impact.noticeDrafts");
+  });
+  add("impact-chain-calibration-links-row", /\| Chain calibration links \| (\d+) \|/g, (m, c) => c.expect(1, im.chainCalibrations, "facts.impact.chainCalibrations"));
+  add("impact-second-person-approval-row", /\| Second-person approval required on held lot GP-26Q4 \(one per held lot; recorded in the demo flow\) \| (\d+) \|/g, (m, c) => c.expect(1, im.secondPersonApproval, "facts.impact.secondPersonApproval"));
+  add("impact-also-bound-prose", /\b(\d+) chain calibration links in app storage, (\d+) second-person approval required on held lot GP-26Q4 \(one per held lot; recorded in the demo flow\) and (\d+) measurement rows in Forge SQL, (\d+) in scope\b/g, (m, c) => {
+    c.expect(1, im.chainCalibrations, "facts.impact.chainCalibrations");
+    c.expect(2, im.secondPersonApproval, "facts.impact.secondPersonApproval");
+    c.expect(3, im.measurements, "facts.impact.measurements");
+    c.expect(4, im.measurementsInScope, "facts.impact.measurementsInScope");
+  });
+  add("impact-chain-instruments-prose", /\b(\d+) chain instruments are Jira work items\b/g, (m, c) => c.expect(1, im.chainInstruments, "facts.impact.chainInstruments"));
+  add("impact-chain-links-prose", /\b(\d+) passing chain calibration links sit in app storage\b/g, (m, c) => c.expect(1, im.chainCalibrations, "facts.impact.chainCalibrations"));
+  add("impact-materials", /\b(\d+) chain instruments, the (\d+) passing chain calibration links, the (\d+) lot records, the (\d+) measurement rows, the second-person approval required on GP-26Q4 and the (\d+) notice drafts\b/g, (m, c) => {
+    c.expect(1, im.chainInstruments, "facts.impact.chainInstruments");
+    c.expect(2, im.chainCalibrations, "facts.impact.chainCalibrations");
+    c.expect(3, im.lots, "facts.impact.lots");
+    c.expect(4, im.measurements, "facts.impact.measurements");
+    c.expect(5, im.noticeDrafts, "facts.impact.noticeDrafts");
+  });
+  add("impact-notice-drafts-retained", /after the canonical correction it stays at (\d+): Fictional Customer C's draft stays \((\d+)\) and Fictional Customer B's draft must be withdrawn \((\d+)\)/g, (m, c) => {
+    c.expect(1, im.noticeDraftsAfter, "facts.impact.noticeDraftsAfter");
+    c.expect(2, im.noticeDraftsToKeep, "facts.impact.noticeDraftsToKeep");
+    c.expect(3, im.noticeDraftsToWithdraw, "facts.impact.noticeDraftsToWithdraw");
+  });
+  add("impact-recorded-lots", /\b(\d+) recorded lots\b/g, (m, c) => c.expect(1, im.lots, "facts.impact.lots"));
+  add("impact-lot-records", /\b(\d+) lot records\b/g, (m, c) => c.expect(1, im.lots, "facts.impact.lots"));
+  add("impact-approvals-stale-row", /\| Second-person approvals to re-verify against the new evidence \| (\d+) \|/g, (m, c) => c.expect(1, im.approvalsStale, "facts.impact.approvalsStale"));
+  add("impact-approvals-stale-prose", /\bThe (\d+) second-person approval to re-verify on GP-26Q4\b/g, (m, c) => c.expect(1, im.approvalsStale, "facts.impact.approvalsStale"));
+  add("impact-approval-count", /\bsecond-person approval count is the held-lot count: (\d+) required approval\b/g, (m, c) => c.expect(1, im.secondPersonApproval, "facts.impact.secondPersonApproval"));
 
   return rules;
 }

@@ -20,6 +20,8 @@ function runNode(file: string, args: string[]): string {
 
 interface ImpactMeasurement {
   sample: string;
+  series: { prefix: string; count: number }[];
+  calibrations: { passing: number; records: number };
   baseline: {
     recordedMeasurements: number;
     inScopeReadings: number;
@@ -63,10 +65,12 @@ interface ImpactMeasurement {
     lots: number;
     secondPersonApproval: number;
     noticeDrafts: number;
-    totalObjects: number;
+    jiraWorkItems: number;
     afterCorrection: {
       noticeDrafts: number;
-      totalObjects: number;
+      noticeDraftsToKeep: number;
+      noticeDraftsToWithdraw: number;
+      jiraWorkItems: number;
     };
   };
   app: {
@@ -337,14 +341,14 @@ test("the impact measurement script reports the review-scope narrowing after the
     shippedCustomers: afterShippedCustomers,
     removedCustomers,
     heldLots: afterHeldLots,
-    approvalsStale: baseline.held.length,
+    approvalsStale: baseline.hash !== after.hash ? baseline.held.length : 0,
     evidenceHashChanged: baseline.hash !== after.hash,
   });
   assert.equal(measurement.correction.approvalsStale, 1);
   assert.equal(measurement.correction.evidenceHashChanged, true);
 });
 
-test("the impact measurement script reports the cross-object Jira hops for one release decision recomputed from the fixture and the engine", () => {
+test("the impact measurement script reports the cross-object hops for one look-back through to the GP-26Q4 release recomputed from the fixture and the engine", () => {
   const sample = SAMPLES["mass-v3"];
   const lab = sample.lab();
   const engine = lookBack(lab, sample.failure, "step");
@@ -368,6 +372,17 @@ test("the impact measurement script reports the cross-object Jira hops for one r
   const recordedFailures = lab.calibrations.filter((row) => row.result === "fail").length;
   const failedCalibration = recordedFailures === 0 && !lab.calibrations.some((row) => row.id === sample.failureId) ? 1 : 0;
   assert.equal(failedCalibration, 1);
+  const seriesMap = new Map<string, number>();
+  for (const row of lab.measurements) {
+    const prefix = row.id.replace(/-\d+$/, "");
+    seriesMap.set(prefix, (seriesMap.get(prefix) ?? 0) + 1);
+  }
+  const series = [...seriesMap.entries()].map(([prefix, count]) => ({ prefix, count }));
+  assert.deepEqual(series.map((entry) => entry.count), [6, 19, 23, 12, 11]);
+  const passingCalibrations = lab.calibrations.filter((row) => row.result === "pass").length;
+  const calibrationRecords = lab.calibrations.length + failedCalibration;
+  assert.equal(passingCalibrations, 7);
+  assert.equal(calibrationRecords, 8);
 
   // The instrument chain is every instrument on a traceability path from the failed standard.
   const chainInstruments = [...new Set(engine.exposures.flatMap((entry) => entry.path))].sort();
@@ -396,23 +411,42 @@ test("the impact measurement script reports the cross-object Jira hops for one r
   const measurements = lab.measurements.length;
   const inScope = inScopeFromFixture(lab, sample.failure.instrumentId, sample.failure.at).length;
   const lots = [...new Set(lab.measurements.map((row) => row.lot))].length;
-  // The sample holds one lot (GP-26Q4), and that hold carries one recorded second-person approval.
+  // The sample holds one lot (GP-26Q4) and needs one second-person approval (one per held lot; recorded in the demo flow).
   assert.deepEqual(engine.held, ["GP-26Q4"]);
   const secondPersonApproval = engine.held.length;
   // One notice draft per shipped lot needing review.
   const noticeDrafts = engine.customers.reduce((sum, group) => sum + group.lots.length, 0);
-  const noticeDraftsAfter = after.customers.reduce((sum, group) => sum + group.lots.length, 0);
   assert.equal(noticeDrafts, 2);
-  assert.equal(noticeDraftsAfter, 1);
+  // After the correction Fictional Customer C's draft stays and Fictional Customer B's draft must be withdrawn.
+  const noticeDraftsToKeep = after.customers.reduce((sum, group) => sum + group.lots.length, 0);
+  const removedCustomerNames = new Set(
+    engine.customers
+      .map((group) => group.customer)
+      .filter((name) => !after.customers.some((group) => group.customer === name)),
+  );
+  const noticeDraftsToWithdraw = engine.customers
+    .filter((group) => removedCustomerNames.has(group.customer))
+    .reduce((sum, group) => sum + group.lots.length, 0);
+  const noticeDraftsAfter = noticeDraftsToKeep + noticeDraftsToWithdraw;
+  assert.equal(noticeDraftsToKeep, 1);
+  assert.equal(noticeDraftsToWithdraw, 1);
+  assert.equal(noticeDraftsAfter, 2);
 
   const chainRecords = chainInstruments.length + chainCalibrations.length;
-  const totalObjects = failedCalibration + chainRecords + measurements + lots + secondPersonApproval + noticeDrafts;
+  // Jira work items are the failed calibration, the chain instruments, the lots and the notice drafts.
+  const jiraWorkItems = failedCalibration + chainInstruments.length + lots + noticeDrafts;
   assert.equal(chainRecords, 9);
-  assert.equal(totalObjects, 88);
-  const afterCorrectionTotal =
-    failedCalibration + chainRecords + measurements + lots + secondPersonApproval + noticeDraftsAfter;
-  assert.equal(afterCorrectionTotal, 87);
+  assert.equal(jiraWorkItems, 12);
+  const jiraWorkItemsAfter = failedCalibration + chainInstruments.length + lots + noticeDraftsAfter;
+  assert.equal(jiraWorkItemsAfter, 12);
+  assert.equal(measurements, 71);
+  assert.equal(inScope, 65);
 
+  assert.deepEqual(measurement.series, series);
+  assert.deepEqual(measurement.calibrations, {
+    passing: passingCalibrations,
+    records: calibrationRecords,
+  });
   assert.deepEqual(measurement.hops, {
     failedCalibration,
     chainInstruments: chainInstruments.length,
@@ -423,12 +457,16 @@ test("the impact measurement script reports the cross-object Jira hops for one r
     lots,
     secondPersonApproval,
     noticeDrafts,
-    totalObjects,
+    jiraWorkItems,
     afterCorrection: {
       noticeDrafts: noticeDraftsAfter,
-      totalObjects: afterCorrectionTotal,
+      noticeDraftsToKeep,
+      noticeDraftsToWithdraw,
+      jiraWorkItems: jiraWorkItemsAfter,
     },
   });
+  assert.equal("totalObjects" in measurement.hops, false);
+  assert.equal("totalObjects" in measurement.hops.afterCorrection, false);
 });
 
 test("the impact measurement script reports the app side counts pinned by the existing count tests", () => {
@@ -472,12 +510,26 @@ test("the generated impact measure document is current, keeps only the trusted c
   const output = runNode(script, ["--check"]);
   assert.match(output, /Verified docs\/validation\/impact-measure\.md/);
   const document = readFileSync(documentPath, "utf8");
+  assert.ok(document.includes("counted work"));
+  assert.ok(document.includes("The manual route rows are a counting model of the records a reviewer must consult, not an observation or timing of anyone doing the work."));
   assert.ok(document.includes("on the fictional sample, the manual route narrows"));
   assert.ok(document.includes("live first open measured separately"));
-  assert.ok(document.includes("Cross-object Jira hops"));
-  assert.ok(document.includes("binds them to the release transition through the evidence hash"));
+  assert.ok(document.includes("Cross-object hops for one look-back on the failed calibration, through to the GP-26Q4 release"));
+  assert.ok(document.includes("binds them to the GP-26Q4 release transition through the evidence hash"));
+  assert.ok(document.includes("designed to refuse release when the approval no longer matches the current evidence hash"));
+  assert.ok(document.includes("Also bound by the evidence hash"));
+  assert.ok(document.includes("Fictional Customer B's draft must be withdrawn"));
+  assert.ok(document.includes("runs one `panelSnapshot` with"));
   assert.ok(document.includes("builder spreadsheet benchmark (n=1), screen-recorded"));
   assert.ok(document.includes("detecting the stale approval"));
+  assert.doesNotMatch(document, /\b88\b|\b87\b/);
+  assert.doesNotMatch(document, /(?:objects?|records?) across Jira\b/);
+  assert.doesNotMatch(document, /measured work/i);
+  assert.doesNotMatch(document, /not estimated/i);
+  assert.doesNotMatch(document, /returns? the same answer/i);
+  assert.doesNotMatch(document, /only \d+ notice draft is needed/i);
+  assert.doesNotMatch(document, /Jira refuses the transition/i);
+  assert.doesNotMatch(document, /\| - /);
   assert.doesNotMatch(document, /[\u2013\u2014]/);
   assert.doesNotMatch(document, /arithmetic operation/i);
   assert.doesNotMatch(document, /manual reading re-evaluations/i);

@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// Measures two things on the fictional mass-v3 sample: how far the failed
-// calibration narrows the review scope, and how many cross-object Jira hops
-// one release decision ties together. Every count is derived from the fixture,
-// the engine, the published CSV exports and the pinned call counts in the
-// existing count test.
+// Counts two things on the fictional mass-v3 sample: how far the failed
+// calibration narrows the review scope, and the cross-object hops for one
+// look-back on the failed calibration, through to the GP-26Q4 release. Every
+// count is derived from the fixture, the engine, the published CSV exports and
+// the pinned call counts in the existing count test. The manual route rows are
+// a counting model of the records a reviewer must consult, not an observation
+// or timing of anyone doing the work.
 // Usage: node scripts/impact-measure.mjs [--json | --write | --check]
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -177,6 +179,7 @@ export function measureImpact() {
   };
   const corrected = lookBack(correctedLab, failure, "step");
   const correctedScope = reviewScope(corrected, correctedLab);
+  const evidenceHashChanged = baseline.hash !== corrected.hash;
   const correction = {
     exportRowsCompared: originalExport.length,
     changedExportRows,
@@ -194,11 +197,20 @@ export function measureImpact() {
       (name) => !correctedScope.shippedCustomers.includes(name),
     ),
     heldLots: correctedScope.heldLots,
-    approvalsStale: baseline.held.length,
-    evidenceHashChanged: baseline.hash !== corrected.hash,
+    approvalsStale: evidenceHashChanged ? baseline.held.length : 0,
+    evidenceHashChanged,
   };
 
-  // Cross-object hops for one release decision on the held lot.
+  // Measurement rows grouped by their series id prefix, in fixture order.
+  const seriesCounts = new Map();
+  for (const row of lab.measurements) {
+    const prefix = row.id.replace(/-\d+$/, "");
+    seriesCounts.set(prefix, (seriesCounts.get(prefix) ?? 0) + 1);
+  }
+  const series = [...seriesCounts.entries()].map(([prefix, count]) => ({ prefix, count }));
+  const passingCalibrations = lab.calibrations.filter((row) => row.result === "pass").length;
+
+  // Cross-object hops for one look-back on the failed calibration, through to the GP-26Q4 release.
   const chainInstruments = [...new Set(baseline.exposures.flatMap((entry) => entry.path))].sort();
   const chainCalibrations = [
     ...new Set(
@@ -209,16 +221,23 @@ export function measureImpact() {
   ].sort();
   const failedCalibration =
     lab.calibrations.some((row) => row.id === sample.failureId) ? 0 : 1;
+  const calibrationRecords = lab.calibrations.length + failedCalibration;
   const measurements = lab.measurements.length;
   const lots = baselineScope.totalLots;
   const secondPersonApproval = baseline.held.length;
   const noticeDrafts = baseline.customers.reduce((sum, group) => sum + group.lots.length, 0);
-  const noticeDraftsAfter = corrected.customers.reduce((sum, group) => sum + group.lots.length, 0);
+  // After the correction, C's draft stays and B's draft must still be withdrawn.
+  const noticeDraftsToKeep = corrected.customers.reduce((sum, group) => sum + group.lots.length, 0);
+  const correctedCustomerNames = new Set(corrected.customers.map((group) => group.customer));
+  const noticeDraftsToWithdraw = baseline.customers
+    .filter((group) => !correctedCustomerNames.has(group.customer))
+    .reduce((sum, group) => sum + group.lots.length, 0);
+  const noticeDraftsAfter = noticeDraftsToKeep + noticeDraftsToWithdraw;
   const chainRecords = chainInstruments.length + chainCalibrations.length;
-  const totalObjects =
-    failedCalibration + chainRecords + measurements + lots + secondPersonApproval + noticeDrafts;
-  const totalAfterCorrection =
-    failedCalibration + chainRecords + measurements + lots + corrected.held.length + noticeDraftsAfter;
+  // Jira work items: failed calibration, chain instruments, lots and notice drafts.
+  const jiraWorkItems = failedCalibration + chainInstruments.length + lots + noticeDrafts;
+  const jiraWorkItemsAfter =
+    failedCalibration + chainInstruments.length + lots + noticeDraftsAfter;
   const hops = {
     failedCalibration,
     chainInstruments: chainInstruments.length,
@@ -229,15 +248,19 @@ export function measureImpact() {
     lots,
     secondPersonApproval,
     noticeDrafts,
-    totalObjects,
+    jiraWorkItems,
     afterCorrection: {
       noticeDrafts: noticeDraftsAfter,
-      totalObjects: totalAfterCorrection,
+      noticeDraftsToKeep,
+      noticeDraftsToWithdraw,
+      jiraWorkItems: jiraWorkItemsAfter,
     },
   };
 
   return {
     sample: "mass-v3",
+    series,
+    calibrations: { passing: passingCalibrations, records: calibrationRecords },
     baseline: baselineScope,
     correction,
     hops,
@@ -309,20 +332,25 @@ function docMarkdown(m) {
   const afterQ4 = c.flaggedByLot["GP-26Q4"];
   const beforeQ2 = b.flaggedByLot["GP-26Q2"];
   const afterQ2 = c.flaggedByLot["GP-26Q2"];
+  const seriesCountsText = m.series.map((entry) => entry.count).join(" + ");
+  const lotNames = Object.keys(b.flaggedByLot).sort();
+  const lotListText = lotNames.length <= 1
+    ? lotNames.join("")
+    : `${lotNames.slice(0, -1).join(", ")} and ${lotNames[lotNames.length - 1]}`;
   const text = `
-# Manual route and app route: measured work on the fictional mass-v3 sample
+# Manual route and app route: counted work on the fictional mass-v3 sample
 
 Generated by \`node scripts/impact-measure.mjs --write\`; verify with \`node scripts/impact-measure.mjs --check\`.
-The script reads the fictional mass-v3 fixture in \`${SL}\`, the engine in \`${EN}\`, the published CSV exports \`docs/validation/original-export.csv\` and \`docs/validation/corrected-export.csv\`, and the pinned call counts in \`${ES}\`. Every count below is computed from those inputs, not estimated. No time or money claim is made here.
+The script reads the fictional mass-v3 fixture in \`${SL}\`, the engine in \`${EN}\`, the published CSV exports \`docs/validation/original-export.csv\` and \`docs/validation/corrected-export.csv\`, and the pinned call counts in \`${ES}\`. Every count below is computed from those inputs. The manual route rows are a counting model of the records a reviewer must consult, not an observation or timing of anyone doing the work. No time or money claim is made here.
 
 ## Review-scope narrowing on the original sample
 
 | Count | Value | How it is derived |
 | --- | ---: | --- |
-| Measurement rows recorded | ${b.recordedMeasurements} | \`lab.measurements.length\` = 6 + 19 + 23 + 12 + 11 rows from the five series starting at \`${preAt}\`, \`${bal02At}\`, \`${bal01At}\`, \`${bal03At}\` and \`${doseAt}\` (\`${rowsAt}\`); stored against the lot work item at \`${putMeasurementsAt}\` |
+| Measurement rows recorded | ${b.recordedMeasurements} | \`lab.measurements.length\` = ${seriesCountsText} rows from the ${m.series.length} series starting at \`${preAt}\`, \`${bal02At}\`, \`${bal01At}\`, \`${bal03At}\` and \`${doseAt}\` (\`${rowsAt}\`); stored against the lot work item at \`${putMeasurementsAt}\` |
 | Readings in scope | ${b.inScopeReadings} | in-scope results returned by the engine (\`${resultsAt}\`), out of ${b.recordedMeasurements} recorded; ${b.outOfScopeReadings} rows are outside the REF-100G window because their calibration path starts at REF-B (\`${scopeAt}\`) |
 | Results needing review | ${b.flaggedReadings} | ${b.nowFails} now fails + ${b.indeterminate} indeterminate = ${b.flaggedReadings} flagged readings (\`${flaggedAt}\`); ${b.stillConforms} still conform |
-| Lots with results needing review | ${b.flaggedLotCount} of ${b.totalLots} | ${flaggedLotsText}; 4 lot records GP-26Q1 to GP-26Q4 assigned by \`gravimetricLot\` (\`${lotsAt}\`), counted at \`${aggregateAt}\` |
+| Lots with results needing review | ${b.flaggedLotCount} of ${b.totalLots} | ${flaggedLotsText}; ${b.totalLots} lot records ${lotListText} assigned by \`gravimetricLot\` (\`${lotsAt}\`), counted at \`${aggregateAt}\` |
 | Shipped customers requiring review | ${b.shippedCustomers.length} | ${b.shippedCustomers.join(" and ")} (\`${flaggedLoopAt}\` and \`${shippedAt}\`) |
 | Unshipped lot requiring review | ${b.heldLots.length} | ${b.heldLots.join(", ")} (\`${heldAt}\`) |
 
@@ -339,28 +367,34 @@ The corrected export \`docs/validation/corrected-export.csv\` keeps every identi
 | Results needing review | ${c.flaggedReadings} | unchanged: ${c.nowFails} now fails + ${c.indeterminate} indeterminate = ${c.flaggedReadings} (\`${flaggedAt}\`); ${c.stillConforms} still conform. The engine swaps the two changed verdicts: GP-BAL01-03 moves from now fails to still conforms and GP-BAL01-20 moves from still conforms to now fails (\`${resultsAt}\`) |
 | Lots with results needing review | ${c.flaggedLotCount} of ${c.totalLots} | ${afterFlaggedLotsText}; GP-26Q2 falls from ${beforeQ2} to ${afterQ2} flagged readings and GP-26Q4 rises from ${beforeQ4} to ${afterQ4} (\`${aggregateAt}\` and \`${flaggedAt}\`) |
 | Shipped customers requiring review | ${c.shippedCustomers.length} | ${c.shippedCustomers.join(", ")} remains; ${c.removedCustomers.join(", ")} leaves the review list (\`${shippedAt}\`) |
-| Recorded approvals to re-verify against the new evidence | ${c.approvalsStale} | the recorded approval on held lot GP-26Q4 was bound to the earlier evidence hash; the corrected export changes the look-back hash (\`${hashAt}\`), the approval check compares the approved hash with the current report hash (\`${matchAt}\` and \`${identityAt}\`), and a current approval requires a different signer (\`${approvalAt}\` and \`${approvalRuleAt}\`); this recorded approval is now stale |
+| Second-person approvals to re-verify against the new evidence | ${c.approvalsStale} | one required per held lot; the corrected export changes the look-back hash (\`${hashAt}\`), the approval match compares the approved hash with the current report hash (\`${matchAt}\` and \`${identityAt}\`), and a current approval requires a different signer (\`${approvalAt}\` and \`${approvalRuleAt}\`), so the approval required on held lot GP-26Q4 is now stale |
 
-Plain English: for the canonical correction the manual route compares ${c.exportRowsCompared} export rows with the recorded values and re-evaluates ${c.changedReadings} changed readings (${changedText}). The ${c.flaggedReadings} results needing review stay unchanged (${c.stillConforms} still conform, ${c.nowFails} now fails, ${c.indeterminate} indeterminate), but they now span ${c.flaggedLotCount} of the ${c.totalLots} lots instead of ${b.flaggedLotCount}: Fictional Customer B leaves the shipped review list and Fictional Customer C remains, so ${c.shippedCustomers.length} shipped customer needs review. The ${c.approvalsStale} recorded approval on GP-26Q4 no longer matches the new evidence hash and is stale.
+Plain English: for the canonical correction the manual route compares ${c.exportRowsCompared} export rows with the recorded values and re-evaluates ${c.changedReadings} changed readings (${changedText}). The ${c.flaggedReadings} results needing review stay unchanged (${c.stillConforms} still conform, ${c.nowFails} now fails, ${c.indeterminate} indeterminate), but they now span ${c.flaggedLotCount} of the ${c.totalLots} lots instead of ${b.flaggedLotCount}: Fictional Customer B leaves the shipped review list and Fictional Customer C remains, so ${c.shippedCustomers.length} shipped customer needs review. The ${c.approvalsStale} second-person approval to re-verify on GP-26Q4 no longer matches the new evidence hash and is stale.
 
-## Cross-object Jira hops for one release decision
+## Cross-object hops for one look-back on the failed calibration, through to the GP-26Q4 release
 
-One release decision on the held lot GP-26Q4 has to tie together the objects in the table below. The app binds them to the release transition through the evidence hash: the engine hashes the lab input and the report body (\`${hashAt}\`); the recorded hold and approval carry that hash and the lab revision (\`${matchAt}\`, \`${identityAt}\` and \`${holdMatchAt}\`); and the release validator refuses the configured transition unless the hold still matches the current report hash (\`${releaseAt}\` and \`${releaseHashAt}\`). A spreadsheet row cannot bind to a Jira workflow transition.
+One look-back on the failed calibration, through to the GP-26Q4 release, has to tie together the Jira work items and the other records below. The app binds them to the GP-26Q4 release transition through the evidence hash: the engine hashes the lab input and the report body (\`${hashAt}\`); the recorded hold and approval carry that hash and the lab revision (\`${matchAt}\`, \`${identityAt}\` and \`${holdMatchAt}\`); and the Containment release gate validator, installed on the configured release transitions, is designed to refuse release when the approval no longer matches the current evidence hash (\`${releaseAt}\` and \`${releaseHashAt}\`; offline tests; live refusal recorded on staging 19 Dec; judged build pending). A spreadsheet row cannot bind to a Jira workflow transition.
+
+### Jira work items
 
 | Object | Count | Where it lives and how it is derived |
 | --- | ---: | --- |
-| Failed calibration | ${h.failedCalibration} | the failed calibration \`CAL-REF100G-NOV-FAILED\` added by \`sampleRecords\` (\`${failedWorkItemAt}\`); the fixture holds 7 passing calibrations (\`${calibrationsAt}\`) and the failed one is the eighth record |
-| Instrument chain | ${h.chainRecords} | every instrument and passing calibration link on a traceability path from REF-100G (${h.chainInstruments} instruments + ${h.chainCalibrations} calibration links) |
-| - Chain instruments | ${h.chainInstruments} | REF-100G, BAL-01, BAL-02, BAL-03 and DOSE-01 on the exposure paths; REF-B is outside the chain (\`${instrumentsAt}\`) |
-| - Chain calibration links | ${h.chainCalibrations} | CAL-BAL01-0608, CAL-BAL02-MAR, CAL-BAL03-AUG and CAL-DOSE01-SEP, the passing calibrations against REF-100G that open each in-scope path (\`${calibrationsAt}\`) |
-| Measurement rows | ${h.measurements} | \`lab.measurements.length\`, ${h.measurementsInScope} in scope; stored in Forge SQL against the lot work item (\`${putMeasurementsAt}\`) |
-| Lot records | ${h.lots} | GP-26Q1, GP-26Q2, GP-26Q3 and GP-26Q4 (\`${lotsAt}\`) |
-| Second-person approval | ${h.secondPersonApproval} | the recorded approval on held lot GP-26Q4 for the failed calibration source; a current approval needs a different signer (\`${approvalAt}\` and \`${approvalRuleAt}\`) |
+| Failed calibration | ${h.failedCalibration} | the failed calibration \`CAL-REF100G-NOV-FAILED\` added by \`sampleRecords\` (\`${failedWorkItemAt}\`); the fixture holds ${m.calibrations.passing} passing calibrations (\`${calibrationsAt}\`) and the failed record brings the calibration records to ${m.calibrations.records} |
+| Chain instruments | ${h.chainInstruments} | REF-100G, BAL-01, BAL-02, BAL-03 and DOSE-01 on the exposure paths; REF-B is outside the chain (\`${instrumentsAt}\`) |
+| Lot records | ${h.lots} | ${lotListText} (\`${lotsAt}\`) |
 | Notice drafts | ${h.noticeDrafts} | one draft per shipped lot needing review: GP-26Q2 for Fictional Customer B and GP-26Q3 for Fictional Customer C (\`${noticeAt}\` and \`${shippedAt}\`) |
-| Objects tied together, total | ${h.totalObjects} | ${h.failedCalibration} + ${h.chainInstruments} + ${h.chainCalibrations} + ${h.measurements} + ${h.lots} + ${h.secondPersonApproval} + ${h.noticeDrafts} |
-| Objects tied together after the canonical correction | ${h.afterCorrection.totalObjects} | notice drafts fall from ${h.noticeDrafts} to ${h.afterCorrection.noticeDrafts} (GP-26Q3 for Fictional Customer C); the ${h.secondPersonApproval} recorded approval on GP-26Q4 is stale and needs re-approval; the other counts are unchanged |
+| Jira work items, total | ${h.jiraWorkItems} | ${h.failedCalibration} + ${h.chainInstruments} + ${h.lots} + ${h.noticeDrafts} |
+| Jira work items after the canonical correction | ${h.afterCorrection.jiraWorkItems} | notice drafts stay at ${h.afterCorrection.noticeDrafts}: Fictional Customer C's draft stays and Fictional Customer B's draft must be withdrawn; the other counts are unchanged |
 
-Plain English: for one release decision on GP-26Q4 the manual route ties together ${h.totalObjects} objects: ${h.failedCalibration} failed calibration, ${h.chainRecords} instrument-chain records (${h.chainInstruments} instruments and ${h.chainCalibrations} passing calibration links), ${h.measurements} measurement rows, ${h.lots} lot records, ${h.secondPersonApproval} recorded second-person approval and ${h.noticeDrafts} notice drafts (one for each shipped lot needing review). After the canonical correction the same decision ties together ${h.afterCorrection.totalObjects} objects because only ${h.afterCorrection.noticeDrafts} notice draft is needed (GP-26Q3 for Fictional Customer C), while the ${h.secondPersonApproval} recorded approval on GP-26Q4 is stale. The app binds them to the release transition through the evidence hash, so Jira refuses the transition when the evidence changes; a spreadsheet has no such binding to the workflow transition.
+### Also bound by the evidence hash
+
+| Record | Count | Where it lives and how it is derived |
+| --- | ---: | --- |
+| Chain calibration links | ${h.chainCalibrations} | app storage; CAL-BAL01-0608, CAL-BAL02-MAR, CAL-BAL03-AUG and CAL-DOSE01-SEP, the passing calibrations against REF-100G that open each in-scope path (\`${calibrationsAt}\`) |
+| Second-person approval required on held lot GP-26Q4 (one per held lot; recorded in the demo flow) | ${h.secondPersonApproval} | app hold record; a current approval needs a different signer (\`${approvalAt}\` and \`${approvalRuleAt}\`) |
+| Measurement rows | ${h.measurements} | Forge SQL, ${h.measurementsInScope} in scope; \`lab.measurements.length\` stored against the lot work item (\`${putMeasurementsAt}\`) |
+
+Plain English: for one look-back on the failed calibration, through to the GP-26Q4 release, the manual route has to consult ${h.jiraWorkItems} Jira work items: ${h.failedCalibration} failed calibration, ${h.chainInstruments} chain instruments, ${h.lots} lot records and ${h.noticeDrafts} notice drafts (one for each shipped lot needing review). Also bound by the evidence hash are ${h.chainCalibrations} chain calibration links in app storage, ${h.secondPersonApproval} second-person approval required on held lot GP-26Q4 (one per held lot; recorded in the demo flow) and ${h.measurements} measurement rows in Forge SQL, ${h.measurementsInScope} in scope. After the canonical correction the Jira work items stay at ${h.afterCorrection.jiraWorkItems}: Fictional Customer B's draft must be withdrawn and Fictional Customer C's draft stays, so ${h.afterCorrection.noticeDrafts} notice drafts remain, while the second-person approval required on GP-26Q4 is stale. The app binds them to the GP-26Q4 release transition through the evidence hash: the Containment release gate validator, installed on the configured release transitions, is designed to refuse release when the approval no longer matches the current evidence hash (offline tests; live refusal recorded on staging 19 Dec; judged build pending); a spreadsheet has no such binding to the workflow transition.
 
 ## App side
 
@@ -369,13 +403,13 @@ Plain English: for one release decision on GP-26Q4 the manual route ties togethe
 | Look-back panel opens | ${app.panelOpens} | one \`panelSnapshot\` request for the failed calibration panel (\`${appSource("countTest")}\`) |
 | SQL statements | ${app.sqlStatements} | pinned by the count test (\`${appSource("countsBlock")}\` and \`${appSource("countTest")}\`) |
 | Jira requests, total | ${app.jiraRequests} | pinned by the same count test (\`${appSource("countsBlock")}\`) |
-| - as the app | ${app.appJiraRequests} | pinned by the same count test |
-| - as the user | ${app.userJiraRequests} | pinned by the same count test |
+| of which: as the app | ${app.appJiraRequests} | pinned by the same count test |
+| of which: as the user | ${app.userJiraRequests} | pinned by the same count test |
 | Mapped authorization issue reads | ${app.mappedAuthorizationReads} | the panel issue first, then waves of 6 and 4 (\`${appSource("mappedReads")}\` and \`${appSource("readWaveTest")}\`) |
 | Panel issue reads | ${app.panelIssueReads} | pinned by the count test (\`${appSource("issueReads")}\`) |
 | Live first open wall time | ${app.wallTime} | not filled in here |
 
-Plain English: on the app side, one open of the Look-back panel returns the same answer from one \`panelSnapshot\` with ${app.sqlStatements} SQL statements and ${app.jiraRequests} Jira requests (${app.appJiraRequests} as the app and ${app.userJiraRequests} as the user), including ${app.mappedAuthorizationReads} mapped authorization issue reads and ${app.panelIssueReads} panel issue reads. The live first open wall time is measured separately and is left unfilled here.
+Plain English: on the app side, one open of the Look-back panel runs one \`panelSnapshot\` with ${app.sqlStatements} SQL statements and ${app.jiraRequests} Jira requests (${app.appJiraRequests} as the app and ${app.userJiraRequests} as the user), including ${app.mappedAuthorizationReads} mapped authorization issue reads and ${app.panelIssueReads} panel issue reads. The live first open wall time is measured separately and is left unfilled here.
 
 ## Builder spreadsheet benchmark (n=1), screen-recorded
 
@@ -383,7 +417,7 @@ This is a template for one disclosed builder run, labelled builder spreadsheet b
 
 ### Materials
 
-- The fictional mass-v3 sample in the Jira site: the failed calibration \`CAL-REF100G-NOV-FAILED\`, the 5 chain instruments, the 4 passing chain calibration links, the 4 lot records, the measurements, the recorded approval on GP-26Q4 and the notice drafts.
+- The fictional mass-v3 sample in the Jira site: the failed calibration \`CAL-REF100G-NOV-FAILED\`, the ${h.chainInstruments} chain instruments, the ${h.chainCalibrations} passing chain calibration links, the ${h.lots} lot records, the ${h.measurements} measurement rows, the second-person approval required on GP-26Q4 and the ${h.noticeDrafts} notice drafts.
 - \`docs/validation/original-export.csv\` and \`docs/validation/corrected-export.csv\`.
 - A spreadsheet workbook holding the original export and its formulas.
 - A screen recording with visible timestamps that shows the whole task in one take.
@@ -426,11 +460,12 @@ Reporting rule: report the elapsed time exactly as the screen recording shows it
 
 ## Counting rules and limits
 
-- These counts cover the fictional mass-v3 sample under the saved Step policy and the guard-band rule in \`${EN}\`. They are offline counts from the fixture, engine, exports and count test, not a live Jira measurement.
-- A reading needs review when the engine flags it: its overall verdict is now fails or indeterminate (\`${flaggedAt}\`). Lots with results needing review counts the lots holding at least one flagged reading out of the 4 recorded lots.
-- The instrument chain starts at the failed standard REF-100G and includes every instrument and passing calibration link on the engine exposure paths; REF-B is outside the chain because no in-scope reading depends on it.
-- Notice drafts counts one draft per shipped lot needing review, the unit the app creates as a draft customer notice work item (\`${noticeAt}\`), not the number of drafts a particular run happened to create.
-- The second-person approval count is ${h.secondPersonApproval}: the single recorded approval on the held lot GP-26Q4 for the failed calibration source; after the canonical correction it is stale and must be renewed by a different person.
+- These counts cover the fictional mass-v3 sample under the saved Step policy and the guard-band rule in \`${EN}\`. They are offline counts from the fixture, engine, exports and count test, not a live Jira measurement. The manual route rows are a counting model of the records a reviewer must consult, not an observation or timing of anyone doing the work.
+- A reading needs review when the engine flags it: its overall verdict is now fails or indeterminate (\`${flaggedAt}\`). Lots with results needing review counts the lots holding at least one flagged reading out of the ${b.totalLots} recorded lots.
+- The instrument chain starts at the failed standard REF-100G and includes every instrument and passing calibration link on the engine exposure paths; REF-B is outside the chain because no in-scope reading depends on it. The ${h.chainInstruments} chain instruments are Jira work items. The ${h.chainCalibrations} passing chain calibration links sit in app storage and are reported separately.
+- Jira work items counts the failed calibration, the chain instruments, the lot records and the notice drafts. The chain calibration links (app storage), the second-person approval (app hold record) and the measurement rows (Forge SQL) are reported separately under also bound by the evidence hash.
+- Notice drafts counts one draft per shipped lot needing review, the unit the app creates as a draft customer notice work item (\`${noticeAt}\`), not the number of drafts a particular run happened to create. After the canonical correction it stays at ${h.afterCorrection.noticeDrafts}: Fictional Customer C's draft stays (${h.afterCorrection.noticeDraftsToKeep}) and Fictional Customer B's draft must be withdrawn (${h.afterCorrection.noticeDraftsToWithdraw}).
+- The second-person approval count is the held-lot count: ${h.secondPersonApproval} required approval, one per held lot, for held lot GP-26Q4. The demo flow records it; after the canonical correction it is stale and must be renewed by a different person.
 - The app side counts come from the existing offline count tests and are offline implementation counts; the live first open wall time is measured separately and is not reported here.
 - The builder spreadsheet benchmark is a template only: one disclosed builder run (n=1), screen-recorded, with the timing fields left blank. No minutes or money saved are claimed.
 `;
@@ -447,7 +482,7 @@ for (const arg of args) {
 }
 if (args.includes("--help")) {
   console.log("Usage: node scripts/impact-measure.mjs [--json | --write | --check]");
-  console.log("  --json   print the measured counts as JSON (default)");
+  console.log("  --json   print the counted values as JSON (default)");
   console.log("  --write  write docs/validation/impact-measure.md");
   console.log("  --check  verify docs/validation/impact-measure.md matches the script");
   process.exit(0);
