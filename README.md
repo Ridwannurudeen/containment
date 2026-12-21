@@ -1,6 +1,6 @@
 # Containment
 
-When a reference standard or instrument fails calibration, Containment finds every affected result, product lot and shipped customer, holds the lot and requires a second approver before Jira releases it. In the fictional mass-v3 sample, 65 in-scope results narrow to 16 needing review across 2 shipped customers.
+When a reference standard or instrument fails calibration, Containment finds every affected result, product lot and shipped customer, lets an authorized person hold the lot, and its Jira release gate is designed to refuse release until a different authorized person approves the current evidence (live refusal on the judged build is pending live proof). In the fictional mass-v3 sample, 65 in-scope results narrow to 16 needing review across 2 shipped customers.
 
 ## Why the exchanged readings matter
 
@@ -29,7 +29,7 @@ Containment runs natively on Forge and Jira. The manifest (`forge/manifest.yml`)
 
 ## Judge quickstart
 
-1. You are a site admin on a test Jira site.
+1. You are an organization admin (or a site admin who can install apps and grant consent) on a test Jira site.
 2. Create a blank team-managed software project.
 3. Install from the installation link provided in the Devpost testing instructions, and leave every default as it is.
 
@@ -185,6 +185,10 @@ The following are open until recorded on the judged build and are not claimed as
 
 - Installation from the distribution link, fresh and populated upgrade, workflow setup, validator attachment, and the Get started link route.
 - Creating a fresh software space from Configure on the judged build.
+- Validator refusal of a stale approval and release after renewal on the judged build (seen on staging candidate 3, 19 Dec 2026).
+- Guard recovery and the five-minute reconciler.
+- A two-account run of the second-person rule.
+- A live Teamwork Graph onset candidate and consent.
 - Cold first-open timing and the phone layout.
 - Native Rovo agent live answers; Atlassian MCP enablement, authorized invocation and restricted-user refusal; and the `app.rovo` schema check with a CLI that accepts the field.
 - The independent metrologist ruling on the guard band and uncertainty convention, and practitioner sessions (none has been run).

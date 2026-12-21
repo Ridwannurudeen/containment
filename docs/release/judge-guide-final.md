@@ -1,14 +1,14 @@
 # Containment judge guide
 
-Containment helps calibration and quality teams decide which results, customers and release approvals need another look when measurement evidence changes. Run the fictional sample walkthrough in an isolated Jira software space, about 10 minutes; expected figures are in `docs/numbers.md`. A second fictional sample, **Sterilisation temperature chain (fictional)**, is described under Go deeper. Install from the installation link provided in the Devpost testing instructions. The **Get started** link opening the **Lab settings** page is pending live check on the judged build; if it does not open that page, use **Manage apps** > **Containment** > **Configure**.
+Containment helps calibration and quality teams decide which results, customers and release approvals need another look when measurement evidence changes. Run the fictional sample walkthrough in an isolated Jira software space; expected figures are in `docs/numbers.md`. A second fictional sample, **Sterilisation temperature chain (fictional)**, is described under Go deeper. Install from the installation link provided in the Devpost testing instructions. The **Get started** link opening the **Lab settings** page is pending live check on the judged build; if it does not open that page, use **Manage apps** > **Containment** > **Configure**.
 
 ## Quickstart
 
-1. You are a site admin on a test Jira site.
+1. You are an organization admin (or a site admin who can install apps and grant consent) on a test Jira site.
 2. Create a blank team-managed software project.
 3. Install from the installation link provided in the Devpost testing instructions, then open Configure and leave every default as it is.
 
-The panel's Hero walkthrough tracks the same journey from guide step 4 onward in 7 in-app steps; the steps below number the guide path from 1 to 10 and name the matching in-app step where it differs. Prerequisites in full, including the permission matrix and workflow constraints, are under Go deeper.
+The panel's Hero walkthrough tracks the same journey from guide step 4 onward in 7 in-app steps; the steps below number the guide path from 1 to 10 and name the matching in-app step. Prerequisites in full, including the permission matrix and workflow constraints, are under Go deeper.
 
 1. **Install and open Configure.** Open the app's **Get started** link, or **Manage apps** > **Containment** > **Configure**, headed `Lab settings`.
 2. **Preview.** Choose **Preview the investigation**, then **Preview the correction**; both run in memory before setup.
@@ -16,11 +16,11 @@ The panel's Hero walkthrough tracks the same journey from guide step 4 onward in
 3. **Run guided setup.** Pick the space, work-item and link types, choose **Run guided setup**: four **Done** steps; run **Self-test**.
 4. **Open failed calibration.** Choose **Open failed calibration <KEY>** and open **Look-back**: `Look-back: REF-100G`, 71 measurements, 49 / 8 / 8, 16 needing review.
 5. **Draft the notice.** (In-app step 2 of 7.) In **Look-back**, choose **Review containment** (top right of Look-back); it scrolls to **Lots and customers**. On GP-26Q2 choose **Draft notice**, **Open draft <KEY>**; leave unsent and return.
-6. **See the first refusal.** (In-app step 3 of 7.) In **Lots and customers**, click **GP-26Q4**. It opens the lot. On the right, expand its **Containment** panel marked **Lot** (`Lot GP-26Q4`, `Held by the fictional sample technician.`), then try the transition to **Done** using Jira's status button: refused with `Release requirements are outstanding.`
-7. **Approve the original evidence.** (In-app step 4 of 7.) In that panel, under `CAL-REF100G-NOV-FAILED`, choose **Approve release**. **Approve the original evidence and leave GP-26Q4 unreleased. Do not select Done yet. Return to the failed calibration and import the correction.**
-8. **Import the correction.** (In-app step 5 of 7.) Choose **Open source calibration <KEY>** (the failed calibration that caused the hold), **Edit lab** > **CSV import** > **Load corrected export** > **Preview import** > **Import 2 measurements** > **Return to failed calibration**. Totals stay 49 / 8 / 8; B leaves review, C stays.
-9. **See the stale refusal and withdraw the draft.** On **Look-back**, select **GP-26Q4**, expand its **Containment** panel marked **Lot**, and try **Done** again: refused. The source now reads `Review this source again. Its hold or approval is for older evidence.` Click **Open source calibration <KEY>**, choose **Review containment**, then **Withdraw draft <KEY>** on GP-26Q2 (draft key from step 5).
-10. **Re-hold, approve and release.** In **Lots and customers**, select **GP-26Q4**, expand its **Containment** panel marked **Lot**; choose **Repair hold** and **Approve release**, then transition to **Done**: the lot shows `Jira status Done.`
+6. **See the first refusal.** (Before in-app step 3 of 7.) In **Lots and customers**, click **GP-26Q4**. It opens the lot. On the right, expand its **Containment** panel marked **Lot** (`Lot GP-26Q4`, `Held by the fictional sample technician.`), then try the transition to **Done** using Jira's status button: refused with `Release requirements are outstanding.`
+7. **Approve the original evidence.** (In-app step 3 of 7.) In that panel, under `CAL-REF100G-NOV-FAILED`, choose **Approve release**. **Approve the original evidence and leave GP-26Q4 unreleased. Do not select Done yet. Return to the failed calibration and import the correction.**
+8. **Import the correction.** (In-app step 4 of 7.) Choose **Open source calibration <KEY>** (the failed calibration that caused the hold), **Edit lab** > **CSV import** > **Load corrected export** > **Preview import** > **Import 2 measurements** > **Return to failed calibration**. Totals stay 49 / 8 / 8; B leaves review, C stays.
+9. **See the stale refusal and withdraw the draft.** (In-app step 5 of 7.) On **Look-back**, select **GP-26Q4**, expand its **Containment** panel marked **Lot**, and try **Done** again: refused. The source now reads `Review this source again. Its hold or approval is for older evidence.` Click **Open source calibration <KEY>**, choose **Review containment**, then **Withdraw draft <KEY>** on GP-26Q2 (draft key from step 5).
+10. **Re-hold, approve and release.** (In-app step 6 of 7.) In **Lots and customers**, select **GP-26Q4**, expand its **Containment** panel marked **Lot**; choose **Repair hold** and **Approve release**, then transition to **Done**: the lot shows `Jira status Done.`
 
 ## If something goes wrong
 

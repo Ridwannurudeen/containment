@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -852,6 +853,19 @@ describe("submission-truth facts match the engine and sample", () => {
       checked.report.findings.filter((finding) => finding.severity === "error"),
       [],
     );
+    const measuredCount = /(\d[\d,]*) tests in (\d+) suites/.exec(readRepo("docs/release/claims-ledger.md"));
+    assert.ok(measuredCount, "the ledger records the measured test count");
+    assert.ok(text.includes(measuredCount[0]), "README test count matches the ledger's recorded run");
+    const runs = 2 * facts.census.crossLotExchanges;
+    assert.match(text, new RegExp(`\\b${runs} of ${runs} runs completed`));
+    for (const m of text.matchAll(/\b(\d+) of (\d+) runs\b/g)) {
+      assert.ok(
+        [String(runs), String(runs / 2)].includes(m[2]) && Number(m[1]) <= Number(m[2]),
+        "README run figure uses the lifecycle denominator: " + m[0],
+      );
+    }
+    const fuzz = /(\d+) sequences/.exec(readRepo("docs/release/claims-ledger.md"))![1];
+    assert.match(text, new RegExp(`\\b${fuzz} sequences`), "README fuzz count matches the ledger record");
     const proposal = readRepo("docs/release/readme-proposed-changes.md");
     assert.equal(proposal.split(/\r?\n/)[0], "# Applied README");
     assert.match(proposal, /README\.md` at commit `[0-9a-f]{7,40}`/, "the proposal records where the README was applied");
@@ -1281,14 +1295,19 @@ describe("submission-truth facts match the engine and sample", () => {
   });
 
   test("the README and ledger qualify release protection without absolute wording", () => {
-    const files = ["README.md", "docs/release/claims-ledger.md"];
+    const files = [
+      "README.md",
+      "docs/release/claims-ledger.md",
+      "docs/release/devpost-draft.md",
+      "docs/release/judge-guide-final.md",
+    ];
     const consequence = /\b(release[ds]?|releasing|done|refus(?:e|ed|es|al|ing))\b/i;
     for (const file of files) {
       for (const [index, line] of readRepo(file).split(/\r?\n/).entries()) {
         const prose = line
           .replace(/`[^`]*`/g, " ")
-          .replace(/\btests? "[^"]*"/g, " ");
-        for (const match of prose.matchAll(/\b(never|unconditional(?:ly)?)\b/gi)) {
+          .replace(/\btests? (?:"[^"]*"(?:,\s*)?)+/g, " ");
+        for (const match of prose.matchAll(/\b(never|unconditional(?:ly)?|always|guarantee[sd]?|cannot)\b/gi)) {
           const at = match.index ?? 0;
           const window = prose.slice(Math.max(0, at - 90), at + match[0].length + 90);
           assert.equal(
@@ -1299,7 +1318,22 @@ describe("submission-truth facts match the engine and sample", () => {
         }
       }
     }
+    for (const file of ["README.md", "docs/release/devpost-draft.md"]) {
+      const text = readRepo(file);
+      const lead = text.split(/\n\s*\n/)[1];
+      for (const sentence of lead.split(/(?<=[.!?])\s+/)) {
+        if (/\b(?:requires|blocks|refuses?)\b[^.]*\b(?:before|until)\b[^.]*\breleas/i.test(sentence)) {
+          assert.match(
+            sentence,
+            /designed|pending live proof/i,
+            file + " lead sentence qualifies release blocking: " + sentence,
+          );
+        }
+      }
+    }
     const readme = readRepo("README.md");
+    assert.match(readme, /can still let the lot enter Done/);
+    assert.ok(readRepo("docs/release/claims-ledger.md").includes("can still let the lot enter Done"));
     assert.match(
       readme,
       /correction[^\n]{0,260}\bDone\b/i,
@@ -1370,6 +1404,21 @@ describe("submission-truth facts match the engine and sample", () => {
     for (const value of [facts.census.inScopeReadings, flagged]) {
       assertNumber(readme, value, "README census");
     }
+    for (const [label, count] of [
+      [labels.sameIndividual, sameIndividual],
+      [labels.sameFlagged, sameFlagged],
+      [labels.differentFlagged, differentFlagged],
+      [labels.differentShipped, differentShipped],
+      ["Total", total],
+    ] as const) {
+      assert.ok(readme.includes(`| ${label} | ${count} |`), `README census row matches ${label}`);
+    }
+    assert.match(readme, new RegExp(`\\b${flagged}\\b[^.]{0,40}\\(${differentFlagged} \\+ ${differentShipped}\\)`));
+    assert.match(
+      draft,
+      new RegExp(`\\b${total}\\b[^.]*\\b${sameIndividual}\\b[^.]*\\b${sameFlagged}\\b[^.]*\\b${differentFlagged}\\b[^.]*\\b${differentShipped}\\b`),
+      "devpost census figures keep their category order",
+    );
   });
   test("judge-guide-final is marker-free and its owner checklist maps every dropped marker to a checklist row", () => {
     const final = readRepo("docs/release/judge-guide-final.md");
@@ -1512,6 +1561,33 @@ describe("submission-truth facts match the engine and sample", () => {
       assert.ok(file.includes(label), "source still carries the button label: " + label);
       assert.ok(final.includes(label), "judge-guide-final names the button: " + label);
     }
+    const norm = (s: string) => s.replace(/\s+/g, " ");
+    const ui = norm(
+      [
+        ...repoFilesUnder("forge/src"),
+        ...repoFilesUnder("forge/ui/src"),
+        "forge/static/index.html",
+        "forge/static/admin.ts",
+        ...repoFilesUnder("shared"),
+        ...repoFilesUnder("forge/test"),
+        ...repoFilesUnder("forge/ui/test"),
+      ]
+        .map(readRepo)
+        .join("\n"),
+    );
+    const templated = [/^Sterilisation temperature chain \(fictional\)\. \d+ sample records ready\.$/];
+    for (const file of ["docs/release/judge-guide-final.md", "docs/release/devpost-draft.md"]) {
+      const t = readRepo(file);
+      for (const m of [
+        ...t.matchAll(/`([A-Z][^`]{19,}[.?])`/g),
+        ...t.matchAll(/"([A-Z][^"]{19,}[.?])"/g),
+      ]) {
+        assert.ok(
+          ui.includes(norm(m[1])) || templated.some((r) => r.test(m[1])),
+          file + " quotes UI text the source or tests carry: " + m[1],
+        );
+      }
+    }
   });
   test("judge guide and README keep the operational labels and source carries them", () => {
     const final = readRepo("docs/release/judge-guide-final.md");
@@ -1567,6 +1643,20 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(recording.includes("Review containment"));
     assert.ok(demo.includes("Review containment"));
     assert.equal(/`forge\/ui\/src\/App\.tsx:\d+`/.test(demo), false, "demo script does not pin the toolbar instruction to a shifting source line number");
+    for (const file of [
+      "docs/release/judge-guide-final.md",
+      "docs/release/judge-guide-final-owner-checklist.md",
+      "docs/release/recording-sequence.md",
+      "docs/release/demo-script.md",
+      "docs/release/shot-list.md",
+      "README.md",
+    ]) {
+      assert.equal(
+        /lot's \*\*Look-back\*\*|\*\*Look-back\*\* panel source block|own Look-back|Lot \*\*Look-back\*\*/.test(readRepo(file)),
+        false,
+        file + " gives a lot no Look-back panel",
+      );
+    }
     assertNoDashesOrBanned("docs/release/judge-guide-final.md", final, [
       ["old review containment chain", /choose \*\*Review containment\*\* > \*\*Draft notice\*\*/],
       ["old withdraw instruction", /choose \*\*Withdraw draft\*\* on GP-26Q2/],
@@ -1631,6 +1721,16 @@ describe("submission-truth facts match the engine and sample", () => {
     }
     assert.equal(/writes or other actions are never retried/.test(draft), false, "devpost draft keeps the retry rule in the judge guide");
     assert.equal(/the write is never repeated/.test(draft), false, "devpost draft keeps the write rule in the judge guide");
+    for (const [name, t] of [["final", final], ["draft", draft]] as const) {
+      assert.equal(
+        /writes or other actions are never retried|and a write is never repeated|the write is never repeated|its own message, writes are never retried/.test(t),
+        false,
+        name + " has no unqualified retry claim",
+      );
+      if (/\bnever (?:retried|repeated)\b/i.test(t)) {
+        assert.match(t, /valid pending approval reply/i, name + " qualifies never-retried with the pending approval continuation");
+      }
+    }
     assertNoDashesOrBanned("docs/release/judge-guide-final.md", final);
     assertNoDashesOrBanned("docs/release/devpost-draft.md", draft);
     assertMarkdownLinksResolve("docs/release/judge-guide-final.md", final);
@@ -2001,6 +2101,18 @@ function copyDoc(
 const readRepo = (relative: string) =>
   readFileSync(new URL(relative, root), "utf8");
 
+function repoFilesUnder(directory: string): string[] {
+  const full = fileURLToPath(new URL(directory, root));
+  const files: string[] = [];
+  for (const entry of readdirSync(full, { withFileTypes: true })) {
+    if (entry.name === "generated" || entry.name === "assets") continue;
+    const relative = path.posix.join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...repoFilesUnder(relative));
+    else files.push(relative);
+  }
+  return files;
+}
+
 describe("check-submission.mjs on corrupted temp copies", () => {
   test("reports a wrong sample figure at its file and line without touching the copy", () => {
     tempRepo((directory) => {
@@ -2326,9 +2438,8 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       "the README describes the four read-only GET tools with the manifest names and count",
     );
     const wrongTools = text.replace(/\b(?:four|4)(?=[^.\n]*read-only)/i, "three");
-    if (wrongTools !== text) {
-      assert.equal(describesTools(wrongTools), false, "a wrong README tool count fails the manifest-derived check");
-    }
+    assert.notEqual(wrongTools, text, "the README tool count can be mutated for the check");
+    assert.equal(describesTools(wrongTools), false, "a wrong README tool count fails the manifest-derived check");
     assert.equal(
       describesTools("The native Rovo agent and MCP server expose three read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`."),
       false,
@@ -2415,6 +2526,40 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         severity: "error",
       });
     });
+  });
+  test("the real README figures, lot change and customer change are parsed by the checker", () => {
+    const readme = readRepo("README.md");
+    for (const [pattern, replacement, rule] of [
+      [/49 still conform, 8 now fail and 8 indeterminate/, "49 still conform, 7 now fail and 9 indeterminate", "stale-figure"],
+      [/GP-26Q4 goes from 7 to 8/, "GP-26Q4 goes from 7 to 9", "wrong-lot-change"],
+      [
+        /Fictional Customer B leaves review and Fictional Customer C stays in review/,
+        "Fictional Customer B stays in review and Fictional Customer C leaves in review",
+        "wrong-customer-change",
+      ],
+    ] as const) {
+      const match = pattern.exec(readme);
+      assert.ok(match, "README carries the phrase for the real-doc probe: " + pattern);
+      const mutated = readme.replace(pattern, replacement);
+      assert.notEqual(mutated, readme, "the real-doc probe mutates the README: " + pattern);
+      tempRepo((directory) => {
+        copyDoc(directory, "README.md", mutated);
+        const { status, report } = checkJson([
+          "--root",
+          directory,
+          "--files",
+          "README.md",
+          "--draft",
+        ]);
+        assert.equal(status, 1, replacement);
+        findFinding(report, {
+          file: "README.md",
+          line: lineOf(readme, match[0]),
+          rule,
+          severity: "error",
+        });
+      });
+    }
   });
   test("reports an em dash at its file and line", () => {
     tempRepo((directory) => {

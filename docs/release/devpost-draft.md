@@ -1,6 +1,6 @@
 # Containment
 
-When a reference standard fails calibration, Containment finds every affected result, product lot and shipped customer, holds the lot and requires a second approver before the release can proceed. In the fictional mass-v3 sample, 65 in-scope results narrow to 16 needing review across 2 shipped customers.
+When a reference standard fails calibration, Containment finds every affected result, product lot and shipped customer, lets an authorized person hold the lot, and its Jira release gate is designed to refuse release until a different authorized person approves the current evidence (live refusal on the judged build is pending live proof). In the fictional mass-v3 sample, 65 in-scope results narrow to 16 needing review across 2 shipped customers.
 
 The differentiator is what happens when a lab corrects two exchanged readings after a lot was approved. The verdict totals stay 49 / 8 / 8 and 16 results still need review, but Customer B leaves the review list, Customer C stays in review, GP-26Q2 goes from 1 to 0 and held lot GP-26Q4 goes from 7 to 8. The approval for GP-26Q4 covered the earlier evidence. Containment is a native Forge app for Jira built to catch that change before a release moves.
 
@@ -29,7 +29,7 @@ Containment is built for calibration and manufacturing quality teams in Apps for
 
 ## Testing instructions
 
-Install: the installation link provided in the Devpost testing instructions (organization admin; takes about 1 minute).
+Install from the installation link given in this field (organization admin). [OWNER: paste the installation link in the Devpost form only]
 
 Judge path in 10 steps: follow the [judge guide](judge-guide-final.md) for the fictional mass-v3 walkthrough, from guided setup to the scripted stale-approval refusal, draft withdrawal, hold repair, renewed approval and release. The guide also holds the troubleshooting table and live-proof notes.
 
@@ -45,7 +45,7 @@ On the saved investigation, **Edit lab** > **CSV import** > **Preview a reading 
 | 03 ↔ 14 | Verdicts change while the flagged IDs and shipped customers stay the same | B and C both remain |
 | 03 ↔ 20 (canonical example) | Customer B leaves review and Customer C stays | C only |
 
-Beside the control the page states the census: "Of 151 exchanges, 97 keep every verdict, 2 change verdicts but not which readings are flagged, 36 change which readings are flagged, and 16 also change which shipped customers need review." It also states that renewing a hold after any saved exchange other than 03 ↔ 20 needs a second person, and that the preview saves nothing. The saved investigation also offers the 151-exchange explorer.
+Under **Choose two readings** the Configure page shows the census and notes that renewing a hold after any saved exchange other than 03 ↔ 20 needs a second person. Of 151 exchanges, 97 keep every verdict, 2 change verdicts but not which readings are flagged, 36 change which readings are flagged, and 16 also change which shipped customers need review. The 16 are included in the 52. The preview saves nothing, and the saved investigation also offers the 151-exchange explorer.
 
 ## Reproducibility appendix
 
@@ -74,7 +74,7 @@ Exact confirmation messages, automatic rereads and retry rules are documented in
 
 The calculations, validator behavior and decision sequence are exercised by local source and tests, including the deterministic 151-exchange swap lifecycle matrix linked below. Live receipts on the judged build are pending live proof; a 19 Dec 2026 staging receipt for the refusal, release after renewal and one Teamwork Graph onset candidate is recorded in the repository and still requires re-verification on the judged build.
 
-Completed local evidence includes the deterministic 151-exchange swap lifecycle matrix (302 runs across both orders: all 151 exchanges made the original approval stale and blocked release; before renewal, B's withdrawal was accepted in 16 runs and refused in 135 because B still required review, and all 151 subsequent release attempts were blocked; 150 human holders were refused self-approval on non-preset exchanges, and the single designated solo exchange retained the fictional holder) in the [swap lifecycle matrix](../validation/swap-lifecycle.md), and 300 randomized local recovery sequences. The practitioner protocol was written and committed before any session. An automated review of the blinded practitioner kit's fidelity to that protocol was run inside the build pipeline on a kit the builders wrote; it is not independent evidence and is not a professional validation of the calculations or the live workflow. No independent review is claimed. The fictional example makes no claim of measured time or cost savings and is not a regulatory certification.
+Completed local evidence includes the deterministic 151-exchange swap lifecycle matrix (302 runs across both orders: all 151 exchanges made the original approval stale and blocked release; before renewal, B's withdrawal was accepted in 16 and refused in 135 of the 151 exchanges in each order (32 and 270 across the 302 runs), and all 151 subsequent release attempts were blocked; 150 human holders were refused self-approval on non-preset exchanges, and the single designated solo exchange retained the fictional holder) in the [swap lifecycle matrix](../validation/swap-lifecycle.md), and 300 randomized local recovery sequences. The practitioner protocol was written and committed before any session. An automated review of the blinded practitioner kit's fidelity to that protocol was run on a kit the builders wrote; it is not independent evidence and is not a professional validation of the calculations or the live workflow. No independent review is claimed. The fictional example makes no claim of measured time or cost savings and is not a regulatory certification.
 
 Native Rovo, Teamwork Graph and external MCP are optional. Live Rovo answers and MCP enablement on the judged build are pending live proof. In a 14 July onset preview, review falls from 16 to 11 when a reviewer selects the direct Jira link; where Teamwork Graph returns a two-link candidate, a second marker labelled `Teamwork Graph: two links away` gives the same preview for that date. Jira supplies the actual work-item status, and people decide.
 
@@ -82,4 +82,4 @@ Native Rovo, Teamwork Graph and external MCP are optional. Live Rovo answers and
 
 - Publish the Marketplace listing after the judged-build checks. The listing and distribution are not claimed as live here.
 - Use the optional bench-bridge serial reader for direct balance capture; it is included as an optional local tool.
-- Extend to more measurement domains: the pressure and thermal samples already import in the offline app.
+- Extend to more measurement domains: pressure cases already import through Import case, and a thermal sterilisation sample ships in Configure.
