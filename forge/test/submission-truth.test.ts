@@ -679,13 +679,13 @@ describe("submission-truth facts match the engine and sample", () => {
     }
   });
 
-  test("the proposed README replacement carries the complete structure and canonical truths", () => {
-    const file = "docs/release/readme-proposed-changes.md";
+  test("the README carries the complete structure and canonical truths and the proposal records its application", () => {
+    const file = "README.md";
     const text = readRepo(file);
     const lines = text.split(/\r?\n/);
-    assert.equal(lines[0], "# Proposed README for Containment");
-    assert.ok(text.includes("````markdown\n# Containment\n"), "the proposal wraps the README in a four-backtick block");
-    assert.ok(text.trimEnd().endsWith("````"), "the proposal closes the four-backtick block");
+    assert.equal(lines[0], "# Containment");
+    assert.ok(text.includes("\n# Containment\n"), "the README carries the Containment title");
+    assert.equal(text.includes("````markdown"), false, "the applied README carries no proposal fence");
     for (const heading of [
       "# Containment",
       "## The problem: a corrected calibration after a lot was approved",
@@ -699,7 +699,7 @@ describe("submission-truth facts match the engine and sample", () => {
       "## Pending live proof",
       "## License",
     ]) {
-      assert.ok(text.includes(`\n${heading}\n`), `the proposed README carries heading: ${heading}`);
+      assert.ok(text.includes(`\n${heading}\n`), `the README carries heading: ${heading}`);
     }
     for (const truth of [
       "302 of 302 runs completed",
@@ -708,11 +708,11 @@ describe("submission-truth facts match the engine and sample", () => {
       "`docs/release/judge-guide-final.md`",
       "pending live proof",
     ]) {
-      assert.ok(text.includes(truth), `the proposed README carries: ${truth}`);
+      assert.ok(text.includes(truth), `the README carries: ${truth}`);
     }
     const staticCount =
       "Counted on 20 December 2026 at commit `0cb23f1`, the static `test()` and `it()` call count under `forge/test` and `forge/ui/test` is 1,748 across the 79 default files (1,244 backend plus 504 UI calls); the separate lifecycle file adds one call, 1,749 across 80 files.";
-    assert.ok(text.includes(staticCount), "the proposed README pins the static test call count to commit 0cb23f1");
+    assert.ok(text.includes(staticCount), "the README pins the static test call count to commit 0cb23f1");
     const corrected = facts.scenarios.correctedExport;
     assert.deepEqual(corrected.customersLeavingReview, ["B"]);
     assert.deepEqual(corrected.shippedCustomers, ["C"]);
@@ -720,7 +720,7 @@ describe("submission-truth facts match the engine and sample", () => {
       text.includes(
         `Fictional Customer ${corrected.customersLeavingReview[0]} leaves the review list, and Fictional Customer ${corrected.shippedCustomers[0]} stays in review.`,
       ),
-      "the proposed README states the corrected customer consequence from the facts file",
+      "the README states the corrected customer consequence from the facts file",
     );
     const lotChange = facts.amendments.canonical.reviewByLotChange ?? {};
     assert.deepEqual(lotChange["GP-26Q2"], { from: 1, to: 0 });
@@ -729,23 +729,28 @@ describe("submission-truth facts match the engine and sample", () => {
       text.includes(
         `Lot GP-26Q2 goes from ${lotChange["GP-26Q2"].from} to ${lotChange["GP-26Q2"].to} results requiring review, and held lot GP-26Q4 goes from ${lotChange["GP-26Q4"].from} to ${lotChange["GP-26Q4"].to}.`,
       ),
-      "the proposed README states the corrected lot consequences from the facts file",
+      "the README states the corrected lot consequences from the facts file",
     );
     assert.ok(
       text.includes("Open **Look-back** on the failed Calibration for the report:"),
-      "the proposed README directs readers to Look-back on the failed calibration",
+      "the README directs readers to Look-back on the failed calibration",
     );
-    assert.equal(text.includes("Only the failed Calibration has a Look-back panel"), false, "the proposed README carries no Look-back panel exclusivity claim");
-    assert.equal(text.includes("](scripts/verify-site.md)"), false, "the proposal does not point at the retired site guide");
-    assert.equal(text.includes("stop the shipment"), false, "the proposal uses the block the release wording");
-    assert.equal(text.includes("who must be told"), false, "the proposal does not claim mandatory contact");
-    assert.equal(/[\u2013\u2014]/.test(text), false, "the proposal has no em or en dashes");
+    assert.equal(text.includes("Only the failed Calibration has a Look-back panel"), false, "the README carries no Look-back panel exclusivity claim");
+    assert.equal(text.includes("](scripts/verify-site.md)"), false, "the README does not point at the retired site guide");
+    assert.equal(text.includes("stop the shipment"), false, "the README uses the block the release wording");
+    assert.equal(text.includes("who must be told"), false, "the README does not claim mandatory contact");
+    assert.equal(/[\u2013\u2014]/.test(text), false, "the README has no em or en dashes");
     const checked = checkJson(["--files", file, "--draft"]);
     assert.equal(checked.status, 0);
     assert.deepEqual(
       checked.report.findings.filter((finding) => finding.severity === "error"),
       [],
     );
+    const proposal = readRepo("docs/release/readme-proposed-changes.md");
+    assert.equal(proposal.split(/\r?\n/)[0], "# Applied README");
+    assert.match(proposal, /README\.md` at commit `[0-9a-f]{7,40}`/, "the proposal records where the README was applied");
+    assert.equal(proposal.includes("````"), false, "the proposal no longer duplicates the README block");
+    assert.equal(proposal.includes("## How it works"), false, "the proposal no longer repeats README sections");
   });
 
   test("every ledger citation names a symbol inside its cited range", () => {
@@ -1117,7 +1122,7 @@ describe("submission-truth facts match the engine and sample", () => {
     });
   });
 
-  test("the proposed README scope table and ledger scopes match the manifest", () => {
+  test("the README scope table and ledger scopes match the manifest", () => {
     const manifestLines = readRepo("forge/manifest.yml").split(/\r?\n/);
     const scopesAt = manifestLines.findIndex((line) => /^  scopes:\s*$/.test(line));
     assert.notEqual(scopesAt, -1, "forge/manifest.yml declares permissions.scopes");
@@ -1128,11 +1133,11 @@ describe("submission-truth facts match the engine and sample", () => {
       scopes.push(match[1]);
     }
     assert.ok(scopes.length > 0, "forge/manifest.yml lists at least one scope");
-    const proposalLines = readRepo("docs/release/readme-proposed-changes.md").split(/\r?\n/);
-    const headingAt = proposalLines.findIndex((line) => line === "### Manifest scopes");
-    assert.notEqual(headingAt, -1, "the proposal carries the Manifest scopes table");
+    const readmeLines = readRepo("README.md").split(/\r?\n/);
+    const headingAt = readmeLines.findIndex((line) => line === "### Manifest scopes");
+    assert.notEqual(headingAt, -1, "the README carries the Manifest scopes table");
     const tableScopes: string[] = [];
-    for (const line of proposalLines.slice(headingAt + 1)) {
+    for (const line of readmeLines.slice(headingAt + 1)) {
       if (!line.startsWith("|")) {
         if (tableScopes.length > 0) break;
         continue;
@@ -1144,7 +1149,7 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.deepEqual(
       [...tableScopes].sort(),
       [...scopes].sort(),
-      "the proposal Manifest scopes table lists exactly the scopes in forge/manifest.yml",
+      "the README Manifest scopes table lists exactly the scopes in forge/manifest.yml",
     );
     const ledger = readRepo("docs/release/claims-ledger.md");
     const words = [
@@ -1163,16 +1168,16 @@ describe("submission-truth facts match the engine and sample", () => {
         `the ledger scope-use rows cover ${scope}`,
       );
     }
-    const proposal = readRepo("docs/release/readme-proposed-changes.md");
+    const readme = readRepo("README.md");
     assert.ok(
-      proposal.includes("Creating a fresh software space from Configure on the judged build."),
-      "the proposal lists fresh space creation under pending live proof",
+      readme.includes("Creating a fresh software space from Configure on the judged build."),
+      "the README lists fresh space creation under pending live proof",
     );
   });
 
-  test("the proposal and ledger qualify release protection without absolute wording", () => {
+  test("the README and ledger qualify release protection without absolute wording", () => {
     const files = [
-      "docs/release/readme-proposed-changes.md",
+      "README.md",
       "docs/release/claims-ledger.md",
     ];
     const consequence = /\b(release[ds]?|releasing|done|refus(?:e|ed|es|al|ing))\b/i;
@@ -1192,15 +1197,15 @@ describe("submission-truth facts match the engine and sample", () => {
         }
       }
     }
-    const proposal = readRepo("docs/release/readme-proposed-changes.md");
+    const readme = readRepo("README.md");
     const ledger = readRepo("docs/release/claims-ledger.md");
     assert.ok(
-      proposal.includes("in that window a concurrent correction can still let the lot enter Done."),
-      "the proposal keeps the qualified window sentence in the release gate description",
+      readme.includes("in that window a concurrent correction can still let the lot enter Done."),
+      "the README keeps the qualified window sentence in the release gate description",
     );
     assert.ok(
-      proposal.includes("a correction saved while a transition is in progress can still let the lot enter Done"),
-      "the proposal keeps the qualified window sentence in the problem section",
+      readme.includes("a correction saved while a transition is in progress can still let the lot enter Done"),
+      "the README keeps the qualified window sentence in the problem section",
     );
     assert.ok(
       ledger.includes("can still let the lot enter Done"),
@@ -1208,7 +1213,7 @@ describe("submission-truth facts match the engine and sample", () => {
     );
   });
 
-  test("the proposed README census numbers are derived from the census data", () => {
+  test("the README census numbers are derived from the census data", () => {
     const censusText = readRepo("docs/validation/reference/swap-census.md");
     const censusLines = censusText.split(/\r?\n/);
     const summary = new Map<string, number>();
@@ -1259,9 +1264,9 @@ describe("submission-truth facts match the engine and sample", () => {
       value < 20
         ? ones[value]
         : `${tens[Math.floor(value / 10)]}${value % 10 ? `-${ones[value % 10].toLowerCase()}` : ""}`;
-    const proposal = readRepo("docs/release/readme-proposed-changes.md");
+    const readme = readRepo("README.md");
     const ledger = readRepo("docs/release/claims-ledger.md");
-    assert.ok(proposal.includes(`${total} eligible cross-lot exchanges`), "proposal 151 comes from the census total");
+    assert.ok(readme.includes(`${total} eligible cross-lot exchanges`), "README 151 comes from the census total");
     for (const [label, count] of [
       [labels.sameIndividual, sameIndividual],
       [labels.sameFlagged, sameFlagged],
@@ -1269,7 +1274,7 @@ describe("submission-truth facts match the engine and sample", () => {
       [labels.differentShipped, differentShipped],
       ["Total", total],
     ] as const) {
-      assert.ok(proposal.includes(`| ${label} | ${count} |`), `proposal census row matches ${label}`);
+      assert.ok(readme.includes(`| ${label} | ${count} |`), `README census row matches ${label}`);
     }
     const shippedSentence = `${spelled(differentShipped)} change which shipped customers need review.`;
     const censusSentence = [
@@ -1279,7 +1284,7 @@ describe("submission-truth facts match the engine and sample", () => {
       shippedSentence,
       `In total, ${flagged} exchanges (${differentFlagged} + ${differentShipped}) change which measurements require review, and all ${total} keep the totals of 49 / 8 / 8.`,
     ].join(" ");
-    assert.ok(proposal.includes(censusSentence), "the proposal census sentence matches the census data");
+    assert.ok(readme.includes(censusSentence), "the README census sentence matches the census data");
     assert.ok(ledger.includes(shippedSentence), "the ledger uses the exact census sentence");
   });
 
@@ -1447,7 +1452,7 @@ describe("submission-truth facts match the engine and sample", () => {
     const recording = readRepo("docs/release/recording-sequence.md");
     const demo = readRepo("docs/release/demo-script.md");
     const shots = readRepo("docs/release/shot-list.md");
-    const readme = readRepo("docs/release/readme-proposed-changes.md");
+    const readme = readRepo("README.md");
     const manifest = readRepo("forge/manifest.yml");
     const panel = readRepo("forge/ui/src/Panel.tsx");
     const index = readRepo("forge/static/index.html");
@@ -1515,27 +1520,27 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.equal(final.includes("choose **Review containment** > **Draft notice**"), false);
     assert.equal(final.includes("choose **Withdraw draft** on GP-26Q2"), false);
     assert.equal(final.includes("Choose **Step change**, **Post as the app** under **Summary comment**, **Mass chain v3 (recommended)** in the **Sample** picker"), false);
-    // The Fix 1 wording checks are relocated to the current guide wording shared by both the final guide and the complete proposed README replacement.
+    // The Fix 1 wording checks are relocated to the current guide wording shared by both the final guide and the complete applied README.
     for (const text of [
       "Create a fresh blank team-managed software project first",
       "The person running setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on GP-26Q4 for the chosen release transition.",
       "Publish the workflow, then rerun **Run guided setup** to record the release status IDs and verify the held sample lot. Then run **Self-test**.",
     ]) {
       assert.ok(final.includes(text), `judge-guide-final carries the current guide wording: ${text}`);
-      assert.ok(readme.includes(text), `readme-proposed-changes carries the current guide wording: ${text}`);
+      assert.ok(readme.includes(text), `README carries the current guide wording: ${text}`);
     }
-    // The manual setup path is troubleshooting in the guide; the recorded-ID fallback is a conditional route in the proposal.
+    // The manual setup path is troubleshooting in the guide; the recorded-ID fallback is a conditional route in the README.
     assert.ok(
       final.includes("use **Manual workflow setup** to add **Containment release gate** under validators on every transition into each configured release status"),
       "judge-guide-final carries the manual workflow setup path",
     );
     assert.ok(
       readme.includes("If the release gate is missing from a transition, a Jira administrator adds **Containment release gate** with **Manual workflow setup**."),
-      "readme-proposed-changes carries the manual workflow setup path",
+      "README carries the manual workflow setup path",
     );
     assert.ok(
       readme.includes("If the IDs are already recorded, run **Verify on held sample lot** instead."),
-      "readme-proposed-changes carries the recorded-ID fallback condition",
+      "README carries the recorded-ID fallback condition",
     );
     assert.ok(recording.includes("click **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**"));
     const app = readRepo("forge/ui/src/App.tsx");
@@ -2176,8 +2181,17 @@ describe("check-submission.mjs on corrupted temp copies", () => {
 
   test("reports a retired remote-agent or VPS claim at its file and line", () => {
     tempRepo((directory) => {
-      const readme = readRepo("README.md");
-      copyDoc(directory, "README.md");
+      const fixture = [
+        "# Old README fixture",
+        "",
+        "## Deploy the service on the VPS",
+        "",
+        "The agent speaks A2A 1.0 JSON-RPC to asfound-remote.",
+        "",
+        "The sample gives 52 still conform, 3 now fail and 2 indeterminate.",
+        "",
+      ].join("\n");
+      copyDoc(directory, "README.md", fixture);
       const { status, report } = checkJson([
         "--root",
         directory,
@@ -2188,19 +2202,19 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       assert.equal(status, 1);
       findFinding(report, {
         file: "README.md",
-        line: lineOf(readme, "## Deploy the service on the VPS"),
+        line: lineOf(fixture, "## Deploy the service on the VPS"),
         rule: "retired-claim",
         severity: "error",
       });
       findFinding(report, {
         file: "README.md",
-        line: lineOf(readme, "speaking A2A 1.0 JSON-RPC"),
+        line: lineOf(fixture, "speaking A2A 1.0 JSON-RPC"),
         rule: "retired-claim",
         severity: "error",
       });
       const stale = findFinding(report, {
         file: "README.md",
-        line: lineOf(readme, "52 still conform"),
+        line: lineOf(fixture, "52 still conform"),
         rule: "stale-figure",
         severity: "error",
       });
@@ -2328,8 +2342,8 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     });
   });
 
-  test("the proposed README replacement text is checked for figures, tool counts and claims", () => {
-    const file = "docs/release/readme-proposed-changes.md";
+  test("the README text is checked for figures, tool counts and claims", () => {
+    const file = "README.md";
     const text = readRepo(file);
     const manifest = readRepo("forge/manifest.yml");
     const manifestLines = manifest.split(/\r?\n/);
@@ -2373,7 +2387,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     assert.equal(
       proposalToolCountMatchesManifest(text),
       true,
-      "the proposal's four read-only GET tools match the manifest GET actions",
+      "the README's four read-only GET tools match the manifest GET actions",
     );
     const wrongTools = corrupt(
       text,
@@ -2383,7 +2397,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     assert.equal(
       proposalToolCountMatchesManifest(wrongTools.text),
       false,
-      "a three-tool proposal fails the manifest tool-count check",
+      "a three-tool README fails the manifest tool-count check",
     );
     tempRepo((directory) => {
       const wrongFigure = corrupt(
@@ -2404,7 +2418,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         !figure.report.suppressed.some(
           (entry) => entry.line === wrongFigure.line && entry.rule === "stale-figure",
         ),
-        "the proposed README text is not suppressed",
+        "the README text is not suppressed",
       );
 
       const wrongCustomer = corrupt(
@@ -3138,12 +3152,10 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     });
   });
 
-  test("scans the real repository in draft mode and gates every scanned document except the two owner-maintained files", (t) => {
+  test("scans the real repository in draft mode with zero errors", () => {
     const { status, report } = checkJson(["--draft"]);
-    assert.ok(
-      status === 0 || status === 1,
-      `unexpected checker exit ${status}`,
-    );
+    assert.equal(status, 0, "the real repository scan exits 0");
+    assert.equal(report.summary.errors, 0, "the real repository scan reports zero errors");
     for (const file of [
       "README.md",
       "docs/release/judge-guide.md",
@@ -3173,26 +3185,13 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       assert.ok(finding.message.length > 0);
       assert.ok(finding.severity === "error" || finding.severity === "warning");
     }
-    // Every scanned document except README.md and scripts/verify-site.md is gated: zero errors.
-    const gatedErrors = report.findings.filter(
-      (finding) =>
-        finding.severity === "error" &&
-        finding.file !== "README.md" &&
-        finding.file !== "scripts/verify-site.md",
-    );
     assert.deepEqual(
-      gatedErrors.map(
-        (finding) => `${finding.file}:${finding.line} [${finding.rule}] ${finding.message}`,
-      ),
+      report.findings
+        .filter((finding) => finding.severity === "error")
+        .map(
+          (finding) => `${finding.file}:${finding.line} [${finding.rule}] ${finding.message}`,
+        ),
       [],
-    );
-    // The two owner-maintained files stay recorded until the owner replaces them.
-    const ownerErrors = (file: string) =>
-      report.findings.filter(
-        (finding) => finding.file === file && finding.severity === "error",
-      ).length;
-    t.diagnostic(
-      `owner-maintained errors: README.md ${ownerErrors("README.md")}, scripts/verify-site.md ${ownerErrors("scripts/verify-site.md")}`,
     );
   });
 
