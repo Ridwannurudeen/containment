@@ -315,7 +315,7 @@ test("malformed, ambiguous or foreign documents fail", () => {
   const cases = {
     truncated: [html.slice(0, Math.floor(html.length * 0.9)), /not closed; the file looks truncated/],
     "missing payload": [html.replace(payload, ""), /No canonical JSON block/],
-    "two payloads": [html.replace("<h3>Canonical JSON</h3>", `${payload}<h3>Canonical JSON</h3>`), /Found 2 canonical JSON blocks/],
+    "two payloads": [html.replace("<h2>Canonical JSON</h2>", `${payload}<h2>Canonical JSON</h2>`), /Found 2 canonical JSON blocks/],
     "other container form": [html.replace(open, "<pre class='canonical'>"), /not as the export writes it/],
     "script element": [html.replace("</head>", "<script>alert(1)</script></head>"), /contains a script element/],
     "content after payload": [html.replace("</pre></body></html>", "</pre><p>x</p></body></html>"), /Content follows the canonical JSON block/],
