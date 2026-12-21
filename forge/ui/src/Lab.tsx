@@ -55,14 +55,15 @@ function numeric(
   form: FormData,
   name: string,
   optional = false,
+  label = name,
 ): number | undefined {
   const raw = String(form.get(name) ?? "").trim();
   if (!raw) {
     if (optional) return undefined;
-    throw new Error(`Enter ${name}.`);
+    throw new Error(`Enter a value for ${label}.`);
   }
   const value = Number(raw);
-  if (!Number.isFinite(value)) throw new Error(`Enter a finite ${name}.`);
+  if (!Number.isFinite(value)) throw new Error(`Enter a normal number for ${label}.`);
   return value;
 }
 
@@ -262,7 +263,7 @@ function SampleLab({
         const row = parseMeasurement({
           ...measurement,
           at: form.get("at"),
-          value: numeric(form, "value"),
+          value: numeric(form, "value", false, "Recorded value"),
         });
         await saveMeasurements([row]);
       } else if (record?.kind === "instrument") {
@@ -270,8 +271,9 @@ function SampleLab({
           form,
           "nominal",
           record.data.kind !== "standard",
+          "Nominal value",
         );
-        const resolution = numeric(form, "resolution", true);
+        const resolution = numeric(form, "resolution", true, "Resolution");
         await saveRecord(
           parseRecord({
             ...record,
@@ -284,9 +286,9 @@ function SampleLab({
           }),
         );
       } else if (record?.kind === "calibration") {
-        const point = numeric(form, "point", true);
-        const asLeft = numeric(form, "asLeft", true);
-        const asLeftU = numeric(form, "asLeftU", true);
+        const point = numeric(form, "point", true, "Comparison load");
+        const asLeft = numeric(form, "asLeft", true, "As-left residual");
+        const asLeftU = numeric(form, "asLeftU", true, "As-left U");
         const validUntil = String(form.get("validUntil") ?? "").trim();
         await saveRecord(
           parseRecord({
@@ -297,9 +299,9 @@ function SampleLab({
               result: form.get("result"),
               link: form.get("link"),
               adjusted: form.has("adjusted"),
-              asFound: numeric(form, "asFound"),
-              asFoundU: numeric(form, "asFoundU"),
-              k: numeric(form, "k"),
+              asFound: numeric(form, "asFound", false, "As-found"),
+              asFoundU: numeric(form, "asFoundU", false, "As-found U"),
+              k: numeric(form, "k", false, "Coverage factor k"),
               point,
               asLeft,
               asLeftU,
@@ -324,7 +326,10 @@ function SampleLab({
                       decisionRule: {
                         kind: "guarded",
                         guardBand: numeric(
-                          form, `guardBand-${specification.instrumentId}`,
+                          form,
+                          `guardBand-${specification.instrumentId}`,
+                          false,
+                          `Guard band for ${specification.instrumentId}`,
                         ),
                       },
                     }
@@ -418,8 +423,8 @@ function SampleLab({
       </div>
       {data.settings.recordsMode === "forge-storage" && (
         <p className="muted">
-          Forge SQL fallback. Only failed calibrations and lots are mirrored
-          into Jira.
+          Backup app storage is active. Only failed calibrations and lots are
+          copied to Jira.
         </p>
       )}
       {data.records
@@ -808,7 +813,7 @@ function SampleLab({
               )}
               <div className="actions field-note">
                 <button type="submit" className="primary">
-                  {record?.kind === "lot" ? "Save corrected guard band" : "Save changes"}
+                  {record?.kind === "lot" ? "Save guard band" : "Save changes"}
                 </button>
                 {recordDirty && (
                   <button

@@ -70,7 +70,7 @@ test("resend lifecycle rows and flow are exposed by the shared table", () => {
 });
 
 for (const mode of ["index lag", "late commit"] as const) {
-  test(`R4-B lost reply + ${mode}: settle window, then Check surfaces the late original on the retained attempt`, async () => {
+  test(`R4-B lost reply + ${mode}: settle window, then Check surfaces the late original on the earlier review attempt`, async () => {
     const world = await createReviewWorld();
     const saved = await world.savePressure();
     ordinaryIssue(world);
@@ -424,7 +424,7 @@ test("IE-24 P2 with two candidates refuses the retained Confirm and keeps the li
   assert.deepEqual(shapeOf(checked.value), [["pending", true, false, true], ["pending", true, true, false]]);
   const refused = await attempt(() => check(world, saved, `LAB-${s.origId}`));
   assert.equal(refused.ok, false);
-  assert.match(refused.error, /Confirm the other Jira review instead\. This retained attempt stays blocked on closure\./);
+  assert.match(refused.error, /Confirm the other Jira review instead\. This earlier review attempt stays blocked on closure\./);
   const afterRefusal = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
   assert.deepEqual(shapeOf(afterRefusal), [["pending", true, false, true], ["pending", true, true, false]]);
   assert.deepEqual(await closes(world, s.origId), [false, false]);
@@ -455,7 +455,7 @@ test("IE-24 direct server call refuses retained Confirm while a current replacem
   );
   const refused = await attempt(() => check(world, saved, `LAB-${s.origId}`));
   assert.equal(refused.ok, false);
-  assert.match(refused.error, /Confirm the current Jira review instead\. This retained attempt stays blocked on closure\./);
+  assert.match(refused.error, /Confirm the current Jira review instead\. This earlier review attempt stays blocked on closure\./);
   const after = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
   assert.deepEqual(
     after.reviews?.map((review) => [review.state, review.hasIssue, review.retained ?? false]),
@@ -491,7 +491,7 @@ test("IE-24 stale second tab refuses retained Confirm after another tab creates 
   assert.equal(otherTab.reviews?.filter((review) => review.state === "current").length, 1);
   const conflict = await attempt(() => check(world, saved, `LAB-${s.origId}`));
   assert.equal(conflict.ok, false);
-  assert.match(conflict.error, /Confirm the current Jira review instead\. This retained attempt stays blocked on closure\./);
+  assert.match(conflict.error, /Confirm the current Jira review instead\. This earlier review attempt stays blocked on closure\./);
   const after = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
   assert.equal(after.reviews?.filter((review) => review.state === "current").length, 1);
   assert.deepEqual(await closes(world, s.origId), [false, false]);
@@ -559,7 +559,7 @@ for (const failure of ["503", "429", "network"] as const) {
     assert.equal(failed, 1);
     assert.equal(refused.ok, false);
     assert.match(refused.error,
-      /Confirm the other Jira review instead\. This retained attempt stays blocked on closure\./);
+      /Confirm the other Jira review instead\. This earlier review attempt stays blocked on closure\./);
     const stored = world.storedReviews(saved.caseId);
     assert.equal(stored.find((entry) => entry.issueId === newId)?.jiraSuperseded ?? false, false);
     assert.equal(stored.find((entry) => entry.issueId === origId)?.jiraReceipt ?? false, false);

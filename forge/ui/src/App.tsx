@@ -1566,7 +1566,7 @@ export function App({
                       >
                         {currentHistory?.error
                           ? "Retry stored evidence"
-                          : panel.evidence.length ? "Check for more stored evidence" : "Check for stored evidence"}
+                          : panel.evidence.length ? "Load more evidence" : "Load stored evidence"}
                       </button>
                     )}
                     <p className="muted" role="status">

@@ -580,7 +580,7 @@ function customTableChecks(table, text) {
 
 /**
  * Checks the flag-gated custom correction preview: the control 03 to 18 keeps every customer and
- * count, 03 to 17 removes Customer B from review, and Use canonical example restores 03 to 20.
+ * count, 03 to 17 removes Customer B from review, and Use default example restores 03 to 20.
  */
 export function checkCustomCorrectionPreview({ control, changed, restored }) {
   const controlTable = parsePreviewComparison(control?.rows);
@@ -635,7 +635,7 @@ export function checkCustomCorrectionPreview({ control, changed, restored }) {
   });
   const restoredOk =
     String(restored?.caption ?? "").includes("GP-BAL01-03 ↔ GP-BAL01-20") &&
-    String(restored?.feedback ?? "").includes("Canonical example restored.") &&
+    String(restored?.feedback ?? "").includes("Default example restored.") &&
     restoredFacts.totals &&
     restoredFacts.customers &&
     restoredFacts.lots &&
@@ -651,7 +651,7 @@ export function checkCustomCorrectionPreview({ control, changed, restored }) {
   return {
     pass: controlPass && changedPass && restoredOk,
     expected:
-      "Choose two readings recalculates 03 to 18 (all counts and both customers unchanged), then 03 to 17 (Customer B leaves review, GP-26Q2 1 to 0, GP-26Q4 7 to 8), and Use canonical example restores 03 to 20",
+      "Choose two readings recalculates 03 to 18 (all counts and both customers unchanged), then 03 to 17 (Customer B leaves review, GP-26Q2 1 to 0, GP-26Q4 7 to 8), and Use default example restores 03 to 20",
     observed: {
       controlPass,
       changedPass,
@@ -842,7 +842,7 @@ export const EXPECTATIONS = Object.freeze([
   {
     id: "custom_correction_preview",
     step: 2,
-    description: "Choose two readings recalculates 03 to 18 and 03 to 17 in memory; Use canonical example restores 03 to 20",
+    description: "Choose two readings recalculates 03 to 18 and 03 to 17 in memory; Use default example restores 03 to 20",
     checks: ["custom_correction_preview"],
     requiresFlag: "customPreview",
   },

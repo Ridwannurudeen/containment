@@ -371,7 +371,7 @@ export function createAdminResolver(dependencies: AdminDependencies) {
   if (freshSpace)
     define("createProject", async (site, input) => {
       if (Object.keys(payloadObject(input)).length !== 0)
-        throw appError(APP_ERROR_CODE, "Create a fresh software space from Configure.");
+        throw appError(APP_ERROR_CODE, "Create a Jira space from Configure.");
       return { project: await createFreshSpace(freshSpace, site) };
     });
   define("saveSettings", async (site, input, started) => {

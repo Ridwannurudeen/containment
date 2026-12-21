@@ -109,7 +109,7 @@ From `forge/manifest.yml`.
 | `read:jira-work` | Read Jira work items and related work data |
 | `read:jira-user` | Read Jira user context |
 | `write:jira-work` | Write app-owned work items, properties, labels, comments, links and transitions, and create notice drafts |
-| `write:project:jira` | Create the optional fresh team-managed software space from Configure (**Create a fresh software space**); runs as the Jira administrator running setup |
+| `write:project:jira` | Create the optional fresh team-managed software space from Configure (**Create Jira space**); runs as the Jira administrator running setup |
 | `read:workflow:jira` | Read Jira workflow configuration |
 | `read:project:jira` | Read Jira project context |
 | `write:workflow:jira` | Install the release gate validator in Jira workflows |

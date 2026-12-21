@@ -522,7 +522,7 @@ test("stale-clear calibration rows keep only the clear action with its visible r
   );
   assert.ok(
     within(row).getByRole("button", {
-      name: "Open lot GP-26Q2 to clear its stale hold",
+      name: "Open lot GP-26Q2",
     }),
   );
   assertAccessibleNames(row, "stale-clear row");

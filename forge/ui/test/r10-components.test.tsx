@@ -578,6 +578,25 @@ test("R10 complete hypothetical check and explicit stability reach the engine wi
   );
 });
 
+test("R10 what-if names the visible field when a required numeric value is missing", async () => {
+  const app = fixture();
+  const view = await act(async () =>
+    render(<App mode="panel" client={app.client} />),
+  );
+  fireEvent.click(await view.findByRole("button", { name: "What-if" }));
+  const drawer = within(
+    view.getByRole("region", { name: "What-if — not saved" }),
+  );
+  fireEvent.click(drawer.getByLabelText("Preview a check"));
+  const form = drawer.getByRole("button", { name: "Preview" }).closest("form")!;
+  fireEvent.submit(form);
+  assert.equal(
+    drawer.getByRole("alert").textContent,
+    "Enter a value for Check error.",
+  );
+  assert.equal(app.calls.some((call) => call.name === "whatIf"), false);
+});
+
 test("R10 proposal preview is conditional and acceptance saves only its current reading", async () => {
   const app = fixture();
   const saved = app.snapshot();

@@ -1343,11 +1343,11 @@ test("an empty Jira review check refreshes the pending entry and offers an expli
     calibrationId: "P-FAIL", reportHash: hash,
   });
   await view.findByRole("button", { name: /Open current Jira review/i });
-  assert.match(view.getByText(/Awaiting Jira confirmation \(retained attempt\)/).textContent!, /retained attempt/i);
+  assert.match(view.getByText(/Awaiting Jira confirmation \(earlier review attempt\)/).textContent!, /earlier review attempt/i);
   assert.match(view.getByRole("status").textContent!, /Jira review resent/i);
 });
 
-test("a retained attempt alone keeps Create Jira review available after reload", async () => {
+test("a earlier review attempt alone keeps Create Jira review available after reload", async () => {
   const app = fixture();
   const hash = app.saved.report!.hash;
   app.saved.reviews = [{
@@ -1382,10 +1382,10 @@ test("a retained attempt alone keeps Create Jira review available after reload",
     calibrationId: "P-FAIL", reportHash: hash, acknowledged: true,
   });
   await view.findByRole("button", { name: /Open current Jira review/i });
-  assert.match(view.getByText(/Awaiting Jira confirmation \(retained attempt\)/).textContent!, /retained attempt/i);
+  assert.match(view.getByText(/Awaiting Jira confirmation \(earlier review attempt\)/).textContent!, /earlier review attempt/i);
 });
 
-test("Check searches a retained attempt and shows a late original with Open and duplicate guidance", async () => {
+test("Check searches a earlier review attempt and shows a late original with Open and duplicate guidance", async () => {
   const app = fixture();
   const hash = app.saved.report!.hash;
   const opened: string[] = [];
@@ -1521,9 +1521,9 @@ for (const pending of [true, false]) {
     const view = render(<CaseImport client={app.client} />);
     await open(view);
     fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
-    fireEvent.click(await view.findByRole("button", { name: pending ? "Retry Jira stale label" : "Check Jira stale label" }));
+    fireEvent.click(await view.findByRole("button", { name: pending ? "Retry stale label" : "Check stale label" }));
     await waitFor(() => assert.equal(synced, true));
-    await view.findByRole("button", { name: "Check Jira stale label" });
+    await view.findByRole("button", { name: "Check stale label" });
   });
 }
 
@@ -1575,7 +1575,7 @@ test("syncing another calibration's stale review preserves the selected calculat
   fireEvent.change(csv, { target: { value: draft } });
   fireEvent.click(view.getByRole("button", { name: "Preview measurement amendment" }));
   await view.findByRole("heading", { name: "Measurement amendment preview" });
-  fireEvent.click(view.getByRole("button", { name: "Retry Jira stale label" }));
+  fireEvent.click(view.getByRole("button", { name: "Retry stale label" }));
   await waitFor(() => assert.equal((view.getByLabelText("Case failed calibration") as HTMLSelectElement).value, "P-FAIL"));
   await waitFor(() => assert.ok(view.queryByRole("heading", { name: "Measurement amendment preview" }) === null));
   assert.equal(csv.value, draft);
@@ -2819,7 +2819,7 @@ test("IE-26 a stale retained row after an amendment never names a stale peer or 
   await view.findAllByText(/Jira review key:/);
   await waitFor(() => assert.ok(view.getByText(/stays blocked on closure/)));
   const note = view.getByText(/stays blocked on closure/).textContent!;
-  assert.equal(note, "This retained attempt stays blocked on closure.");
+  assert.equal(note, "This earlier review attempt stays blocked on closure. Open the current Jira review or delete the duplicate in Jira.");
   assert.equal(view.queryByText(/Confirm LAB-322 for closure instead/) === null, true);
   assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
 });
@@ -2945,7 +2945,7 @@ test("IE-25 after deleted-peer recovery the set-aside row does not advise deleti
   await open(view);
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
   await view.findByText("LAB-321");
-  await view.findByText("This retained attempt stays blocked on closure.");
+  await view.findByText("This earlier review attempt stays blocked on closure. Open the current Jira review or delete the duplicate in Jira.");
   assert.equal(view.queryByText(/Delete this duplicate in Jira/) === null, true);
   assert.equal(view.queryByText(/late duplicate of the current review/) === null, true);
   assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
