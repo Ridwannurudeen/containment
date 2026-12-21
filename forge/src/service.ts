@@ -31,6 +31,7 @@ import { jiraEvidenceAssumptions, reportForCalibration } from "./core.ts";
 import type {
   Database,
   EvidenceRendererInput,
+  LotCustomerConflict,
   MappedRecord,
 } from "./database.ts";
 import {
@@ -885,6 +886,16 @@ function pendingMirror(entry: MappedRecord, settings: SiteSettings): boolean {
     entry.record.kind === "calibration" &&
     entry.record.data.result === "fail"
   );
+}
+
+export interface LabSnapshotPreload {
+  resetting: Promise<boolean>;
+  settings: SiteSettings;
+  mappings: Promise<MappedRecord[]>;
+  conflicts: Promise<Map<string, LotCustomerConflict>>;
+  measurements: Promise<Measurement[]>;
+  checks: Promise<AcceptedCheck[]>;
+  onsetStates: Promise<Map<string, ContainmentRecord | undefined> | undefined>;
 }
 
 export class LabService {
@@ -1743,8 +1754,9 @@ export class LabService {
     issues?: ReadonlyMap<string, JiraIssue>,
     readIssue: (id: string) => Promise<JiraIssue> = (id) => this.jira.issue(id),
     allowEmpty = false,
+    preload?: LabSnapshotPreload,
   ) {
-    const mappings = await this.db.listRecords(site);
+    const mappings = preload ? await preload.mappings : await this.db.listRecords(site);
     if (allowEmpty && !mappings.length && !(await this.db.isSampleCreating(site))) {
       const lab: Lab = {
         instruments: [],
@@ -1765,6 +1777,14 @@ export class LabService {
       throw appError(APP_ERROR_CODE,
         "Finish creating the sample lab before running a look-back.",
       );
+    const conflictsPending = preload ? preload.conflicts : this.db.lotCustomerConflicts(site);
+    const measurementsPending = preload ? preload.measurements : this.db.listMeasurements(site);
+    const checksPending = preload ? preload.checks : this.db.listChecks(site);
+    const onsetStatesPending = preload ? preload.onsetStates : this.prefetchOnsetStates(site, mappings);
+    conflictsPending.catch(() => {});
+    measurementsPending.catch(() => {});
+    checksPending.catch(() => {});
+    onsetStatesPending.catch(() => {});
     const items = await Promise.all(
       mappings.map(async (entry) => {
         if (settings.recordsMode === "forge-storage") {
@@ -1801,7 +1821,7 @@ export class LabService {
         };
       }),
     );
-    const conflicts = await this.db.lotCustomerConflicts(site);
+    const conflicts = await conflictsPending;
     if (items.some(({ record, issue }) => record.kind === "lot" && issue && conflicts.has(issue.id)))
       throw appError(APP_ERROR_CODE, "Resolve the legacy Jira lot customer conflict before opening current evidence.");
     if (settings.recordsMode === "jira") {
@@ -1829,8 +1849,8 @@ export class LabService {
     const lab: Lab = {
       instruments: [],
       calibrations: [],
-      measurements: await this.db.listMeasurements(site),
-      checks: await this.db.listChecks(site),
+      measurements: await measurementsPending,
+      checks: await checksPending,
     };
     for (const { record } of items) {
       if (record.kind === "instrument") lab.instruments.push(record.data);
@@ -1893,7 +1913,13 @@ export class LabService {
         ? [{ id: record.data.id, issueId: issue.id, issueKey: issue.key }]
         : [],
     );
-    const onsetReapprovalIds = await this.attachSavedOnsets(site, lab, failures, settings.approverGroup);
+    const onsetReapprovalIds = await this.attachSavedOnsets(
+      site,
+      lab,
+      failures,
+      settings.approverGroup,
+      await onsetStatesPending,
+    );
     return {
       lab,
       records: mappings.map((entry, index) => ({
@@ -1905,6 +1931,25 @@ export class LabService {
     };
   }
 
+  private async prefetchOnsetStates(
+    site: string,
+    mappings: MappedRecord[],
+  ): Promise<Map<string, ContainmentRecord | undefined> | undefined> {
+    const store = this.containmentStore();
+    if (!store) return undefined;
+    const ids = mappings.flatMap((entry) =>
+      entry.record.kind === "calibration" ? [entry.record.data.id] : [],
+    );
+    const states = new Map<string, ContainmentRecord | undefined>();
+    const concurrency = 5;
+    for (let offset = 0; offset < ids.length; offset += concurrency) {
+      await Promise.all(ids.slice(offset, offset + concurrency).map(async (id) => {
+        states.set(id, await store.getContainment(site, onsetKey(id)));
+      }));
+    }
+    return states;
+  }
+
   /**
    * Attach only onsets approved under the current QA group. All calculations
    * then use the unpinned window for approvals that need renewal.
@@ -1914,15 +1959,18 @@ export class LabService {
     lab: Lab,
     failures: { id: string }[],
     approverGroup: string | undefined,
+    onsetStates?: ReadonlyMap<string, ContainmentRecord | undefined>,
   ): Promise<string[] | undefined> {
     const store = this.containmentStore();
-    if (!store) return;
+    if (!store && !onsetStates) return;
     const active = new Set(failures.map(({ id }) => id));
     const needsReapproval: string[] = [];
     const concurrency = 5;
     for (let offset = 0; offset < lab.calibrations.length; offset += concurrency) {
       await Promise.all(lab.calibrations.slice(offset, offset + concurrency).map(async (calibration, index) => {
-        const onset = (await store.getContainment(site, onsetKey(calibration.id)))?.onset;
+        const onset = (onsetStates
+          ? onsetStates.get(calibration.id)
+          : await store!.getContainment(site, onsetKey(calibration.id)))?.onset;
         if (!onset?.applied && !onset?.revision) return;
         const applied = active.has(calibration.id) ? onset.applied : undefined;
         const groupMismatch = !!applied &&
@@ -1938,16 +1986,57 @@ export class LabService {
     return needsReapproval.sort();
   }
 
+  prefetchSnapshot(
+    site: string,
+    settings: SiteSettings,
+    mappings: Promise<MappedRecord[]>,
+  ): LabSnapshotPreload {
+    const onsetStates = mappings.then((records) =>
+      this.prefetchOnsetStates(site, records),
+    );
+    const preload: LabSnapshotPreload = {
+      resetting: this.db.isResetting(site),
+      settings,
+      mappings,
+      conflicts: this.db.lotCustomerConflicts(site),
+      measurements: this.db.listMeasurements(site),
+      checks: this.db.listChecks(site),
+      onsetStates,
+    };
+    for (const pending of [
+      preload.resetting,
+      mappings,
+      preload.conflicts,
+      preload.measurements,
+      preload.checks,
+      onsetStates,
+    ])
+      pending.catch(() => {});
+    return preload;
+  }
+
   async readSnapshot(
     site: string,
     issues?: ReadonlyMap<string, JiraIssue>,
     readIssue?: (id: string) => Promise<JiraIssue>,
     allowEmpty = false,
     display = false,
+    preload?: LabSnapshotPreload,
   ): Promise<LabSnapshot> {
-    if (await this.db.isResetting(site))
-      throw appError(APP_ERROR_CODE, "Finish the sample reset before opening the lab.");
-    const settings = await this.settings(site);
+    let settings: SiteSettings;
+    if (preload) {
+      if (await preload.resetting)
+        throw appError(APP_ERROR_CODE, "Finish the sample reset before opening the lab.");
+      settings = preload.settings;
+    } else {
+      const resettingPending = this.db.isResetting(site);
+      const settingsPending = this.settings(site);
+      resettingPending.catch(() => {});
+      settingsPending.catch(() => {});
+      if (await resettingPending)
+        throw appError(APP_ERROR_CODE, "Finish the sample reset before opening the lab.");
+      settings = await settingsPending;
+    }
     const notebook = await this.notebook(
       site,
       settings,
@@ -1955,6 +2044,7 @@ export class LabService {
       issues,
       readIssue,
       allowEmpty,
+      preload,
     );
     // Calculation and mutation paths require the saved sources. Display paths
     // can withhold an assessment and expose its restoration controls.
@@ -2019,9 +2109,17 @@ export class LabService {
     access?: Pick<EvidenceVisibility, "issues" | "readIssue">,
     allowEmpty = false,
     display = false,
+    preload?: LabSnapshotPreload,
   ): Promise<LabSnapshot> {
     // Read-only: writes recheck the revision under their own lease.
-    return this.readSnapshot(site, access?.issues, access?.readIssue, allowEmpty, display);
+    return this.readSnapshot(
+      site,
+      access?.issues,
+      access?.readIssue,
+      allowEmpty,
+      display,
+      preload,
+    );
   }
 
   async panel(
@@ -2031,10 +2129,11 @@ export class LabService {
     cursor?: string,
     lotAccess?: LotVisibility,
     deferEvidence = false,
+    preload?: LabSnapshotPreload,
   ): Promise<PanelView> {
     const snapshot = cursor
       ? await this.readSnapshot(site, access?.issues, access?.readIssue)
-      : await this.snapshot(site, access, false, true);
+      : await this.snapshot(site, access, false, true, preload);
     await access?.verifySnapshot(snapshot);
     const firstPage = cursor?.startsWith("0.");
     if (firstPage && cursor !== `0.${snapshot.revision}`)

@@ -10,7 +10,7 @@ export {
   sanitizeReply,
 } from "./reply-sanitizer.ts";
 import type { AppContext } from "@forge/api";
-import type { Database } from "./database.ts";
+import type { Database, MappedRecord } from "./database.ts";
 import { JiraError, type Jira, type JiraIssue } from "./jira.ts";
 import type { OnsetCalibration, SiteSettings } from "./records.ts";
 import type { LabSnapshot } from "./service.ts";
@@ -178,6 +178,7 @@ export async function authorizeLabRead(
   calibration = false,
   resetItemRetired?: (id: string) => Promise<boolean>,
   allowLotProjection = false,
+  onRecords?: (records: Promise<MappedRecord[]>) => void,
 ) {
   const issues = new Map<string, JiraIssue>();
   const read = async (id: string) => {
@@ -186,8 +187,11 @@ export async function authorizeLabRead(
     return issue;
   };
   await requireEvidenceBrowse(user, settings.projectId);
+  const mappedRecordsPending = database.listRecords(site);
+  mappedRecordsPending.catch(() => {});
+  onRecords?.(mappedRecordsPending);
   if (issueId) await read(issueId);
-  const mappedRecords = await database.listRecords(site);
+  const mappedRecords = await mappedRecordsPending;
   if (
     issueId &&
     !mappedRecords.some(

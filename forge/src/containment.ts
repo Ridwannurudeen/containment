@@ -1513,17 +1513,16 @@ export class ContainmentService {
             ? await this.onsetView(site, snapshot, calibrationIssueId, actor, access)
             : undefined,
         };
-      try {
-        await reconcilePendingCorrections(site, this.db, snapshot);
-      } catch (error: unknown) {
-        // A saved correction is secondary to showing the panel; the outbox keeps it.
-        console.error(
-          "Pending correction reconcile on panel load failed; the outbox keeps the record:",
-          errorSummary(error),
-        );
-      }
+      const reconcilePending = reconcilePendingCorrections(site, this.db, snapshot)
+        .catch((error: unknown) => {
+          // A saved correction is secondary to showing the panel; the outbox keeps it.
+          console.error(
+            "Pending correction reconcile on panel load failed; the outbox keeps the record:",
+            errorSummary(error),
+          );
+        });
       const states = new Map<string, ContainmentRecord>();
-      const lots = await Promise.all(
+      const lotsPending = Promise.all(
         snapshot.lots.map(async (lot) => {
           const state = lot.issueId
             ? await this.db.getContainment(site, lot.issueId)
@@ -1629,16 +1628,22 @@ export class ContainmentService {
           return { value, historicalLot };
         }),
       );
-      const historicalNoticeLots = lots.flatMap(({ historicalLot }) =>
-        historicalLot ? [historicalLot] : [],
-      );
-      const onset = await this.onsetView(
+      const onsetPending = this.onsetView(
         site,
         snapshot,
         calibrationIssueId,
         actor,
         access,
       );
+      reconcilePending.catch(() => {});
+      lotsPending.catch(() => {});
+      onsetPending.catch(() => {});
+      await reconcilePending;
+      const lots = await lotsPending;
+      const historicalNoticeLots = lots.flatMap(({ historicalLot }) =>
+        historicalLot ? [historicalLot] : [],
+      );
+      const onset = await onsetPending;
       const holds = lots.flatMap(({ value }) => (value ? [value] : []));
       const correctionView = await correctionViews(
         this.db,
@@ -2982,18 +2987,27 @@ export class ContainmentService {
           onset.applied.date !== proposal.date ||
           proposal.baseRevision !== snapshot.revision) return undefined;
     } else {
-      if (proposal.by === FIXTURE_HOLDER &&
-          !(await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
-        return undefined;
-      const source = await this.lab.onsetSource?.(
+      const read = (id: string) => access ? access.readIssue(id) : this.jira.issue(id);
+      const fetchSource = () => this.lab.onsetSource?.(
         site,
         calibrationIssueId,
         proposal.issueKey,
-        (id) => access ? access.readIssue(id) : this.jira.issue(id),
+        read,
         undefined,
         snapshot,
         proposal.issueId,
       );
+      const fixture = proposal.by === FIXTURE_HOLDER;
+      // The fixture proposer check reads the calibration; the dated source scan
+      // reads the instrument and its links. Neither needs the other result.
+      const sourcePending =
+        fixture && this.lab.onsetSource && matchesFixtureEvidence(snapshot, calibrationIssueId)
+          ? fetchSource()
+          : undefined;
+      sourcePending?.catch(() => {});
+      if (fixture && !(await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
+        return undefined;
+      const source = sourcePending ? await sourcePending : await fetchSource();
       if (!source || source.date !== proposal.date || source.summary !== proposal.summary)
         return undefined;
     }

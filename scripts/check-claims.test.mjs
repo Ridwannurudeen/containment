@@ -169,7 +169,7 @@ test("every review mutation stays red without a write escape", () => {
     ["s1", "forge/test/recovery-fuzz-seed.ts", "export const SEQUENCE_COUNT = 300;", "export const SEQUENCE_COUNT = 301;", "number/count"],
     ["s2", "forge/ui/src/App.tsx", "const PANEL_RETRY_DELAYS = [2000, 4000, 8000] as const;", "const PANEL_RETRY_DELAYS = [2000, 5000, 8000] as const;", "number/count"],
     ["s3", "docs/validation/swap-lifecycle.md", "| Human holders refused self-approval on non-preset exchanges | 150 |", "| Human holders refused self-approval on non-preset exchanges | 149 |", "lifecycle-evidence"],
-    ["s5", "forge/test/error-surface.test.ts", "    sql: 56,", "    sql: 57,", "number/count"],
+    ["s5", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 47,", "  assert.deepEqual(w.counts(), {\n    sql: 48,", "number/count"],
     ["s7", "forge/ui/src/graph.ts", "export const GRAPH_ITEMS = 200;", "export const GRAPH_ITEMS = 100;", "number/count"],
     ["n1", "docs/release/devpost-draft.md", "It compares the two readings without saving anything or requiring workflow configuration.", "It compares the two readings without saving anything or requiring workflow configuration. Containment emails the drafted customer notice to the affected customer automatically.", "guarded-sentence"],
     ["n2", "docs/release/judge-guide-final.md", "both run in memory before setup.", "both run in memory before setup. Any Jira user can then release a held lot on their own.", "guarded-sentence"],
@@ -180,9 +180,9 @@ test("every review mutation stays red without a write escape", () => {
     ["n16", "docs/release/judge-guide.md", "## If you see X, do Y", "## If you see X, do something", "guarded-sentence"],
     ["n16r", "README.md", "it is not a live Jira result.", "it is a live Jira result.", "guarded-sentence"],
     ["n6", "forge/test/containment.test.ts", "  assert.equal(view.approved, true);\n  assert.equal(view.gate, \"approved\");\n  assert.equal(await f.release(), true);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "  assert.ok(view);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "key-claims"],
-    ["n7", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 56,", "  if (false) assert.deepEqual(w.counts(), {\n    sql: 56,", "key-claims"],
-    ["n8", "forge/test/error-surface.test.ts", "    jira: 30,", "    jira: 31,", "key-claims"],
-    ["n9", "forge/test/error-surface.test.ts", "    appJira: 15,", "    appJira: 16,", "key-claims"],
+    ["n7", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 47,", "  if (false) assert.deepEqual(w.counts(), {\n    sql: 47,", "key-claims"],
+    ["n8", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 47,\n    ddl: 0,\n    jira: 30,", "  assert.deepEqual(w.counts(), {\n    sql: 47,\n    ddl: 0,\n    jira: 31,", "key-claims"],
+    ["n9", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 47,\n    ddl: 0,\n    jira: 30,\n    appJira: 15,", "  assert.deepEqual(w.counts(), {\n    sql: 47,\n    ddl: 0,\n    jira: 30,\n    appJira: 16,", "key-claims"],
     ["n11", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async (t) => {\n  t.skip(\"flaky\");\n  return;", "key-claims"],
     ["n12", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", { skip: \"pending re-check\" }, async", "key-claims"],
     ["n14", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "/* test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "key-claims"],
@@ -418,7 +418,7 @@ test("receipted live facts are restored, measured on staging, and smooth wording
   const guide = read("docs/release/judge-guide.md");
   assert.ok(guide.includes("The trigger lease fix was verified on staging candidate 7, 19 Dec 2026; measured on staging, the warm panel load took about 5 seconds after Jira rendered."));
   assert.ok(guide.includes("Before this self-healing was added, first open needed several clicks of Retry over about two minutes, measured on staging candidate 1, 19 Dec 2026."));
-  assert.ok(guide.includes("uses 56 SQL statements and 30 Jira requests (15 as the app, 15 as the user)"));
+  assert.ok(guide.includes("uses 47 SQL statements and 30 Jira requests (15 as the app, 15 as the user)"));
   assert.ok(guide.includes("`Teamwork Graph: two links away`; the line above the candidates reads"));
   assert.equal(guide.includes("; The line above"), false);
 
@@ -426,7 +426,7 @@ test("receipted live facts are restored, measured on staging, and smooth wording
   assert.equal(readme.includes("not separately timed"), false);
 
   const checklist = read("docs/release/judge-guide-final-owner-checklist.md");
-  assert.ok(checklist.includes("Keep the 56 SQL statement and 30 Jira request count (15 as the app, 15 as the user)"));
+  assert.ok(checklist.includes("Keep the 47 SQL statement and 30 Jira request count (15 as the app, 15 as the user)"));
 
   const receipts = read("docs/validation/live-receipts.md");
   assert.match(receipts, /R1-first-open-retry \| candidate 1 \| 19 Dec 2026 \|[^|]*\| 2 min \|/);

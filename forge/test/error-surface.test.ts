@@ -48,6 +48,78 @@ const RELEASED_STATUS_ID = "10003";
 const MEMBER = "account-member";
 const SIGNER = "account-signer";
 const NOW = "2026-11-18T10:00:00.000Z";
+
+export interface LatencyConfig {
+  jiraMs: number;
+  sqlMs: number;
+}
+
+export interface RecordedCall {
+  kind: "jira" | "sql";
+  label: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Deterministic virtual clock for cold-path latency measurement. A call waits
+ * until the clock jumps to the earliest pending timer. No real time passes.
+ */
+export class VirtualLatency {
+  private current = 0;
+  private config: LatencyConfig | undefined;
+  private timers: Array<{ at: number; resolve: () => void }> = [];
+  private scheduled = false;
+  readonly recorded: RecordedCall[] = [];
+
+  enable(config: LatencyConfig) {
+    this.current = 0;
+    this.recorded.length = 0;
+    this.timers = [];
+    this.scheduled = false;
+    this.config = config;
+  }
+
+  disable() {
+    this.config = undefined;
+  }
+
+  get now() {
+    return this.current;
+  }
+
+  async wait(kind: "jira" | "sql", label: string): Promise<void> {
+    const config = this.config;
+    if (!config) return;
+    const start = this.current;
+    await this.delay(kind === "jira" ? config.jiraMs : config.sqlMs);
+    this.recorded.push({ kind, label, start, end: this.current });
+  }
+
+  private delay(ms: number) {
+    return new Promise<void>((resolve) => {
+      this.timers.push({ at: this.current + ms, resolve });
+      this.schedule();
+    });
+  }
+
+  private schedule() {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    setImmediate(() => {
+      this.scheduled = false;
+      if (!this.timers.length) return;
+      let next = this.timers[0].at;
+      for (const timer of this.timers) if (timer.at < next) next = timer.at;
+      this.current = Math.max(this.current, next);
+      const due = this.timers.filter((timer) => timer.at <= this.current);
+      this.timers = this.timers.filter((timer) => timer.at > this.current);
+      for (const timer of due) timer.resolve();
+      if (this.timers.length) this.schedule();
+    });
+  }
+}
+
 class MemorySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
   readonly migrations = new Set<string>();
@@ -55,7 +127,7 @@ class MemorySql implements SqlAdapter {
   statements = 0;
   ddl = 0;
 
-  constructor() {
+  constructor(private readonly latency?: VirtualLatency) {
     this.db.function("UNIX_TIMESTAMP", () => this.now);
   }
 
@@ -93,6 +165,8 @@ class MemorySql implements SqlAdapter {
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }> {
     this.statements += 1;
+    if (this.latency)
+      await this.latency.wait("sql", statement.replace(/\s+/g, " ").slice(0, 72));
     if (statement === "SELECT name FROM __migrations")
       return { rows: [...this.migrations].map((name) => ({ name })) };
     const table = /(?:FROM|INTO) (asfound_schema|asfound_release_guards|asfound_settings)\b/.exec(
@@ -132,8 +206,9 @@ type FakeIssue = JiraIssue & {
   _props: Map<string, unknown>;
 };
 
-export function createWorld() {
-  const sql = new MemorySql();
+export function createWorld(options: { latency?: VirtualLatency } = {}) {
+  const { latency } = options;
+  const sql = new MemorySql(latency);
   let jiraRequests = 0;
   let appRequests = 0;
   let userRequests = 0;
@@ -161,6 +236,7 @@ export function createWorld() {
     else userRequests += 1;
     const method = (init.method ?? "GET").toUpperCase();
     paths.push(`${asApp ? "app" : "user"} ${method} ${path}`);
+    if (latency) await latency.wait("jira", `${asApp ? "app" : "user"} ${method} ${path}`);
     const actor = asApp ? "app-asfound" : currentActor;
     const body = init.body ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
 
@@ -775,7 +851,7 @@ test("Forge SQL and Forge API error classes map to fixed sentences with the clas
   });
 });
 
-test("one cold production-configured panelSnapshot stays pinned to 56 SQL and 30 Jira calls", async (t) => {
+test("one cold production-configured panelSnapshot stays pinned to 47 SQL and 30 Jira calls", async (t) => {
   const w = await coldWorld();
   const records = await w.db.listRecords(SITE);
   const failure = failedCalibration(records);
@@ -792,7 +868,7 @@ test("one cold production-configured panelSnapshot stays pinned to 56 SQL and 30
   );
   assert.equal(reply.ok, true, reply.error);
   assert.deepEqual(w.counts(), {
-    sql: 56,
+    sql: 47,
     ddl: 0,
     jira: 30,
     appJira: 15,
@@ -852,6 +928,92 @@ test("mapped authorization reads start the panel issue first, then batches of si
   for (let index = 7; index < 11; index++) releases[index]();
   const reply = await pending;
   assert.equal(reply.ok, true, reply.error);
+});
+
+type ColdPathResult = {
+  reply: { ok: boolean; error?: string };
+  wallMs: number;
+  depth: number;
+  counts: ReturnType<ReturnType<typeof createWorld>["counts"]>;
+};
+
+async function measureColdPath(
+  invoke: (
+    w: ReturnType<typeof createWorld>,
+    failureIssueId: string,
+  ) => Promise<{ ok: boolean; error?: string }>,
+): Promise<ColdPathResult> {
+  const latency = new VirtualLatency();
+  const w = createWorld({ latency });
+  await prepareAndConfigure(w);
+  await createSampleFully(w);
+  const failure = failedCalibration(await w.db.listRecords(SITE));
+  const sample = async (config: LatencyConfig) => {
+    latency.enable(config);
+    w.resetCounts();
+    const reply = await invoke(w, failure.issueId!);
+    const elapsed = latency.now;
+    const counts = w.counts();
+    latency.disable();
+    return { reply, elapsed, counts };
+  };
+  const weighted = await sample({ jiraMs: 300, sqlMs: 50 });
+  const unit = await sample({ jiraMs: 1, sqlMs: 1 });
+  return {
+    reply: weighted.reply,
+    wallMs: weighted.elapsed,
+    depth: unit.elapsed,
+    counts: weighted.counts,
+  };
+}
+
+test("cold panelSnapshot and first Lab load shorten the critical path without raising call counts", async (t) => {
+  const panel = await measureColdPath((w, issueId) =>
+    w.invokeProdLab(
+      "panelSnapshot",
+      {},
+      { project: { id: PROJECT_ID }, issue: { id: issueId } },
+      MEMBER,
+    ),
+  );
+  const lab = await measureColdPath((w) => w.invokeProdLab("labSnapshot"));
+  assert.equal(panel.reply.ok, true, panel.reply.error);
+  assert.equal(lab.reply.ok, true, lab.reply.error);
+  assert.deepEqual(panel.counts, {
+    sql: 47,
+    ddl: 0,
+    jira: 30,
+    appJira: 15,
+    userJira: 15,
+  });
+  assert.deepEqual(lab.counts, {
+    sql: 17,
+    ddl: 0,
+    jira: 12,
+    appJira: 0,
+    userJira: 12,
+  });
+  const panelBaseline = { wallMs: 5050, depth: 51 };
+  const labBaseline = { wallMs: 1650, depth: 18 };
+  assert.ok(
+    panel.wallMs <= Math.floor(panelBaseline.wallMs * 0.6),
+    `panelSnapshot fake wall ${panel.wallMs} ms must be at least 40% below ${panelBaseline.wallMs} ms`,
+  );
+  assert.ok(
+    panel.depth <= Math.floor(panelBaseline.depth * 0.6),
+    `panelSnapshot critical-path depth ${panel.depth} must be at least 40% below ${panelBaseline.depth}`,
+  );
+  assert.ok(
+    lab.wallMs <= 1050,
+    `first Lab load fake wall ${lab.wallMs} ms must stay within 1050 ms`,
+  );
+  assert.ok(
+    lab.depth <= Math.floor(labBaseline.depth * 0.6),
+    `first Lab load critical-path depth ${lab.depth} must be at least 40% below ${labBaseline.depth}`,
+  );
+  t.diagnostic(
+    `cold path wall/depth panel ${panel.wallMs}/${panel.depth} (before ${panelBaseline.wallMs}/${panelBaseline.depth}), lab ${lab.wallMs}/${lab.depth} (before ${labBaseline.wallMs}/${labBaseline.depth})`,
+  );
 });
 
 function caseHandlersWith(readDb: Record<string, unknown>) {
