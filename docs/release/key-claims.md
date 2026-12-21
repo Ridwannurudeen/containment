@@ -23,7 +23,7 @@ Curated judge-facing claims. Each row names the test that proves it, or a dated 
 | slow-load | After 8 seconds with no data, the slow-load status line reads the fixed on-screen message telling the user the first open after install or an update can take up to 30 seconds. | test: the slow-load line appears after 8 s with no data and disappears when data arrives |
 | retries | A panel first open whose invoke rejects every time shows the fixed read sentence after three attempts, after 2 and then 4 more seconds. | test: a panel first open whose invoke rejects every time shows the fixed read sentence after three attempts |
 | graph-clue | Teamwork Graph finds exactly 1 dated two-hop clue that direct links do not. | test: R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds |
-| rovo-tools | The native agent has 4 actions and MCP exposes the same 4 GET tools. | test: the native agent and MCP server share four GET tools and keep the app identity |
+| rovo-tools | The native agent has 5 actions and MCP exposes the same 5 GET tools. | test: the native agent and MCP server share five GET tools and keep the app identity |
 | rovo-questions | The Rovo evaluation holds 34 judge questions. | test: decision summary, review scope and Rovo evaluation facts match the merged source |
 | draft-notice | A drafted customer notice carries the fixed human-review header and says the customer identity is held in protected Forge SQL for review in Look-back. | test: the third line keeps the redacted identity contract in every draft and no customer name appears |
 | live-warm-load | Measured on staging candidate 7, 19 Dec 2026, the warm panel load took about 5 seconds after Jira rendered. | receipt: R7-warm-panel-load |

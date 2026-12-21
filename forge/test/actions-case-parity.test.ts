@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createAgentActions } from "../src/actions.ts";
+import { createAgentActions, type AgentTool } from "../src/actions.ts";
 import {
   evaluateImportedCase,
   previewCase,
@@ -207,6 +207,9 @@ async function makeCaseParityFixture(reviewOverride?: Partial<CaseReview>) {
   let hide501 = false;
   let rateLimit501 = false;
   let hiddenLabRecord: MappedRecord | undefined;
+  let yieldIssueReads = false;
+  let activeIssueReads = 0;
+  let maxActiveIssueReads = 0;
   const sqlStatements: string[] = [];
 
   const appliedMigrations = new Set<string>();
@@ -253,6 +256,16 @@ async function makeCaseParityFixture(reviewOverride?: Partial<CaseReview>) {
       if (statement.includes("FROM asfound_measurements")) return { rows: [] };
       if (statement.includes("FROM asfound_checks")) return { rows: [] };
       if (statement.includes("FROM asfound_imported_cases")) {
+        if (statement.includes("SELECT case_id, case_key, title")) {
+          assert.deepEqual(parameters.slice(0, 2), [SITE, settings.projectId]);
+          return {
+            rows: [
+              { case_id: "empty-case-01", case_key: createHash("sha256").update("empty-case-01").digest("hex"), title: emptyDoc.title },
+              { case_id: "org:pressure-01", case_key: createHash("sha256").update("org:pressure-01").digest("hex"), title: doc.title },
+              { case_id: doc.caseId, case_key: createHash("sha256").update(doc.caseId).digest("hex"), title: doc.title },
+            ],
+          };
+        }
         const key = createHash("sha256").update(doc.caseId).digest("hex");
         const colonKey = createHash("sha256").update(colonDoc.caseId).digest("hex");
         const emptyKey = createHash("sha256").update(emptyDoc.caseId).digest("hex");
@@ -313,6 +326,14 @@ async function makeCaseParityFixture(reviewOverride?: Partial<CaseReview>) {
           permissions: { BROWSE_PROJECTS: { havePermission: browse } },
         });
       const id = /^\/rest\/api\/3\/issue\/([^?]+)/.exec(path)?.[1];
+      if (yieldIssueReads && id) {
+        activeIssueReads += 1;
+        maxActiveIssueReads = Math.max(maxActiveIssueReads, activeIssueReads);
+        const ticks = id === "501" || id.toUpperCase() === "LAB-501" ? 2 : 1;
+        for (let tick = 0; tick < ticks; tick++)
+          await new Promise((resolve) => setImmediate(resolve));
+        activeIssueReads -= 1;
+      }
       if (id === "501" || id?.toUpperCase() === "LAB-501") {
         if (rateLimit501) return response(429, { errorMessages: ["Rate limited"] });
         if (hide501) return response(404, {});
@@ -358,6 +379,12 @@ async function makeCaseParityFixture(reviewOverride?: Partial<CaseReview>) {
     },
     setHiddenLabRecord(next: MappedRecord | undefined) {
       hiddenLabRecord = next;
+    },
+    setYieldIssueReads(next: boolean) {
+      yieldIssueReads = next;
+    },
+    maxActiveIssueReads() {
+      return maxActiveIssueReads;
     },
   };
 }
@@ -817,3 +844,131 @@ for (const file of ["agent/prompt.md", "skills/asfound-lookback-review/SKILL.md"
     assert.match(instructions, /hypothetical previews? (?:are|is) unavailable for imported cases/i);
   });
 }
+
+test("list_open_investigations lists visible imported case reviews with counts and omits hidden reviews without writes", async () => {
+  const { actions, sqlStatements, setHide501 } = await makeCaseParityFixture();
+  const list = async () =>
+    (await actions("list_open_investigations" as AgentTool, {}, SITE)) as unknown as {
+      saved: boolean;
+      evidenceNote: string;
+      total: number;
+      truncated: boolean;
+      investigations: {
+        kind: string;
+        issueKey: string;
+        revision: string;
+        counts: Record<string, number>;
+        flaggedLots: string[];
+        lots: { lotId: string; approvalState: string }[];
+        approvalState: string;
+        releaseAuthority?: boolean;
+        reviewState?: string;
+      }[];
+      nextStep: string;
+    };
+  const first = await list();
+  assert.equal(first.saved, false);
+  assert.equal(first.evidenceNote, "computed evidence; disposition by a qualified person");
+  assert.equal(first.total, 3);
+  assert.equal(first.truncated, false);
+  assert.deepEqual(first.investigations.map((item) => item.issueKey), ["LAB-503", "LAB-501", "LAB-502"]);
+  for (const item of first.investigations) {
+    assert.equal(item.kind, "imported-case-review");
+    assert.equal(item.approvalState, "none");
+    assert.equal(item.releaseAuthority, false);
+    assert.deepEqual(
+      item.lots,
+      item.flaggedLots.map((lotId) => ({ lotId, approvalState: "none" })),
+    );
+    assert.equal(Object.hasOwn(item, "heldLots"), false);
+  }
+  const current = first.investigations.find((item) => item.issueKey === "LAB-501")!;
+  assert.equal(current.revision, "11111111-1111-4111-8111-111111111111");
+  assert.equal(current.reviewState, "current");
+  assert.equal(current.counts["now fails"] !== undefined, true);
+  assert.ok(Array.isArray(current.flaggedLots));
+  assert.equal(JSON.stringify(first).includes("heldLots"), false);
+  const stale = first.investigations.find((item) => item.issueKey === "LAB-502")!;
+  assert.equal(stale.reviewState, "stale");
+  assert(sqlStatements.every((statement) => /^\s*SELECT\b/i.test(statement)));
+
+  setHide501(true);
+  const hidden = await list();
+  assert.deepEqual(hidden.investigations.map((item) => item.issueKey), ["LAB-503", "LAB-502"]);
+  assert.equal(JSON.stringify(hidden).includes("LAB-501"), false);
+  assert.equal(JSON.stringify(hidden).includes("501"), false);
+});
+
+test("list_open_investigations omits a hidden mapped native record and still lists visible imported reviews", async () => {
+  const { actions, setHiddenLabRecord } = await makeCaseParityFixture();
+  setHiddenLabRecord({
+    record: {
+      version: 1,
+      kind: "lot",
+      sample: true,
+      data: {
+        id: "LOT-HIDDEN",
+        customer: "Customer H",
+        shipped: false,
+        instrumentIds: ["PT-101"],
+        specifications: [
+          {
+            instrumentId: "PT-101",
+            lower: 90,
+            upper: 110,
+            U: 4,
+            k: 2,
+            decisionRule: { kind: "guarded", guardBand: 2 },
+          },
+        ],
+      },
+    },
+    issueId: "888",
+    issueKey: "LAB-888",
+    ready: true,
+  });
+  const value = (await actions("list_open_investigations" as AgentTool, {}, SITE)) as unknown as {
+    total: number;
+    truncated: boolean;
+    investigations: { kind: string; issueKey: string }[];
+  };
+  assert.equal(value.total, 3);
+  assert.equal(value.truncated, false);
+  assert.deepEqual(
+    value.investigations.map((item) => item.issueKey),
+    ["LAB-503", "LAB-501", "LAB-502"],
+  );
+  assert(value.investigations.every((item) => item.kind === "imported-case-review"));
+  const json = JSON.stringify(value);
+  assert.equal(json.includes("LAB-888"), false);
+  assert.equal(json.includes("888"), false);
+  assert.equal(json.includes("LOT-HIDDEN"), false);
+});
+
+test("list_open_investigations reads imported review issues six at a time and keeps the saved review order", async () => {
+  const fixture = await makeCaseParityFixture();
+  fixture.setYieldIssueReads(true);
+  const value = (await fixture.actions(
+    "list_open_investigations" as AgentTool,
+    {},
+    SITE,
+  )) as unknown as { investigations: { issueKey: string }[] };
+  assert.deepEqual(
+    value.investigations.map((item) => item.issueKey),
+    ["LAB-503", "LAB-501", "LAB-502"],
+  );
+  assert.equal(fixture.maxActiveIssueReads(), 2);
+});
+
+test("list_open_investigations refuses a caller without Browse permission and reads no case rows", async () => {
+  const { actions, sqlStatements, setBrowse } = await makeCaseParityFixture();
+  setBrowse(false);
+  await assert.rejects(
+    () => actions("list_open_investigations" as AgentTool, {}, SITE),
+    (error: unknown) =>
+      error instanceof EvidenceUnavailable &&
+      error.message === "The requested evidence is unavailable.",
+  );
+  assert(!sqlStatements.some((statement) => /FROM asfound_imported_cases/.test(statement)));
+  assert(!sqlStatements.some((statement) => /FROM asfound_records/.test(statement)));
+});
