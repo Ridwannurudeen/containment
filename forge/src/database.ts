@@ -945,8 +945,17 @@ export class Database {
       const namesPending = cached
         ? Promise.resolve(cached)
         : this.readMigrationNames("SQL migration probe did not return rows");
-      const versionPending = this.schemaVersionReady(feature);
       namesPending.catch(() => {});
+      const required = feature === "core"
+        ? CORE_MIGRATIONS.filter(({ name }) => !/^asfound_02[3-7]_/.test(name))
+        : feature === "privacy" ? CORE_MIGRATIONS : MIGRATIONS;
+      const versionPending = cached
+        ? this.schemaVersionReady(feature)
+        : namesPending.then((names) =>
+            required.every(({ name }) => names.has(name))
+              ? this.schemaVersionReady(feature)
+              : false,
+          );
       versionPending.catch(() => {});
       let names: Set<string>;
       try {
@@ -956,9 +965,6 @@ export class Database {
         names = new Set();
       }
       remaining = MIGRATIONS.filter(({ name }) => !names.has(name)).length;
-      const required = feature === "core"
-        ? CORE_MIGRATIONS.filter(({ name }) => !/^asfound_02[3-7]_/.test(name))
-        : feature === "privacy" ? CORE_MIGRATIONS : MIGRATIONS;
       if (
         !required.every(({ name }) => names.has(name)) ||
         !(await versionPending) ||
@@ -1550,6 +1556,7 @@ export class Database {
   async getContainment(
     site: string,
     issueId: string,
+    pendingPrivacyIds?: Promise<string[]>,
   ): Promise<ContainmentRecord | undefined> {
     const [row] = await this.rows<{ state_json: string }>(
       "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id = ?",
@@ -1563,9 +1570,13 @@ export class Database {
       typeof value.lotId !== "string"
     )
       throw appError(APP_ERROR_CODE, "Stored containment identity or version is invalid.");
-    if (value.hold || value.additionalHolds?.length || value.onset || value.corrections?.length || value.pendingCorrections?.length)
-      for (const accountId of await this.pendingPrivacyActors(site, containmentAccounts(value)))
-        eraseContainmentActor(value, accountId);
+    if (value.hold || value.additionalHolds?.length || value.onset || value.corrections?.length || value.pendingCorrections?.length) {
+      const accounts = containmentAccounts(value);
+      const pending = pendingPrivacyIds
+        ? (await pendingPrivacyIds).filter((accountId) => accounts.includes(accountId))
+        : await this.pendingPrivacyActors(site, accounts);
+      for (const accountId of pending) eraseContainmentActor(value, accountId);
+    }
     return value;
   }
 
@@ -2207,7 +2218,7 @@ export class Database {
     }
   }
 
-  private async pendingPrivacyActors(site: string, accounts: (string | undefined)[]): Promise<string[]> {
+  async pendingPrivacyActorIds(site: string): Promise<string[]> {
     let names = this.cachedMigrationNames();
     if (!names) {
       names = await this.readMigrationNames("SQL migration query did not return rows");
@@ -2219,7 +2230,11 @@ export class Database {
       [site],
     );
     if (!Array.isArray(rows)) throw appError(APP_ERROR_CODE, "SQL privacy query did not return rows");
-    return (rows as { account_id: string }[]).map(({ account_id }) => account_id)
+    return (rows as { account_id: string }[]).map(({ account_id }) => account_id);
+  }
+
+  private async pendingPrivacyActors(site: string, accounts: (string | undefined)[]): Promise<string[]> {
+    return (await this.pendingPrivacyActorIds(site))
       .filter((accountId) => accounts.includes(accountId));
   }
 
