@@ -1537,7 +1537,7 @@ export function createCaseHandlers({
             }
             const reviews = current.reviews.map((entry) => {
               if (entry.label !== label) {
-                if (claim.jiraSuperseded !== true || entry.jiraSuperseded || entry.issueId || entry.jiraReceipt ||
+                if (claim.jiraSuperseded !== true || entry.jiraSuperseded || entry.jiraReceipt ||
                     entry.revision !== claim.revision || entry.calibrationId !== claim.calibrationId ||
                     entry.reportHash !== claim.reportHash) return entry;
                 const { jiraResendReady: _resendReady, jiraSendOwner: _sendOwner, ...rest } = entry;
@@ -1658,10 +1658,25 @@ export function createCaseHandlers({
                 }
               }
             }
-            if (confirmKey && claim?.jiraSuperseded && evidenceReviews.some((entry) =>
-                entry !== claim && !entry.jiraSuperseded && (entry.issueId || entry.jiraReceipt)))
-              throw appError(APP_ERROR_CODE,
-                "Confirm the current Jira review instead. This retained attempt stays blocked on closure.");
+            if (confirmKey && claim?.jiraSuperseded) {
+              for (const entry of evidenceReviews) {
+                if (entry === claim || entry.jiraSuperseded) continue;
+                if (entry.jiraReceipt) throw appError(APP_ERROR_CODE,
+                  "Confirm the current Jira review instead. This retained attempt stays blocked on closure.");
+                if (!entry.issueId) continue;
+                let gone = false;
+                try {
+                  const issue = await reviewJira.issue(entry.issueId);
+                  gone = issue.id === entry.issueId &&
+                    typeof issue.fields.project?.id === "string" &&
+                    issue.fields.project.id !== projectId;
+                } catch (error: unknown) {
+                  gone = error instanceof JiraError && error.status === 404;
+                }
+                if (!gone) throw appError(APP_ERROR_CODE,
+                  "Confirm the current Jira review instead. This retained attempt stays blocked on closure.");
+              }
+            }
             if (name !== "resendCaseReview" && claim?.issueId && !confirmKey &&
                 ((claim.jiraReceipt && name === "createCaseReview") ||
                   (!claim.jiraReceipt &&

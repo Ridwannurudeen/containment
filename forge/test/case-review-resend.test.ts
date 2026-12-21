@@ -500,6 +500,80 @@ test("IE-24 stale second tab refuses retained Confirm after another tab creates 
   assert.equal(posts(world), 2);
 });
 
+async function twoPendingReview() {
+  const s = await lateOriginal();
+  const { world, saved } = s;
+  world.afterCreate(() => {
+    throw new Error("Jira create response timed out");
+  });
+  const resent = await attempt(() => resend(world, saved));
+  assert.equal(resent.ok, false);
+  const newId = world.lastCreatedIssueId()!;
+  assert.notEqual(newId, s.origId);
+  s.restore();
+  const checked = await attempt(() => check(world, saved));
+  assert.equal(checked.ok, true, checked.ok ? "" : checked.error);
+  return { ...s, newId, view: checked.value };
+}
+const reviewShape = (view: CaseView) =>
+  view.reviews?.map((review) =>
+    [review.state, review.hasIssue, review.retained ?? false, review.canConfirm ?? false]);
+
+for (const mode of ["deleted", "moved"] as const) {
+  test(`IE-25 P2 retained Confirm recovers when the pending peer is ${mode} in Jira`, async () => {
+    const { world, saved, origId, newId, view } = await twoPendingReview();
+    assert.deepEqual(reviewShape(view), [
+      ["pending", true, false, true],
+      ["pending", true, true, false],
+    ]);
+    if (mode === "deleted") world.issues.delete(newId);
+    else world.issues.get(newId)!.fields.project = { id: "99999" };
+    const confirmed = await check(world, saved, `LAB-${origId}`);
+    assert.deepEqual(reviewShape(confirmed), [
+      ["pending", true, true, false],
+      ["current", true, false, false],
+    ]);
+    const stored = world.storedReviews(saved.caseId);
+    assert.equal(stored.find((entry) => entry.issueId === newId)?.jiraSuperseded, true);
+    assert.equal(stored.find((entry) => entry.issueId === origId)?.jiraReceipt, true);
+    assert.deepEqual(await closes(world, origId), [true, true]);
+    assert.deepEqual(await closes(world, newId), [false, false]);
+    assert.deepEqual(await closes(world, "900"), [true, true]);
+    assert.equal(posts(world), 2);
+  });
+}
+
+for (const failure of ["503", "429", "network"] as const) {
+  test(`IE-25 transient peer read failure (${failure}) keeps the retained Confirm gate closed`, async () => {
+    const { world, saved, origId, newId } = await twoPendingReview();
+    let failed = 0;
+    world.beforeJira((path, request) => {
+      if (request.method === "GET" && path.startsWith(`/rest/api/3/issue/${newId}`)) {
+        failed++;
+        if (failure === "503") throw new JiraError(503, "unavailable");
+        if (failure === "429") throw new JiraError(429, "slow down");
+        throw new TypeError("fetch failed");
+      }
+    });
+    const refused = await attempt(() => check(world, saved, `LAB-${origId}`));
+    assert.equal(failed, 1);
+    assert.equal(refused.ok, false);
+    assert.match(refused.error,
+      /Confirm the current Jira review instead\. This retained attempt stays blocked on closure\./);
+    const stored = world.storedReviews(saved.caseId);
+    assert.equal(stored.find((entry) => entry.issueId === newId)?.jiraSuperseded ?? false, false);
+    assert.equal(stored.find((entry) => entry.issueId === origId)?.jiraReceipt ?? false, false);
+    const after = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
+    assert.deepEqual(reviewShape(after), [
+      ["pending", true, false, true],
+      ["pending", true, true, false],
+    ]);
+    assert.deepEqual(await closes(world, origId), [false, false]);
+    assert.deepEqual(await closes(world, newId), [false, false]);
+    assert.equal(posts(world), 2);
+  });
+}
+
 for (const variant of [
   "lost reply",
   "lost reply, duplicate deleted",
@@ -637,4 +711,31 @@ test("IE-22 a future-dated sending timestamp is capped at now", async () => {
   assert.equal(view.reviews?.[0]?.canResend, true);
   await resend(world, saved);
   assert.equal(posts(world), 1);
+});
+
+test("IE-22 direct Resend with a future timestamp already resend-ready reports the capped 120 s wait", async () => {
+  const world = await createReviewWorld();
+  const saved = await world.savePressure();
+  ordinaryIssue(world);
+  let failed = 0;
+  world.beforeJira((path, request) => {
+    if (request.method === "POST" && path === "/rest/api/3/issue" && failed++ === 0)
+      throw new TypeError("fetch failed");
+  });
+  await attempt(() => world.createReview(saved));
+  assert.equal(failed, 1);
+  const stored = JSON.parse(world.storedRow(saved.caseId).case_json) as {
+    reviews?: (CaseReview & { jiraSentAt?: string })[];
+  };
+  for (const review of stored.reviews ?? []) {
+    if (review.jiraCreation === "sending") {
+      review.jiraSentAt = new Date(Date.now() + 3_600_000).toISOString();
+      review.jiraResendReady = true;
+    }
+  }
+  world.corruptStoredCase(saved.caseId, JSON.stringify(stored));
+  const refused = await attempt(() => resend(world, saved));
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /Check again in 120 s before resending it\./);
+  assert.equal(posts(world), 0);
 });

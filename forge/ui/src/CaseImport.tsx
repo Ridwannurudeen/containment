@@ -1242,6 +1242,8 @@ export function CaseImport({
                     {saved.reviews.map((review, index) => {
                       const peerReview = (saved.reviews ?? []).find((other) =>
                         !other.retained && other.hasIssue &&
+                        (other.state === "current" ||
+                          (other.state === "pending" && other.canConfirm === true && reviewKeys.has(other))) &&
                         other.revision === review.revision &&
                         other.calibrationId === review.calibrationId &&
                         other.reportHash === review.reportHash);
