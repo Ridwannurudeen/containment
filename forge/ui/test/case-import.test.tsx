@@ -1396,7 +1396,7 @@ test("Check searches a retained attempt and shows a late original with Open and 
     caseId: app.saved.caseId, revision: app.saved.revision,
     calibrationId: "P-FAIL", reportHash: hash,
   });
-  assert.match(view.getByText(/Delete this duplicate in Jira/).textContent!, /duplicate/i);
+  await view.findByText(/Delete this duplicate in Jira/);
   await view.findByText("LAB-321");
   const openRetained = await view.findByRole("button", { name: "Open Jira review" });
   fireEvent.click(openRetained);
@@ -2829,7 +2829,7 @@ test("IE-25 a pending peer whose Jira key cannot load does not block the retaine
   assert.deepEqual(confirms.map((button) => button.textContent), ["Confirm LAB-321 for closure"]);
 });
 
-test("a pending peer without a Confirm button is never named as closure guidance", async () => {
+test("a pending peer without a Confirm button says the other Jira review and offers no retained Confirm", async () => {
   const app = fixture();
   const hash = app.saved.report!.hash;
   app.saved.reviews = [
@@ -2851,10 +2851,99 @@ test("a pending peer without a Confirm button is never named as closure guidance
   const view = render(<CaseImport client={app.client} />);
   await open(view);
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
-  await view.findByRole("button", { name: "Confirm LAB-321 for closure" });
+  await view.findByText(/Confirm the other Jira review for closure instead\./);
+  assert.equal(view.queryByText(/only saved review/) === null, true);
   assert.equal(view.queryByText(/Confirm LAB-322 for closure instead/) === null, true);
-  assert.match(view.getByText(/only saved review for this evidence/).textContent!,
-    /Confirm LAB-321 for closure\./);
-  const confirms = view.queryAllByRole("button", { name: /^Confirm .* for closure$/ });
-  assert.deepEqual(confirms.map((button) => button.textContent), ["Confirm LAB-321 for closure"]);
+  assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
+});
+
+test("IE-25 a transient peer read outage says the other Jira review and offers no refused Confirm", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, canConfirm: true, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview") {
+      if (payload?.retained) return "LAB-321" as T;
+      throw new Error("This Jira review could not be read. Retry after Jira responds.");
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByText("LAB-321");
+  await view.findByText(/Confirm the other Jira review for closure instead\./);
+  assert.equal(view.queryByText(/only saved review/) === null, true);
+  assert.equal(view.queryByText(/Confirm LAB-322 for closure instead/) === null, true);
+  assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
+  assert.match(view.getByText(/the other Jira review/).textContent!, /stays blocked on closure/);
+});
+
+test("IE-25 after deleted-peer recovery the set-aside row does not advise deleting the gone duplicate", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "current", hasIssue: true, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview") {
+      if (payload?.retained) throw new Error("The requested evidence is unavailable.");
+      return "LAB-321" as T;
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByText("LAB-321");
+  await view.findByText("This retained attempt stays blocked on closure.");
+  assert.equal(view.queryByText(/Delete this duplicate in Jira/) === null, true);
+  assert.equal(view.queryByText(/late duplicate of the current review/) === null, true);
+  assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
+});
+
+test("IE-25 after moved-peer recovery the set-aside row still advises deleting the duplicate", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "current", hasIssue: true, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview") {
+      if (payload?.retained) throw new Error("This Jira review is in another project.");
+      return "LAB-321" as T;
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByRole("button", { name: "Open current Jira review" });
+  await view.findByText(/Delete this duplicate in Jira/);
 });

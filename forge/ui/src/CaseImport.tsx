@@ -10,7 +10,11 @@ import type {
   CaseSummary,
   CaseView,
 } from "../../src/case-import.ts";
-import { CASE_MAX_BYTES } from "../../src/records.ts";
+import {
+  CASE_MAX_BYTES,
+  CASE_REVIEW_ISSUE_GONE,
+  CASE_REVIEW_ISSUE_MOVED,
+} from "../../src/records.ts";
 import pressureExample from "../../test/fixtures/cases/pressure.json" with { type: "json" };
 import pressureReversal from "../../test/fixtures/cases/pressure-reversal.json" with { type: "json" };
 import torqueExample from "../../test/fixtures/cases/torque.json" with { type: "json" };
@@ -562,6 +566,9 @@ export function CaseImport({
   }>();
   const [saved, setSaved] = useState<CaseView>();
   const [reviewKeys, setReviewKeys] = useState(() => new Map<CaseReview, string>());
+  const [reviewKeyStates, setReviewKeyStates] = useState(
+    () => new Map<CaseReview, "gone" | "moved" | "unreadable">(),
+  );
   const [csv, setCsv] = useState("");
   const [amendment, setAmendment] = useState<{
     view: CaseView;
@@ -611,6 +618,7 @@ export function CaseImport({
   useEffect(() => {
     let active = true;
     setReviewKeys(new Map());
+    setReviewKeyStates(new Map());
     if (!saved?.report || !saved.calibrationId || !saved.reviews?.length) return;
     const { caseId, reviews } = saved;
     void (async () => {
@@ -619,10 +627,20 @@ export function CaseImport({
         if (!review.hasIssue) continue;
         const { revision, calibrationId, reportHash } = review;
         // Use the caller's Jira access; an unreadable issue has no display key.
-        const key = await client.request<string>("openCaseReview", {
-          caseId, revision, calibrationId, reportHash,
-          ...(review.retained ? { retained: true } : {}),
-        }).catch(() => undefined);
+        let key: string | undefined;
+        try {
+          key = await client.request<string>("openCaseReview", {
+            caseId, revision, calibrationId, reportHash,
+            ...(review.retained ? { retained: true } : {}),
+          });
+        } catch (error: unknown) {
+          if (!active) break;
+          const message = error instanceof Error ? error.message : "";
+          const state = message === CASE_REVIEW_ISSUE_MOVED ? "moved"
+            : message === CASE_REVIEW_ISSUE_GONE ? "gone" : "unreadable";
+          setReviewKeyStates((states) => new Map(states).set(review, state));
+          continue;
+        }
         if (active && key) setReviewKeys((keys) => new Map(keys).set(review, key));
       }
     })();
@@ -1240,14 +1258,18 @@ export function CaseImport({
                 {saved.reviews?.length ? (
                   <ul>
                     {saved.reviews.map((review, index) => {
-                      const peerReview = (saved.reviews ?? []).find((other) =>
+                      const peers = (saved.reviews ?? []).filter((other) =>
                         !other.retained && other.hasIssue &&
-                        (other.state === "current" ||
-                          (other.state === "pending" && other.canConfirm === true && reviewKeys.has(other))) &&
                         other.revision === review.revision &&
                         other.calibrationId === review.calibrationId &&
                         other.reportHash === review.reportHash);
-                      const hasCurrentReview = peerReview?.state === "current";
+                      const currentPeer = peers.find((other) => other.state === "current");
+                      const blockingPeer = peers.find((other) =>
+                        other.state === "pending" &&
+                        (reviewKeys.has(other) ||
+                          (reviewKeyStates.get(other) !== "gone" &&
+                            reviewKeyStates.get(other) !== "moved")));
+                      const hasCurrentReview = !!currentPeer;
                       return (
                       <li key={`${review.revision}/${review.calibrationId}/${review.reportHash}/${index}`}>
                         <p>
@@ -1261,9 +1283,14 @@ export function CaseImport({
                           <>
                             <p className="field-note">
                               {hasCurrentReview
-                                ? "This retained attempt is a late duplicate of the current review. It stays blocked on closure. Delete this duplicate in Jira."
-                                : peerReview
-                                  ? `This retained attempt stays blocked on closure. Confirm ${reviewKeys.get(peerReview) ?? "the other Jira review"} for closure instead.`
+                                ? reviewKeys.has(review) || reviewKeyStates.get(review) === "moved"
+                                  ? "This retained attempt is a late duplicate of the current review. It stays blocked on closure. Delete this duplicate in Jira."
+                                  : "This retained attempt stays blocked on closure."
+                                : blockingPeer
+                                  ? `This retained attempt stays blocked on closure. Confirm ${
+                                      blockingPeer.canConfirm === true && reviewKeys.has(blockingPeer)
+                                        ? reviewKeys.get(blockingPeer)
+                                        : "the other Jira review"} for closure instead.`
                                   : review.state === "pending"
                                     ? reviewKeys.has(review)
                                       ? `This retained attempt is the only saved review for this evidence. Confirm ${reviewKeys.get(review)} for closure.`
@@ -1274,7 +1301,7 @@ export function CaseImport({
                               {reviewKeys.has(review) && (
                                 <span>Jira review key: <code>{reviewKeys.get(review)}</code></span>
                               )}
-                              {!peerReview && review.state === "pending" && reviewKeys.has(review) && (
+                              {!currentPeer && !blockingPeer && review.state === "pending" && reviewKeys.has(review) && (
                                 <button
                                   type="button"
                                   disabled={!!busy || !!refreshError}

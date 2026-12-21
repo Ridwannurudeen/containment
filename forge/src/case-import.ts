@@ -31,6 +31,8 @@ import {
 } from "./read-auth.ts";
 import {
   CASE_MAX_BYTES,
+  CASE_REVIEW_ISSUE_MOVED,
+  CASE_REVIEW_ISSUE_UNREADABLE,
   parseBoolean,
   parseCalibration,
   parseDecisionRule,
@@ -1419,7 +1421,20 @@ export function createCaseHandlers({
               : matching.find((entry) => !entry.jiraSuperseded && entry.issueId) ??
                 matching.find((entry) => entry.issueId);
             if (!review?.issueId) throw appError(APP_ERROR_CODE, "This Jira review is unavailable.");
-            const issue = await readEvidenceIssue(reviewJira, projectId, review.issueId);
+            let issue: JiraIssue;
+            try {
+              issue = await reviewJira.issue(review.issueId);
+            } catch (error: unknown) {
+              if (error instanceof JiraError && error.status === 404)
+                throw new EvidenceUnavailable(error);
+              if (error instanceof JiraError && error.status === 429) throw error;
+              throw appError(APP_ERROR_CODE, CASE_REVIEW_ISSUE_UNREADABLE);
+            }
+            const issueProject = issue?.fields?.project?.id;
+            if (issue?.id !== review.issueId || typeof issueProject !== "string")
+              throw appError(APP_ERROR_CODE, CASE_REVIEW_ISSUE_UNREADABLE);
+            if (issueProject !== projectId)
+              throw appError(APP_ERROR_CODE, CASE_REVIEW_ISSUE_MOVED);
             await verifySpace();
             return { ok: true as const, value: issue.key };
           }
@@ -1674,7 +1689,7 @@ export function createCaseHandlers({
                   gone = error instanceof JiraError && error.status === 404;
                 }
                 if (!gone) throw appError(APP_ERROR_CODE,
-                  "Confirm the current Jira review instead. This retained attempt stays blocked on closure.");
+                  "Confirm the other Jira review instead. This retained attempt stays blocked on closure.");
               }
             }
             if (name !== "resendCaseReview" && claim?.issueId && !confirmKey &&

@@ -424,7 +424,7 @@ test("IE-24 P2 with two candidates refuses the retained Confirm and keeps the li
   assert.deepEqual(shapeOf(checked.value), [["pending", true, false, true], ["pending", true, true, false]]);
   const refused = await attempt(() => check(world, saved, `LAB-${s.origId}`));
   assert.equal(refused.ok, false);
-  assert.match(refused.error, /Confirm the current Jira review instead\. This retained attempt stays blocked on closure\./);
+  assert.match(refused.error, /Confirm the other Jira review instead\. This retained attempt stays blocked on closure\./);
   const afterRefusal = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
   assert.deepEqual(shapeOf(afterRefusal), [["pending", true, false, true], ["pending", true, true, false]]);
   assert.deepEqual(await closes(world, s.origId), [false, false]);
@@ -559,7 +559,7 @@ for (const failure of ["503", "429", "network"] as const) {
     assert.equal(failed, 1);
     assert.equal(refused.ok, false);
     assert.match(refused.error,
-      /Confirm the current Jira review instead\. This retained attempt stays blocked on closure\./);
+      /Confirm the other Jira review instead\. This retained attempt stays blocked on closure\./);
     const stored = world.storedReviews(saved.caseId);
     assert.equal(stored.find((entry) => entry.issueId === newId)?.jiraSuperseded ?? false, false);
     assert.equal(stored.find((entry) => entry.issueId === origId)?.jiraReceipt ?? false, false);
@@ -573,6 +573,36 @@ for (const failure of ["503", "429", "network"] as const) {
     assert.equal(posts(world), 2);
   });
 }
+
+test("IE-25 openCaseReview separates a moved peer, a transient read failure and a gone peer", async () => {
+  const { world, saved, origId, newId } = await twoPendingReview();
+  const payload = {
+    caseId: saved.caseId, revision: saved.revision,
+    calibrationId: saved.calibrationId, reportHash: saved.report!.hash,
+  };
+  assert.equal(await world.invoke<string>("openCaseReview", payload), `LAB-${newId}`);
+  assert.equal(await world.invoke<string>("openCaseReview", { ...payload, retained: true }), `LAB-${origId}`);
+  const peer = world.issues.get(newId)!;
+  let failPeerRead = false;
+  world.beforeJira((path, request) => {
+    if (failPeerRead && request.method === "GET" && path.startsWith(`/rest/api/3/issue/${newId}`))
+      throw new JiraError(503, "unavailable");
+  });
+  failPeerRead = true;
+  const unreadable = await attempt(() => world.invoke("openCaseReview", payload));
+  assert.equal(unreadable.ok, false);
+  assert.equal(unreadable.error, "This Jira review could not be read. Retry after Jira responds.");
+  failPeerRead = false;
+  peer.fields.project = { id: "99999" };
+  const moved = await attempt(() => world.invoke("openCaseReview", payload));
+  assert.equal(moved.ok, false);
+  assert.equal(moved.error, "This Jira review is in another project.");
+  peer.fields.project = { id: world.settings.projectId };
+  world.issues.delete(newId);
+  const gone = await attempt(() => world.invoke("openCaseReview", payload));
+  assert.equal(gone.ok, false);
+  assert.equal(gone.error, "The requested evidence is unavailable.");
+});
 
 for (const variant of [
   "lost reply",

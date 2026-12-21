@@ -173,6 +173,10 @@ export function isReleaseStatus(
   );
 }
 export const CASE_MAX_BYTES = 256 * 1024;
+export const CASE_REVIEW_ISSUE_GONE = "The requested evidence is unavailable.";
+export const CASE_REVIEW_ISSUE_MOVED = "This Jira review is in another project.";
+export const CASE_REVIEW_ISSUE_UNREADABLE =
+  "This Jira review could not be read. Retry after Jira responds.";
 
 const OVERALL: Overall[] = [
   "still conforms",
