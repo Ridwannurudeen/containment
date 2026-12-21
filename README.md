@@ -1,6 +1,6 @@
 # Containment
 
-When a reference standard or instrument fails calibration, Containment finds every affected result, product lot and shipped customer, lets an authorized person hold the lot, and its Jira release gate is designed to refuse release until a different authorized person approves the current evidence (live refusal on the judged build is pending live proof). In the fictional mass-v3 sample, 65 in-scope results narrow to 16 needing review across 2 shipped customers.
+When a reference standard or instrument fails calibration, Containment finds every affected result, product lot and shipped customer, lets an authorized person hold the lot, and its Jira release gate is designed to refuse release until a different authorized person approves the current evidence (on 21 Dec 2026, on production candidate 18, Jira refused Done on held lot GP-26Q4 during guided setup, seen live on the judged build, receipt `L1-guided-setup`). In the fictional mass-v3 sample, 65 in-scope results narrow to 16 needing review across 2 shipped customers.
 
 ## Why the exchanged readings matter
 
@@ -21,10 +21,10 @@ Containment runs natively on Forge and Jira. The manifest (`forge/manifest.yml`)
 
 - **Look-back and Lab.** Open **Look-back** on the failed Calibration for the report: the look-back counts, affected lots and customers, and actions for customer notice drafts. The project page **Lab** shows the underlying records and lets an authorized user review or correct them, including CSV import of a two-row corrected export. On a lot, expand the **Containment** panel marked **Lot** for **Hold**, **Repair hold**, **Approve release** and **Clear stale hold** per source as applicable.
 - **Forge SQL.** Forge SQL stores settings, records, measurements, evidence, holds, approvals and correction records. Approval is tied to the evidence hash and revision, so a correction that changes evidence makes an earlier approval stale.
-- **Jira workflow validator.** The **Containment release gate** (`asfound-release-gate`) is installed during workflow setup on transitions into each configured release status. On every configured release transition, the validator is designed to refuse a release whose approval does not cover the current evidence. If a correction lands while a transition is in flight, the guard is designed to return the lot to its previous status (Held in the simulator) and refuse a repeat release; if approval is unverified or the move back fails, it labels the lot `asfound-release-unapproved` and comments (see Known limits). Offline tests in `forge/test/validator.test.ts`, `forge/test/containment.test.ts`, `forge/test/judge-integration.test.ts` and `forge/test/release-sweep.test.ts` cover the scripted refusal paths, the final SQL owner check, the simulator guard recovery and the scheduled release sweep; the sweep only flags unconfirmed releases for human review and does not move a lot back. The actual transition refusal and release, the guard recovery, the scheduled release sweep and the reconciler on the judged Jira build are pending live proof.
+- **Jira workflow validator.** The **Containment release gate** (`asfound-release-gate`) is installed during workflow setup on transitions into each configured release status. On every configured release transition, the validator is designed to refuse a release whose approval does not cover the current evidence. If a correction lands while a transition is in flight, the guard is designed to return the lot to its previous status (Held in the simulator) and refuse a repeat release; if approval is unverified or the move back fails, it labels the lot `asfound-release-unapproved` and comments (see Known limits). Offline tests in `forge/test/validator.test.ts`, `forge/test/containment.test.ts`, `forge/test/judge-integration.test.ts` and `forge/test/release-sweep.test.ts` cover the scripted refusal paths, the final SQL owner check, the simulator guard recovery and the scheduled release sweep; the sweep only flags unconfirmed releases for human review and does not move a lot back. On the judged build, Jira refused Done on held GP-26Q4 during guided setup and the lot stayed To Do (seen live on the judged build, receipt `L1-guided-setup`); the stale-approval refusal and release after renewed approval, the guard recovery, the scheduled release sweep and the reconciler on the judged Jira build are pending live proof.
 - **Two people decide.** An authorized person holds a lot or repairs a hold, and a different authorized person approves release of the current evidence. A real human hold needs two distinct authorized people; one person cannot approve their own hold. In the fictional sample the hold is attributed to the fictional sample technician, so on the designated solo exchange (1 of the 151 exchange pairs, 2 of the 302 lifecycle runs) one reviewer can rehearse the whole sequence. On the other 150 exchange pairs the repaired hold becomes a human hold and the same person's approval is refused.
 - **Customer notice drafts.** Containment prepares customer notice drafts in Jira for people to review and send. Newly generated Jira notice text names the lot and shows a fixed placeholder where the customer name is held in protected Forge SQL; drafts created by earlier versions may name the customer and the app does not rewrite them. Withdrawing an obsolete draft keeps the Jira draft and its edits. An authorized person decides on customer contact; the app prepares drafts only.
-- **Optional native Rovo and Atlassian MCP.** The native Rovo agent **Containment look-back** and the Atlassian MCP server expose four read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`. They read evidence the asking person can access in Jira and save and post nothing. Live Rovo answers and MCP enablement on the judged build are pending live proof.
+- **Optional native Rovo and Atlassian MCP.** The native Rovo agent **Containment look-back** and the Atlassian MCP server expose five read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict` and `list_open_investigations`. They read evidence the asking person can access in Jira and save and post nothing. On the judged build, the Containment look-back Rovo agent answered from production data that GP-26Q4 now fails, held, approval awaiting (seen live on the judged build, receipt `L5-rovo-answer`); MCP enablement and restricted-user refusal on the judged build are pending live proof.
 - **Optional Teamwork Graph.** With a ready sample in Jira records mode, the app can ask Teamwork Graph for dated onset candidates the user can access and re-reads every candidate under that person's Jira access. Direct Jira links remain the fallback. A live Graph candidate on the judged build and consent are pending live proof.
 
 ## Judge quickstart
@@ -33,15 +33,26 @@ Containment runs natively on Forge and Jira. The manifest (`forge/manifest.yml`)
 2. Create a blank team-managed software project.
 3. Install from the installation link provided in the Devpost testing instructions, and leave every default as it is.
 
-The judge guide ([docs/release/judge-guide-final.md](docs/release/judge-guide-final.md)) walks through the fictional mass-v3 sample in an isolated Jira software space in 10 steps, from installation and guided setup to the scripted stale-approval refusal, draft withdrawal, hold repair, renewed approval and release. The permission matrix, workflow constraints and full prerequisites are in the guide's Go deeper section and under [Permissions and scopes](#permissions-and-scopes) below. Installation, the Get started route and the judged-build walkthrough are pending live proof; the walkthrough duration in the guide is an estimate.
+The judge guide ([docs/release/judge-guide-final.md](docs/release/judge-guide-final.md)) walks through the fictional mass-v3 sample in an isolated Jira software space in 10 steps, from installation and guided setup to the scripted stale-approval refusal, draft withdrawal, hold repair, renewed approval and release. The permission matrix, workflow constraints and full prerequisites are in the guide's Go deeper section and under [Permissions and scopes](#permissions-and-scopes) below. On the judged build, guided setup reached four of four steps Done on a fresh space, Self-test passed six of six, and the Look-back, Edit lab and a Rovo answer were observed (seen live on the judged build, receipts `L1-guided-setup`, `L2-self-test`, `L3-look-back`, `L4-edit-lab`, `L5-rovo-answer`). Installation from the distribution link, a populated upgrade, the Get started route and the full judged-build walkthrough are pending live proof; the walkthrough duration in the guide is an estimate.
 
 ## Evidence
 
-All results below are offline evidence from the named sources, except the dated staging block. Live receipts on the judged build are tracked in `docs/release/checklist.md`.
+All results below are offline evidence from the named sources, except the dated staging and judged-build receipt blocks. Judged-build receipts are recorded in [docs/release/live-receipts.md](docs/release/live-receipts.md).
 
 ### Seen live on staging
 
 On 19 Dec 2026 (staging candidate 3) the live Jira validator refused the stale approval, released after renewed approval, and Teamwork Graph returned 1 onset candidate that direct links did not. These staging receipts are recorded in `docs/release/judge-guide.md` under "Staging evidence (19 and 20 Dec 2026)". Re-verification on the judged build is pending. A staging receipt is not proof on the judged build.
+
+### Live receipts on the judged build
+
+The production candidate 18 build (main `49bbf3f`, app version 4.1.0) was observed in the browser on the demo Jira Cloud site on 21 Dec 2026. Each item is recorded in [docs/release/live-receipts.md](docs/release/live-receipts.md):
+
+- Seen live on the judged build (receipt `L1-guided-setup`): on a fresh space, guided setup reached four of four steps Done in about two minutes, including the check that Jira refused Done on held GP-26Q4 while the lot stayed To Do.
+- Seen live on the judged build (receipt `L2-self-test`): Self-test passed six of six.
+- Seen live on the judged build (receipt `L3-look-back`): the Look-back on the failed calibration showed 16 results need review, with Fictional Customers B and C.
+- Seen live on the judged build (receipt `L4-edit-lab`): Edit lab opened the production Lab page.
+- Seen live on the judged build (receipt `L5-rovo-answer`): the Containment look-back Rovo agent answered from production data that GP-26Q4 now fails, held, approval awaiting.
+- Seen live on the judged build (receipt `L6-first-open`): the first open of the Look-back took about 35 seconds live.
 
 ### Fictional mass-v3 sample
 
@@ -78,13 +89,13 @@ Of the 23 BAL-01 readings from the June adjustment, there are 151 eligible cross
 
 | Check | Result | Date and source |
 | --- | --- | --- |
-| `forge`: `npm test` | 2,805 tests in 28 suites; 2,805 pass, 0 fail, 0 skipped | Measured on 21 December 2026 with `cd forge && npm run build && npm test`; `docs/release/claims-ledger.md` |
+| `forge`: `npm test` | 2,886 tests in 29 suites; 2,886 pass, 0 fail, 0 skipped | Measured on 21 December 2026 with `cd forge && npm run build && npm test`; `docs/release/claims-ledger.md` |
 | `forge`: `npm run test:lifecycle` | 302 of 302 lifecycle runs; pass 1, fail 0 | Measured on 21 December 2026 with `cd forge && npm run test:lifecycle`; `docs/release/claims-ledger.md` |
-| `node --test scripts/judge-rehearsal/rehearsal.test.mjs` | 55 tests; 55 pass, 0 fail | Measured on 21 December 2026 with `node --test scripts/judge-rehearsal/rehearsal.test.mjs`; `docs/release/claims-ledger.md` |
+| `node --test scripts/judge-rehearsal/rehearsal.test.mjs` | 56 tests; 56 pass, 0 fail | Measured on 21 December 2026 with `node --test scripts/judge-rehearsal/rehearsal.test.mjs`; `docs/release/claims-ledger.md` |
 | `bench-bridge`: `npm test` | 20 tests in 4 suites; 20 pass, 0 fail | Measured on 21 December 2026 with `cd bench-bridge && npm test`; `docs/release/claims-ledger.md` |
 | `node scripts/check-notice.mjs` | exit 0; 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages; 84 retained texts | Measured on 21 December 2026 with `node scripts/check-notice.mjs`; `docs/release/claims-ledger.md` |
 
-Parameterized suites expand the static test declarations to the runtime counts above. `forge` runs 28 suites on the judging path.
+Parameterized suites expand the static test declarations to the runtime counts above. `forge` runs 29 suites on the judging path.
 
 ## Permissions and scopes
 
@@ -111,8 +122,8 @@ The manifest also sets the content style `unsafe-inline`, used for inline styles
 
 - `rovo:agent` (key `asfound-agent`, name **Containment look-back**)
 - `rovo:skill` (key `asfound-lookback-review`)
-- `rovo:mcp` (key `asfound-tools`, name **Containment**) exposing the four tools
-- four `action` modules, all with `actionVerb: GET`: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`
+- `rovo:mcp` (key `asfound-tools`, name **Containment**) exposing the five tools
+- five `action` modules, all with `actionVerb: GET`: `check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict` and `list_open_investigations`
 - `jira:workflowValidator` (key `asfound-release-gate`, name **Containment release gate**)
 - `jira:issuePanel` (key `asfound-lookback`, title **Look-back**)
 - `jira:issueContext` (keys `asfound-instrument-context` and `asfound-lot-context`, both titled and labeled **Containment**; **Instrument** and **Lot** are status lozenges)
@@ -133,7 +144,7 @@ The manifest also sets the content style `unsafe-inline`, used for inline styles
 | Import the correction | Edit in the software space and on both mapped lot work items, **GP-26Q2** and **GP-26Q4** |
 | Draft a notice | Create in the software space plus Browse, Edit, Add comments and Link on the selected lot and the new draft |
 
-Live installation, consent and grants on the judged build are pending live proof.
+A fresh judge installation from the distribution link, with its consent and grants, is pending live proof.
 
 ## Privacy, terms and support
 
@@ -183,23 +194,22 @@ node scripts/check-submission.mjs
 
 The following are open until recorded on the judged build and are not claimed as live results here:
 
-- Installation from the distribution link, fresh and populated upgrade, workflow setup, validator attachment, and the Get started link route.
-- Creating a fresh software space from Configure on the judged build.
-- Validator refusal of a stale approval and release after renewal on the judged build (seen on staging candidate 3, 19 Dec 2026).
+- Installation from the distribution link, fresh and populated upgrade, workflow setup, validator attachment, and the Get started link route. Creating a fresh software space from Configure on the judged build.
+- Validator refusal of a stale approval and release after renewal on the judged build (on staging, Jira Done on the stale-approved lot reverted to To Do, refused, on candidates 16 and 17, 21 Dec 2026, and the validator refused on candidate 3, 19 Dec 2026).
 - Guard recovery, the scheduled release sweep and the five-minute reconciler.
 - A two-account run of the second-person rule.
 - A live Teamwork Graph onset candidate and consent.
-- Cold first-open timing and the phone layout.
-- Native Rovo agent live answers; Atlassian MCP enablement, authorized invocation and restricted-user refusal; and the `app.rovo` schema check with a CLI that accepts the field.
+- A cold first-open re-measure on the final production build, and the phone layout.
+- Other Rovo agent questions on the judged build, including the post-release escalation answer; Atlassian MCP enablement, authorized invocation and restricted-user refusal; and the `app.rovo` schema check with a CLI that accepts the field.
 - The independent metrologist ruling on the guard band and uncertainty convention, and practitioner sessions (none has been run).
-- The walkthrough duration in `docs/release/judge-guide-final.md` (an estimate).
+- The full judged-build walkthrough, including Draft notice and Withdraw draft, and its duration in `docs/release/judge-guide-final.md` (an estimate).
 
 ## Known limits
 
 - Jira Cloud offers no two-phase commit between the validator's final SQL read and the status change, so a correction saved after that read, including while the validator reply is in flight or after it replies, can still let the lot enter Done. The scheduled sweep narrows the window after the fact without closing it.
-- Guard recovery needs a visible committed release status. The issue-update guard acts on delivery and, when approval is not current or a correction raced the transition, moves the lot back to its previous status or labels it `asfound-release-unapproved` and comments when it is unable to verify approval or move the lot back. The five-minute scheduled reconcile also sweeps up to 5 mapped or tracked lots (lots with a Containment row in Forge SQL, plus mapped lot records with none) whose current Jira status is a configured release status. The sweep only detects: when it is unable to confirm that Containment checked a release, it raises one visible, reversible review flag for human review (label `asfound-release-review` plus one comment saying a person should review it) and does not revert or move the lot back. An entry before the first-run `asfound-verified-since` mark is never flagged automatically. An entry at or after that mark is confirmed only by a `verifiedRelease` record bound to that transition within a stated 120 s skew and matching the current hold generation; a stale record does not cover a later entry. Confirmed and flagged entries are rechecked at most hourly; a changed entry time is examined again, and a real status change into a release status clears the lot's cached decision. A lost event that let a raced or bypassed release through is flagged for review within about N/5 five-minute runs, where N is the number of mapped or tracked lots (each run examines up to five) (offline tests; live behaviour pending on the judged build).
+- Guard recovery needs a recognized Jira issue-update event and a visible committed release status; a lost event leaves no guard row to reconcile, though the scheduled sweep still examines mapped or tracked lots in a release status. The issue-update guard acts on delivery and, when approval is not current or a correction raced the transition, moves the lot back to its previous status or labels it `asfound-release-unapproved` and comments when it is unable to verify approval or move the lot back. The five-minute scheduled reconcile also sweeps up to 5 mapped or tracked lots (lots with a Containment row in Forge SQL, plus mapped lot records with none) whose current Jira status is a configured release status. The sweep only detects: when it is unable to confirm that Containment checked a release, it raises one visible, reversible review flag for human review (label `asfound-release-review` plus one comment saying a person should review it) and does not revert or move the lot back. An entry before the first-run `asfound-verified-since` mark is not flagged automatically when Jira's changelog gives its entry time. An entry at or after that mark is confirmed only by a `verifiedRelease` record bound to that exact transition by the issue-update guard, or, for a validator record without that binding, within a stated 120 s skew and matching the current hold generation; a stale record does not cover a later entry. Confirmed and flagged entries are rechecked at most hourly; a changed entry time is examined again, and a real status change into a release status clears the lot's cached decision. A lost event that let a raced or bypassed release through is flagged for review within about N/5 five-minute runs, where N is the number of mapped or tracked lots (each run examines up to five) (offline tests; live behaviour pending on the judged build).
 - Limits of the sweep. When Jira's changelog does not establish the entry time, the sweep raises the review flag instead of moving the lot. When the expanded changelog is truncated, the sweep omits the entry time and raises the review flag; Jira changelog ordering and truncation remain pending live proof. Any evidence save on the site within one save's duration plus the 120 s allowance of a release whose issue-update event was lost is treated as raced and flagged for review. If the issue-update event is lost and the lot's hold is renewed or cleared before the sweep first reaches it, a checked release can be flagged for review. Revision marks are stamped before save, correction, onset approval and onset reversal writes; sample creation marks the revision after its writes; settings saves, customer-conflict writes and lost-create recovery are not marked, and a failed secondary mark write is logged without failing the save. A bypass entry within 120 s of an older stored `verifiedRelease` on the same lot could therefore still be mistaken for that checked release.
-- Results are offline evidence plus dated staging receipts; live behavior on the judged build remains pending live proof.
+- Results are offline evidence, dated staging receipts and the judged-build live receipts in [docs/release/live-receipts.md](docs/release/live-receipts.md); items without a judged-build receipt remain pending live proof.
 
 ## License
 

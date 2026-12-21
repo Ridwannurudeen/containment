@@ -1610,17 +1610,16 @@ export class ContainmentService {
             ? await this.onsetView(site, snapshot, calibrationIssueId, actor, access)
             : undefined,
         };
-      try {
-        await reconcilePendingCorrections(site, this.db, snapshot);
-      } catch (error: unknown) {
-        // A saved correction is secondary to showing the panel; the outbox keeps it.
-        console.error(
-          "Pending correction reconcile on panel load failed; the outbox keeps the record:",
-          errorSummary(error),
-        );
-      }
+      const reconcilePending = reconcilePendingCorrections(site, this.db, snapshot)
+        .catch((error: unknown) => {
+          // A saved correction is secondary to showing the panel; the outbox keeps it.
+          console.error(
+            "Pending correction reconcile on panel load failed; the outbox keeps the record:",
+            errorSummary(error),
+          );
+        });
       const states = new Map<string, ContainmentRecord>();
-      const lots = await Promise.all(
+      const lotsPending = Promise.all(
         snapshot.lots.map(async (lot) => {
           const state = lot.issueId
             ? await this.db.getContainment(site, lot.issueId)
@@ -1726,16 +1725,22 @@ export class ContainmentService {
           return { value, historicalLot };
         }),
       );
-      const historicalNoticeLots = lots.flatMap(({ historicalLot }) =>
-        historicalLot ? [historicalLot] : [],
-      );
-      const onset = await this.onsetView(
+      const onsetPending = this.onsetView(
         site,
         snapshot,
         calibrationIssueId,
         actor,
         access,
       );
+      reconcilePending.catch(() => {});
+      lotsPending.catch(() => {});
+      onsetPending.catch(() => {});
+      await reconcilePending;
+      const lots = await lotsPending;
+      const historicalNoticeLots = lots.flatMap(({ historicalLot }) =>
+        historicalLot ? [historicalLot] : [],
+      );
+      const onset = await onsetPending;
       const holds = lots.flatMap(({ value }) => (value ? [value] : []));
       const correctionView = await correctionViews(
         this.db,

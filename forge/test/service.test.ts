@@ -8014,6 +8014,7 @@ for (const interrupted of [false, true]) {
         listRecords: db.listRecords.bind(db),
         getContainment: db.getContainment.bind(db),
         getImportedCase: async () => assert.fail("A mapped calibration must use the live notebook."),
+        listImportedCases: async () => ({ cases: [] }),
       },
       service, user: jira, now: () => sample.failure.at,
     });
@@ -8318,6 +8319,7 @@ async function rovoMassV3Fixture() {
       listRecords: db.listRecords.bind(db),
       getContainment: db.getContainment.bind(db),
       getImportedCase: async () => assert.fail("A mapped calibration must use the live notebook."),
+      listImportedCases: async () => ({ cases: [] }),
     },
     service, user: jira, now: () => sample.failure.at,
   });

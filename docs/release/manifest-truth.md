@@ -2,9 +2,9 @@
 
 ## Native release
 
-K3 follows the owner's 15 December 2026 native-only decision. The manifest retains native Rovo, its skill and four actions, Atlassian MCP exposure, Jira panels and pages, SQL, the release validator, Jira update handling and scheduled reconciliation. The connector, external endpoint, remote origin and the `read:app-user-token` and `read:app-system-token` scopes are removed. The Forge source gate rejects remote transport and publication code. The retained `remote/` package is outside the judged release.
+K3 follows the owner's 15 December 2026 native-only decision. The manifest retains native Rovo, its skill and five actions, Atlassian MCP exposure, Jira panels and pages, SQL, the release validator, Jira update handling and scheduled reconciliation. The connector, external endpoint, remote origin and the `read:app-user-token` and `read:app-system-token` scopes are removed. The Forge source gate rejects remote transport and publication code. The retained `remote/` package is outside the judged release.
 
-The native Rovo agent and MCP tools use `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`. They return caller-visible current evidence, including the hash needed for subsequent explanations. They save and post nothing. Holds, approval, notice drafts and saved assessment comments use the authorized Forge paths. See the [capability handoff](remote-keep-or-remove.md).
+The native Rovo agent and MCP tools use `check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict` and `list_open_investigations`. They return caller-visible current evidence, including the hash needed for subsequent explanations. They save and post nothing. Holds, approval, notice drafts and saved assessment comments use the authorized Forge paths. See the [capability handoff](remote-keep-or-remove.md).
 
 ## Rovo metadata and validation
 

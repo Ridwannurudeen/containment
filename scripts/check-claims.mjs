@@ -28,6 +28,7 @@ export const SOURCE_DOCS = [
   { label: "README.md", path: "README.md", claimNumbersOnly: true },
   { label: "docs/release/recording-sequence.md", path: "docs/release/recording-sequence.md", claimNumbersOnly: true },
   { label: "docs/validation/swap-experiment.md", path: "docs/validation/swap-experiment.md", claimNumbersOnly: true },
+  { label: "docs/validation/impact-measure.md", path: "docs/validation/impact-measure.md", claimNumbersOnly: true },
   { label: "film-kit/copy.json", path: "../film-kit/copy.json", json: true, optional: true },
 ];
 
@@ -43,7 +44,112 @@ function derivedSampleRecordCount(sample) {
 
 export const KEY_CLAIMS_PATH = "docs/release/key-claims.md";
 export const LIVE_RECEIPTS_PATH = "docs/validation/live-receipts.md";
+export const LIVE_BUILD_RECEIPTS_PATH = "docs/release/live-receipts.md";
+// One build label for every judged-build receipt. The values come from
+// scripts/submission-facts.json judgedBuild; updating that key updates this.
+const JUDGED_BUILD_FACTS = JSON.parse(readFileSync(new URL("./submission-facts.json", import.meta.url), "utf8")).judgedBuild;
+export const RECEIPT_BUILD = `production candidate ${JUDGED_BUILD_FACTS.candidate}, ${JUDGED_BUILD_FACTS.date}`;
 export const LEDGER_PATH = "docs/release/claims-evidence.md";
+
+const LIVE_RECEIPT_COLUMNS = ["Receipt", "Item", "Candidate", "Commit", "Version", "Environment", "Date", "Tester", "Observed result", "Measurement"];
+// Pending live proof items in README.md that a judged-build receipt covers.
+// A judged-build receipt item must not still appear under Pending live proof.
+const PENDING_ITEM_PATTERNS = new Map([
+  ["guided-setup", /\bguided setup\b/i],
+  ["self-test", /\bself-test\b/i],
+  ["look-back", /\blook-back\b/i],
+  ["edit-lab", /\bedit lab\b/i],
+  ["rovo-answer", /\brovo (?:agent )?(?:live )?answers?\b/i],
+  ["first-open", /\bcold first-open timing\b/i],
+]);
+const LIVE_CLAIM_ANY = /\b(?:seen|observed|verified|confirmed|measured)\s+live\s+on\s+(?:the\s+judged\s+build|production|candidate\s+\d+)\b/i;
+const CLAIM_ITEM_PATTERNS = new Map([
+  ["guided-setup", /guided setup/i],
+  ["self-test", /self-test/i],
+  ["look-back", /look-back/i],
+  ["edit-lab", /edit lab|lab page/i],
+  ["rovo-answer", /rovo/i],
+  ["first-open", /first open/i],
+]);
+const UNRECEIPTED_ITEMS = /\b(?:MCP|two-account|second-person rule|reconciler|guard recovery|Teamwork Graph|Graph candidate|phone layout|upgrade|distribution link|Get started|fresh software space|stale[- ]approv\w*|renewed approval|walkthrough|Draft notice|Withdraw draft|restricted-user|escalation|app\.rovo|metrologist|practitioner)\b/i;
+
+// Parses docs/release/live-receipts.md. Judged-build rows (L<n>-item) need
+// candidate, commit, version, environment "production", date, tester and an
+// observation. Staging rows (S<n>-item) are recorded separately and never
+// back a judged-build claim.
+export function parseLiveReceipts(reader) {
+  const result = {
+    found: false,
+    rows: [],
+    judgedBuild: new Map(),
+    staging: new Map(),
+    latestFirstOpenSeconds: undefined,
+    violations: [],
+  };
+  if (!reader.exists(LIVE_BUILD_RECEIPTS_PATH)) return result;
+  result.found = true;
+  const judgedBuildKey = JSON.parse(reader.read("scripts/submission-facts.json")).judgedBuild;
+  result.judgedBuildKey = judgedBuildKey;
+  const lines = reader.read(LIVE_BUILD_RECEIPTS_PATH).split(/\r?\n/);
+  let columns = null;
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim();
+    if (line.startsWith("| Receipt |")) {
+      columns = line.split("|").map((cell) => cell.trim()).slice(1, -1);
+      continue;
+    }
+    if (!/^\|\s*[LS]\d+-/.test(line)) continue;
+    const cells = line.split("|").map((cell) => cell.trim()).slice(1, -1);
+    if (!columns || columns.join("|") !== LIVE_RECEIPT_COLUMNS.join("|")) {
+      result.violations.push({ line: index + 1, message: `receipt table header must be ${LIVE_RECEIPT_COLUMNS.join(" | ")}` });
+      continue;
+    }
+    if (cells.length !== LIVE_RECEIPT_COLUMNS.length) {
+      result.violations.push({ line: index + 1, message: `receipt row has ${cells.length} cells, expected ${LIVE_RECEIPT_COLUMNS.length}` });
+      continue;
+    }
+    const [id, item, candidate, commit, version, environment, date, tester, observed, measurement] = cells;
+    const judged = id.startsWith("L");
+    const candidateMatch = /^candidate (\d+)$/.exec(candidate);
+    const missing = [];
+    if (!/^[LS]\d+-[a-z0-9-]+$/.test(id)) missing.push("receipt id");
+    if (!/^[a-z0-9-]+$/.test(item)) missing.push("item");
+    if (judged) {
+      if (!candidateMatch) missing.push("candidate");
+      if (!/^[0-9a-f]{7,40}$/.test(commit)) missing.push("commit");
+      if (!/^\d+\.\d+\.\d+$/.test(version)) missing.push("version");
+      if (environment !== "production") missing.push("production environment");
+      const mismatch = [];
+      if (candidate !== `candidate ${judgedBuildKey.candidate}`) mismatch.push(`candidate ${judgedBuildKey.candidate}`);
+      if (commit !== judgedBuildKey.commit) mismatch.push(`commit ${judgedBuildKey.commit}`);
+      if (version !== judgedBuildKey.version) mismatch.push(`version ${judgedBuildKey.version}`);
+      if (judgedBuildKey.date && date !== judgedBuildKey.date) mismatch.push(`date ${judgedBuildKey.date}`);
+      if (mismatch.length > 0) missing.push(`judged build ${mismatch.join(", ")}`);
+    } else if (!candidate) {
+      missing.push("candidate");
+    }
+    if (!environment) missing.push("environment");
+    if (!/\d{1,2} \w{3} \d{4}/.test(date)) missing.push("date");
+    if (!tester) missing.push("tester");
+    if (!observed) missing.push("observation");
+    const row = {
+      id, item, candidate, commit, version, environment, date, tester, observed, measurement,
+      line: index + 1, judged, missing, valid: missing.length === 0,
+      candidateNumber: candidateMatch ? Number(candidateMatch[1]) : undefined,
+    };
+    result.rows.push(row);
+    if (judged) {
+      result.judgedBuild.set(id, row);
+      if (row.valid && item === "first-open") {
+        const value = /^(\d+(?:\.\d+)?)\s*s$/.exec(measurement);
+        if (value) result.latestFirstOpenSeconds = Number(value[1]);
+      }
+    } else {
+      result.staging.set(id, row);
+    }
+  }
+  return result;
+}
 
 const SKIP_DIRECTORIES = new Set(["node_modules", "dist", ".git", "build", "lookback", "generated"]);
 const BINARY_EXTENSIONS = /\.(?:png|jpe?g|gif|webp|svg|xlsx|mp4|mov|zip|woff2?|ttf)$/i;
@@ -258,6 +364,49 @@ export function deriveFixtureFacts(reader = makeReader()) {
     };
   };
 
+  // Counting-model facts for docs/validation/impact-measure.md.
+  const series = [];
+  const seriesCounts = new Map();
+  for (const row of lab.measurements) {
+    const prefix = row.id.replace(/-\d+$/, "");
+    if (!seriesCounts.has(prefix)) series.push(prefix);
+    seriesCounts.set(prefix, (seriesCounts.get(prefix) ?? 0) + 1);
+  }
+  const impactFailedCalibration = lab.calibrations.some((row) => row.id === sample.failureId) ? 0 : 1;
+  const impactChainInstruments = new Set(baselineRun.result.exposures.flatMap((entry) => entry.path));
+  const impactChainCalibrations = new Set(
+    baselineRun.result.exposures
+      .map((entry) => entry.calibrationId)
+      .filter((id) => id !== undefined),
+  );
+  const impactLots = new Set(lab.measurements.map((row) => row.lot));
+  const noticeDrafts = baselineRun.result.customers.reduce((sum, group) => sum + group.lots.length, 0);
+  const noticeDraftsToKeep = correctedRun.result.customers.reduce((sum, group) => sum + group.lots.length, 0);
+  const correctedCustomerNames = new Set(correctedRun.result.customers.map((group) => group.customer));
+  const noticeDraftsToWithdraw = baselineRun.result.customers
+    .filter((group) => !correctedCustomerNames.has(group.customer))
+    .reduce((sum, group) => sum + group.lots.length, 0);
+  const noticeDraftsAfter = noticeDraftsToKeep + noticeDraftsToWithdraw;
+  const impact = {
+    series: series.map((prefix) => ({ prefix, count: seriesCounts.get(prefix) })),
+    passingCalibrations: lab.calibrations.filter((row) => row.result === "pass").length,
+    calibrationRecords: lab.calibrations.length + impactFailedCalibration,
+    measurements: lab.measurements.length,
+    measurementsInScope: baselineRun.result.results.length,
+    failedCalibration: impactFailedCalibration,
+    chainInstruments: impactChainInstruments.size,
+    chainCalibrations: impactChainCalibrations.size,
+    lots: impactLots.size,
+    noticeDrafts,
+    noticeDraftsAfter,
+    noticeDraftsToKeep,
+    noticeDraftsToWithdraw,
+    secondPersonApproval: baselineRun.result.held.length,
+    jiraWorkItems: impactFailedCalibration + impactChainInstruments.size + impactLots.size + noticeDrafts,
+    jiraWorkItemsAfter: impactFailedCalibration + impactChainInstruments.size + impactLots.size + noticeDraftsAfter,
+    approvalsStale: baselineRun.result.hash !== correctedRun.result.hash ? baselineRun.result.held.length : 0,
+  };
+
   return {
     sample: {
       measurements: baseline.measurements,
@@ -327,6 +476,7 @@ export function deriveFixtureFacts(reader = makeReader()) {
       balanceReadings: new Set(census.flatMap((pair) => [pair.left, pair.right])).size,
       balanceByLot,
     },
+    impact,
   };
 }
 
@@ -454,6 +604,7 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
   };
 
   const receipts = parseReceipts(read(LIVE_RECEIPTS_PATH));
+  const liveReceipts = parseLiveReceipts(reader);
   const guidedSteps = (indexHtml.match(/class="rail-state"/g) ?? []).length;
   const checklistSource = read("docs/release/checklist.md");
   const checklistAudit = Number(parseOne(checklistSource, /## Final (\d+)-point release audit/, "checklist audit points")[1]);
@@ -511,6 +662,7 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
     comparison,
     pressure,
     receipts,
+    liveReceipts,
     guidedSteps,
     checklistAudit,
     manifestCliVersion,
@@ -1031,6 +1183,7 @@ function classifyBacktick(value) {
   if (/^case:/.test(text)) return null;
   if (/^default\s+[A-Za-z-]+$/i.test(text)) return null;
   if (/^[a-z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+$/.test(text)) return null;
+  if (/^[LS]\d+-[a-z0-9-]+$/.test(text)) return null;
   if (/^"shipped": (?:true|false)$/.test(text)) return null;
   if (/^\/configure\/$/.test(text)) return null;
   if (/^(?:remote|bench-bridge)\/$/.test(text)) return null;
@@ -1537,10 +1690,22 @@ function buildNumberRules(facts, runtime, reader) {
     }
   });
 
+  // Judged-build first-open measurement: any first-open time stated in docs
+  // must match the latest measured receipt. The fixed on-screen wait message
+  // ("Still loading. The first open ... can take up to 30 seconds.") is a UI
+  // literal verified against App.tsx by the quote rules and owned by the split
+  // lane, so it is not a measured first-open claim.
+  add("first-open-measured", /\bfirst[- ]open\b[^.\n]{0,90}?\btook\s+about\s+(\d+)\s*(?:seconds?|s)\b/gi, (m, c) => c.expect(1, r.liveReceipts.latestFirstOpenSeconds, "docs/release/live-receipts.md latest first-open receipt"));
+
   // Live staging receipts.
   add("live-warm", /\babout (\d+) seconds after Jira rendered\b/g, (m, c) => c.expect(1, r.receipts["R7-warm-panel-load"]?.seconds, "receipt R7-warm-panel-load"));
   add("live-minutes", /\b(two) minutes\b/gi, (m, c) => {
     const around = c.text.slice(Math.max(0, m.index - 120), m.index + m[0].length + 80);
+    if (/guided setup|four of four/i.test(around)) {
+      const minutes = /^(\d+) min$/.exec(r.liveReceipts.judgedBuild.get("L1-guided-setup")?.measurement ?? "");
+      c.expectWord(1, minutes ? Number(minutes[1]) : undefined, "docs/release/live-receipts.md L1-guided-setup");
+      return;
+    }
     const id = /step 4/i.test(around) ? "R2-walkthrough-step4" : "R1-first-open-retry";
     c.expectWord(1, r.receipts[id]?.minutes, `receipt ${id}`);
   });
@@ -1722,8 +1887,8 @@ function buildNumberRules(facts, runtime, reader) {
   add("word-two-readings", /\b(two) readings\b/gi, (m, c) => c.expectWord(1, MASS_V3_CORRECTIONS.length, "MASS_V3_CORRECTIONS.length"));
   add("word-two-rows", /\b(two) rows\b/gi, (m, c) => c.expectWord(1, r.exportFacts.extractionDataRows, "original-export.csv extraction rows"));
   add("word-four-steps", /\b(four) steps\b/gi, (m, c) => c.expectWord(1, r.guidedSteps, "forge/static/index.html rail-state count"));
-  add("word-four-actions", /\b(four) actions\b/gi, (m, c) => c.expectWord(1, r.actionCount, "forge/manifest.yml action count"));
-  add("word-four-tools", /\b(four) (?:GET )?tools\b/gi, (m, c) => c.expectWord(1, r.toolCount, "forge/manifest.yml MCP tool count"));
+  add("word-five-actions", /\b(four|five) actions\b/gi, (m, c) => c.expectWord(1, r.actionCount, "forge/manifest.yml action count"));
+  add("word-five-tools", /\b(four|five) (?:GET )?tools\b/gi, (m, c) => c.expectWord(1, r.toolCount, "forge/manifest.yml MCP tool count"));
   add("word-three-tries", /\b(three) tries\b/gi, (m, c) => c.expectWord(1, r.adminWaits.unchangedTries, "forge/static/admin.ts unchanged === 3"));
   add("word-ten-waits", /\b(ten) cooldown waits\b/gi, (m, c) => c.expectWord(1, r.adminWaits.cooldownWaits, "forge/static/admin.ts cooldownWaits > 10"));
   add("word-three-attempts", /\b(three) attempts\b/gi, (m, c) => c.expectWord(1, r.retries.errorAttempts, "PANEL_RETRY_DELAYS error attempts"));
@@ -1816,10 +1981,89 @@ function buildNumberRules(facts, runtime, reader) {
     const value = m[1];
     if (value === r.manifestCliVersion || value === r.manifestSchemaVersion) {
       c.expect(1, value, value === r.manifestCliVersion ? "recorded reference: manifest-truth.md CLI version" : "recorded reference: manifest-truth.md schema version", { reference: true });
+    } else if (/\bapp version\s*$/i.test(c.text.slice(Math.max(0, m.index - 14), m.index)) && [...r.liveReceipts.judgedBuild.values()].some((row) => row.valid && row.version === value)) {
+      c.expect(1, value, "docs/release/live-receipts.md judged-build receipt version");
     } else {
       c.violation(`version ${value} is not the recorded CLI or schema version`);
     }
   });
+
+  // Impact measure counting model, separate from the release narrative.
+  const im = f.impact;
+  add("impact-series-counts", /\| Measurement rows recorded \| (\d+) \| [^|]*?= (\d+(?: \+ \d+)+) rows from the (\d+) series\b/g, (m, c) => {
+    c.expect(1, im.measurements, "facts.impact.measurements");
+    c.expectString(2, im.series.map((entry) => entry.count).join(" + "), "facts.impact.series counts");
+    c.expect(3, im.series.length, "facts.impact.series.length");
+  });
+  add("impact-measurement-rows-recorded", /\| Measurement rows recorded \| (\d+) \|/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-recorded-measurement-rows", /\b(\d+)\s+recorded measurement rows\b/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-out-of-recorded", /\bout of (\d+) recorded\b/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-corrected-export-rows", /\| Corrected export rows compared with the recorded values \| (\d+) \|/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-compares-export-rows", /\bcompares (\d+) export rows\b/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-measurement-rows-forge", /\| Measurement rows \| (\d+) \| Forge SQL, (\d+) in scope/g, (m, c) => {
+    c.expect(1, im.measurements, "facts.impact.measurements");
+    c.expect(2, im.measurementsInScope, "facts.impact.measurementsInScope");
+  });
+  add("impact-measurement-rows-prose", /\b(\d+) measurement rows in Forge SQL, (\d+) in scope\b/g, (m, c) => {
+    c.expect(1, im.measurements, "facts.impact.measurements");
+    c.expect(2, im.measurementsInScope, "facts.impact.measurementsInScope");
+  });
+  add("impact-measurement-rows", /\b(\d+) measurement rows\b/g, (m, c) => c.expect(1, im.measurements, "facts.impact.measurements"));
+  add("impact-passing-calibrations", /\bfixture holds (\d+) passing calibrations\b[^|\n]*?calibration records to (\d+)/g, (m, c) => {
+    c.expect(1, im.passingCalibrations, "facts.impact.passingCalibrations");
+    c.expect(2, im.calibrationRecords, "facts.impact.calibrationRecords");
+  });
+  add("impact-failed-calibration-row", /\| Failed calibration \| (\d+) \|/g, (m, c) => c.expect(1, im.failedCalibration, "facts.impact.failedCalibration"));
+  add("impact-chain-instruments-row", /\| Chain instruments \| (\d+) \|/g, (m, c) => c.expect(1, im.chainInstruments, "facts.impact.chainInstruments"));
+  add("impact-lot-records-row", /\| Lot records \| (\d+) \|/g, (m, c) => c.expect(1, im.lots, "facts.impact.lots"));
+  add("impact-notice-drafts-row", /\| Notice drafts \| (\d+) \|/g, (m, c) => c.expect(1, im.noticeDrafts, "facts.impact.noticeDrafts"));
+  add("impact-jira-work-items-total", /\| Jira work items, total \| (\d+) \| (\d+) \+ (\d+) \+ (\d+) \+ (\d+) \|/g, (m, c) => {
+    c.expect(1, im.jiraWorkItems, "facts.impact.jiraWorkItems");
+    c.expect(2, im.failedCalibration, "facts.impact.failedCalibration");
+    c.expect(3, im.chainInstruments, "facts.impact.chainInstruments");
+    c.expect(4, im.lots, "facts.impact.lots");
+    c.expect(5, im.noticeDrafts, "facts.impact.noticeDrafts");
+  });
+  add("impact-jira-work-items-after", /\| Jira work items after the canonical correction \| (\d+) \| notice drafts stay at (\d+):/g, (m, c) => {
+    c.expect(1, im.jiraWorkItemsAfter, "facts.impact.jiraWorkItemsAfter");
+    c.expect(2, im.noticeDraftsAfter, "facts.impact.noticeDraftsAfter");
+  });
+  add("impact-jira-work-items-prose", /\b(\d+) Jira work items\b/g, (m, c) => c.expect(1, im.jiraWorkItems, "facts.impact.jiraWorkItems"));
+  add("impact-jira-work-items-stay", /\bJira work items stay at (\d+)\b/g, (m, c) => c.expect(1, im.jiraWorkItemsAfter, "facts.impact.jiraWorkItemsAfter"));
+  add("impact-notice-drafts-stay", /\bnotice drafts stay at (\d+)\b/g, (m, c) => c.expect(1, im.noticeDraftsAfter, "facts.impact.noticeDraftsAfter"));
+  add("impact-consult-components", /\b(\d+) failed calibration, (\d+) chain instruments, (\d+) lot records and (\d+) notice drafts\b/g, (m, c) => {
+    c.expect(1, im.failedCalibration, "facts.impact.failedCalibration");
+    c.expect(2, im.chainInstruments, "facts.impact.chainInstruments");
+    c.expect(3, im.lots, "facts.impact.lots");
+    c.expect(4, im.noticeDrafts, "facts.impact.noticeDrafts");
+  });
+  add("impact-chain-calibration-links-row", /\| Chain calibration links \| (\d+) \|/g, (m, c) => c.expect(1, im.chainCalibrations, "facts.impact.chainCalibrations"));
+  add("impact-second-person-approval-row", /\| Second-person approval required on held lot GP-26Q4 \(one per held lot; recorded in the demo flow\) \| (\d+) \|/g, (m, c) => c.expect(1, im.secondPersonApproval, "facts.impact.secondPersonApproval"));
+  add("impact-also-bound-prose", /\b(\d+) chain calibration links in app storage, (\d+) second-person approval required on held lot GP-26Q4 \(one per held lot; recorded in the demo flow\) and (\d+) measurement rows in Forge SQL, (\d+) in scope\b/g, (m, c) => {
+    c.expect(1, im.chainCalibrations, "facts.impact.chainCalibrations");
+    c.expect(2, im.secondPersonApproval, "facts.impact.secondPersonApproval");
+    c.expect(3, im.measurements, "facts.impact.measurements");
+    c.expect(4, im.measurementsInScope, "facts.impact.measurementsInScope");
+  });
+  add("impact-chain-instruments-prose", /\b(\d+) chain instruments are Jira work items\b/g, (m, c) => c.expect(1, im.chainInstruments, "facts.impact.chainInstruments"));
+  add("impact-chain-links-prose", /\b(\d+) passing chain calibration links sit in app storage\b/g, (m, c) => c.expect(1, im.chainCalibrations, "facts.impact.chainCalibrations"));
+  add("impact-materials", /\b(\d+) chain instruments, the (\d+) passing chain calibration links, the (\d+) lot records, the (\d+) measurement rows, the second-person approval required on GP-26Q4 and the (\d+) notice drafts\b/g, (m, c) => {
+    c.expect(1, im.chainInstruments, "facts.impact.chainInstruments");
+    c.expect(2, im.chainCalibrations, "facts.impact.chainCalibrations");
+    c.expect(3, im.lots, "facts.impact.lots");
+    c.expect(4, im.measurements, "facts.impact.measurements");
+    c.expect(5, im.noticeDrafts, "facts.impact.noticeDrafts");
+  });
+  add("impact-notice-drafts-retained", /after the canonical correction it stays at (\d+): Fictional Customer C's draft stays \((\d+)\) and Fictional Customer B's draft must be withdrawn \((\d+)\)/g, (m, c) => {
+    c.expect(1, im.noticeDraftsAfter, "facts.impact.noticeDraftsAfter");
+    c.expect(2, im.noticeDraftsToKeep, "facts.impact.noticeDraftsToKeep");
+    c.expect(3, im.noticeDraftsToWithdraw, "facts.impact.noticeDraftsToWithdraw");
+  });
+  add("impact-recorded-lots", /\b(\d+) recorded lots\b/g, (m, c) => c.expect(1, im.lots, "facts.impact.lots"));
+  add("impact-lot-records", /\b(\d+) lot records\b/g, (m, c) => c.expect(1, im.lots, "facts.impact.lots"));
+  add("impact-approvals-stale-row", /\| Second-person approvals to re-verify against the new evidence \| (\d+) \|/g, (m, c) => c.expect(1, im.approvalsStale, "facts.impact.approvalsStale"));
+  add("impact-approvals-stale-prose", /\bThe (\d+) second-person approval to re-verify on GP-26Q4\b/g, (m, c) => c.expect(1, im.approvalsStale, "facts.impact.approvalsStale"));
+  add("impact-approval-count", /\bsecond-person approval count is the held-lot count: (\d+) required approval\b/g, (m, c) => c.expect(1, im.secondPersonApproval, "facts.impact.secondPersonApproval"));
 
   return rules;
 }
@@ -2610,8 +2854,8 @@ const KEY_CLAIM_SPECS = new Map(Object.entries({
     proof: "test: the full walkthrough keeps every feature on one evidence identity from setup to clearing the July preview",
   },
   "panel-snapshot": {
-    claim: "A cold production panelSnapshot uses 56 SQL statements and 30 Jira requests: 15 as the app, 15 as the user, 11 mapped authorization reads and 14 panel issue reads.",
-    proof: "test: one cold production-configured panelSnapshot stays pinned to 56 SQL and 30 Jira calls",
+    claim: "A cold production panelSnapshot uses 49 SQL statements and 30 Jira requests: 15 as the app, 15 as the user, 11 mapped authorization reads and 14 panel issue reads.",
+    proof: "test: one cold production-configured panelSnapshot stays pinned to 49 SQL and 30 Jira calls",
   },
   "slow-load": {
     claim: "After 8 seconds with no data, the slow-load status line reads the fixed on-screen message telling the user the first open after install or an update can take up to 30 seconds.",
@@ -2626,8 +2870,8 @@ const KEY_CLAIM_SPECS = new Map(Object.entries({
     proof: "test: R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds",
   },
   "rovo-tools": {
-    claim: "The native agent has 4 actions and MCP exposes the same 4 GET tools.",
-    proof: "test: the native agent and MCP server share four GET tools and keep the app identity",
+    claim: "The native agent has 5 actions and MCP exposes the same 5 GET tools.",
+    proof: "test: the native agent and MCP server share five GET tools and keep the app identity",
   },
   "rovo-questions": {
     claim: "The Rovo evaluation holds 34 judge questions.",
@@ -3014,6 +3258,95 @@ function verifyGuards(documents, reader, result) {
   }
 }
 
+function verifyLiveReceipts(documents, reader, runtime, result) {
+  const receipts = runtime.liveReceipts;
+  for (const violation of receipts.violations) {
+    result.violations.push({ kind: "live-receipts", source: LIVE_BUILD_RECEIPTS_PATH, line: violation.line, message: violation.message });
+  }
+  for (const row of receipts.judgedBuild.values()) {
+    if (row.valid) continue;
+    result.violations.push({
+      kind: "live-receipts",
+      source: LIVE_BUILD_RECEIPTS_PATH,
+      line: row.line,
+      claim: row.id,
+      message: `judged-build receipt ${row.id} is missing ${row.missing.join(", ")}; a seen-live claim needs candidate, commit, version, date and tester`,
+    });
+  }
+  for (const doc of documents) {
+    if (doc.json) continue;
+    for (const row of doc.rows) {
+      for (const sentence of row.text.split(/(?<=[.;])\s+/)) {
+        if (!LIVE_CLAIM_ANY.test(sentence)) continue;
+        result.counts.liveClaims += 1;
+        const ids = [...new Set([...sentence.matchAll(/\bL\d+-[a-z0-9-]+\b/g)].map((match) => match[0]))];
+        const found = ids.map((id) => receipts.judgedBuild.get(id));
+        const record = { kind: "live-receipts", source: doc.label, line: row.line, claim: sentence.trim().slice(0, 160) };
+        const unreceipted = sentence.match(UNRECEIPTED_ITEMS);
+        const missingIds = ids.filter((id, index) => !found[index]);
+        const invalid = found.filter((entry) => entry && !entry.valid);
+        const mismatched = ids.filter((id, index) => {
+          const entry = found[index];
+          if (!entry || !entry.valid) return false;
+          const pattern = CLAIM_ITEM_PATTERNS.get(entry.item);
+          return !pattern || !pattern.test(sentence);
+        });
+        const reason = unreceipted
+          ? `the sentence claims "${unreceipted[0]}" live; that item has no judged-build receipt and must stay pending`
+          : ids.length === 0
+            ? "the sentence names no receipt id (L<n>-item)"
+            : missingIds.length > 0
+              ? `receipt id(s) ${missingIds.join(", ")} not found in ${LIVE_BUILD_RECEIPTS_PATH}`
+              : invalid.length > 0
+                ? `receipt row(s) ${invalid.map((entry) => `${entry.id} missing ${entry.missing.join(", ")}`).join("; ")}`
+                : mismatched.length > 0
+                  ? `receipt ${mismatched.join(", ")} does not match the sentence content`
+                  : "";
+        if (!reason) {
+          result.proven.push({ ...record, proof: `receipt row(s) ${ids.join(", ")} in ${LIVE_BUILD_RECEIPTS_PATH}` });
+          continue;
+        }
+        result.violations.push({
+          ...record,
+          message: `"seen live" claim needs a matching row in ${LIVE_BUILD_RECEIPTS_PATH} with candidate, commit, version, date and tester: ${reason}`,
+        });
+      }
+    }
+  }
+  if (!reader.exists("README.md")) return;
+  const lines = reader.read("README.md").split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === "## Pending live proof");
+  if (start < 0) return;
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (/^#{1,2}\s/.test(lines[index].trim())) { end = index; break; }
+  }
+  const section = lines.slice(start + 1, end).join("\n");
+  for (const row of receipts.judgedBuild.values()) {
+    const pattern = PENDING_ITEM_PATTERNS.get(row.item);
+    if (!pattern) {
+      result.violations.push({
+        kind: "live-receipts-overlap",
+        source: LIVE_BUILD_RECEIPTS_PATH,
+        line: row.line,
+        claim: row.id,
+        message: `no Pending live proof pattern is registered for receipt item "${row.item}"; add it to PENDING_ITEM_PATTERNS in scripts/check-claims.mjs`,
+      });
+      continue;
+    }
+    const match = pattern.exec(section);
+    if (!match) continue;
+    const offset = section.slice(0, match.index).split(/\r?\n/).length - 1;
+    result.violations.push({
+      kind: "live-receipts-overlap",
+      source: "README.md",
+      line: start + 2 + offset,
+      claim: row.item,
+      message: `"${row.item}" has judged-build receipt ${row.id} and must not stay under Pending live proof`,
+    });
+  }
+}
+
 export function findUiEvidence(label, options = {}) {
   const reader = makeReader(options);
   const uiIndex = makeSourceIndex(reader, UI_ROOTS);
@@ -3045,7 +3378,7 @@ export function verifyAll(options = {}) {
     proven: [],
     references: [],
     notices: [...notices],
-    counts: { numbers: 0, numberTokens: 0, buttonLabels: 0, quotes: 0, identifiers: 0, keyClaims: 0, tests: 0, receipts: 0 },
+    counts: { numbers: 0, numberTokens: 0, buttonLabels: 0, quotes: 0, identifiers: 0, keyClaims: 0, tests: 0, receipts: 0, liveClaims: 0 },
     facts,
     runtime,
   };
@@ -3059,6 +3392,7 @@ export function verifyAll(options = {}) {
   verifyKeyClaims(reader, facts, runtime, result, keyTests);
   verifyFilmCopy(reader, facts, runtime, result);
   verifyGuards(documents, reader, result);
+  verifyLiveReceipts(documents, reader, runtime, result);
   result.ok = result.violations.length === 0;
   return result;
 }

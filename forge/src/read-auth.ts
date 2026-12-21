@@ -155,7 +155,7 @@ export function trustedSite(
 const ISSUE_READ_CONCURRENCY = 6;
 
 /** Runs each read with at most six in flight; the first failure stops new reads. */
-async function pooled(ids: string[], read: (id: string) => Promise<unknown>) {
+export async function pooled(ids: string[], read: (id: string) => Promise<unknown>) {
   let next = 0;
   let failed = false;
   await Promise.all(
@@ -180,10 +180,29 @@ export async function authorizeLabRead(
   allowLotProjection = false,
 ) {
   const issues = new Map<string, JiraIssue>();
+  let activeReads = 0;
+  const readWaiters: Array<() => void> = [];
+  const acquireRead = () => {
+    if (activeReads < ISSUE_READ_CONCURRENCY) {
+      activeReads++;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => readWaiters.push(resolve));
+  };
+  const releaseRead = () => {
+    const next = readWaiters.shift();
+    if (next) next();
+    else activeReads--;
+  };
   const read = async (id: string) => {
-    const issue = await readEvidenceIssue(user, settings.projectId, id);
-    issues.set(id, issue);
-    return issue;
+    await acquireRead();
+    try {
+      const issue = await readEvidenceIssue(user, settings.projectId, id);
+      issues.set(id, issue);
+      return issue;
+    } finally {
+      releaseRead();
+    }
   };
   await requireEvidenceBrowse(user, settings.projectId);
   if (issueId) await read(issueId);

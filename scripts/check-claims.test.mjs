@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   LEDGER_PATH,
+  RECEIPT_BUILD,
   deriveFixtureFacts,
   findUiEvidence,
   verifyAll,
@@ -166,10 +167,15 @@ test("every review mutation stays red without a write escape", () => {
     ["x11", "docs/release/judge-guide.md", "staging candidate 7, 19 Dec 2026; measured on staging", "staging candidate 8, 19 Dec 2026; measured on staging", "number/count"],
     ["x13", "docs/validation/live-receipts.md", "| R7-warm-panel-load | candidate 7 |", "| R7-warm-panel-load | candidate 8 |", "key-claims"],
     ["x15", "docs/release/judge-guide.md", "The Self-test row is not an access diagnosis", "The Self-test row is an access diagnosis", "guarded-sentence"],
+    ["imp1", "docs/validation/impact-measure.md", "| Jira work items, total | 12 | 1 + 5 + 4 + 2 |", "| Jira work items, total | 13 | 1 + 5 + 4 + 2 |", "number/count"],
+    ["imp2", "docs/validation/impact-measure.md", "has to consult 12 Jira work items", "has to consult 13 Jira work items", "number/count"],
+    ["imp3", "docs/validation/impact-measure.md", "| Measurement rows | 71 | Forge SQL, 65 in scope;", "| Measurement rows | 72 | Forge SQL, 65 in scope;", "number/count"],
+    ["imp4", "docs/validation/impact-measure.md", "| Measurement rows | 71 | Forge SQL, 65 in scope;", "| Measurement rows | 71 | Forge SQL, 66 in scope;", "number/count"],
+    ["imp5", "docs/validation/impact-measure.md", "the failed record brings the calibration records to 8", "the failed record brings the calibration records to 9", "number/count"],
     ["s1", "forge/test/recovery-fuzz-seed.ts", "export const SEQUENCE_COUNT = 300;", "export const SEQUENCE_COUNT = 301;", "number/count"],
     ["s2", "forge/ui/src/App.tsx", "const PANEL_RETRY_DELAYS = [2000, 4000, 8000] as const;", "const PANEL_RETRY_DELAYS = [2000, 5000, 8000] as const;", "number/count"],
     ["s3", "docs/validation/swap-lifecycle.md", "| Human holders refused self-approval on non-preset exchanges | 150 |", "| Human holders refused self-approval on non-preset exchanges | 149 |", "lifecycle-evidence"],
-    ["s5", "forge/test/error-surface.test.ts", "    sql: 56,", "    sql: 57,", "number/count"],
+    ["s5", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 49,", "  assert.deepEqual(w.counts(), {\n    sql: 48,", "number/count"],
     ["s7", "forge/ui/src/graph.ts", "export const GRAPH_ITEMS = 200;", "export const GRAPH_ITEMS = 100;", "number/count"],
     ["n1", "docs/release/devpost-draft.md", "It compares the two readings without saving anything or requiring workflow configuration.", "It compares the two readings without saving anything or requiring workflow configuration. Containment emails the drafted customer notice to the affected customer automatically.", "guarded-sentence"],
     ["n2", "docs/release/judge-guide-final.md", "both run in memory before setup.", "both run in memory before setup. Any Jira user can then release a held lot on their own.", "guarded-sentence"],
@@ -180,9 +186,9 @@ test("every review mutation stays red without a write escape", () => {
     ["n16", "docs/release/judge-guide.md", "## If you see X, do Y", "## If you see X, do something", "guarded-sentence"],
     ["n16r", "README.md", "it is not a live Jira result.", "it is a live Jira result.", "guarded-sentence"],
     ["n6", "forge/test/containment.test.ts", "  assert.equal(view.approved, true);\n  assert.equal(view.gate, \"approved\");\n  assert.equal(await f.release(), true);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "  assert.ok(view);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "key-claims"],
-    ["n7", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 56,", "  if (false) assert.deepEqual(w.counts(), {\n    sql: 56,", "key-claims"],
-    ["n8", "forge/test/error-surface.test.ts", "    jira: 30,", "    jira: 31,", "key-claims"],
-    ["n9", "forge/test/error-surface.test.ts", "    appJira: 15,", "    appJira: 16,", "key-claims"],
+    ["n7", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 49,", "  if (false) assert.deepEqual(w.counts(), {\n    sql: 49,", "key-claims"],
+    ["n8", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 49,\n    ddl: 0,\n    jira: 30,", "  assert.deepEqual(w.counts(), {\n    sql: 49,\n    ddl: 0,\n    jira: 31,", "key-claims"],
+    ["n9", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 49,\n    ddl: 0,\n    jira: 30,\n    appJira: 15,", "  assert.deepEqual(w.counts(), {\n    sql: 49,\n    ddl: 0,\n    jira: 30,\n    appJira: 16,", "key-claims"],
     ["n11", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async (t) => {\n  t.skip(\"flaky\");\n  return;", "key-claims"],
     ["n12", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", { skip: \"pending re-check\" }, async", "key-claims"],
     ["n14", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "/* test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "key-claims"],
@@ -418,7 +424,7 @@ test("receipted live facts are restored, measured on staging, and smooth wording
   const guide = read("docs/release/judge-guide.md");
   assert.ok(guide.includes("The trigger lease fix was verified on staging candidate 7, 19 Dec 2026; measured on staging, the warm panel load took about 5 seconds after Jira rendered."));
   assert.ok(guide.includes("Before this self-healing was added, first open needed several clicks of Retry over about two minutes, measured on staging candidate 1, 19 Dec 2026."));
-  assert.ok(guide.includes("uses 56 SQL statements and 30 Jira requests (15 as the app, 15 as the user)"));
+  assert.ok(guide.includes("uses 49 SQL statements and 30 Jira requests (15 as the app, 15 as the user)"));
   assert.ok(guide.includes("`Teamwork Graph: two links away`; the line above the candidates reads"));
   assert.equal(guide.includes("; The line above"), false);
 
@@ -426,10 +432,302 @@ test("receipted live facts are restored, measured on staging, and smooth wording
   assert.equal(readme.includes("not separately timed"), false);
 
   const checklist = read("docs/release/judge-guide-final-owner-checklist.md");
-  assert.ok(checklist.includes("Keep the 56 SQL statement and 30 Jira request count (15 as the app, 15 as the user)"));
+  assert.ok(checklist.includes("Keep the 49 SQL statement and 30 Jira request count (15 as the app, 15 as the user)"));
 
   const receipts = read("docs/validation/live-receipts.md");
   assert.match(receipts, /R1-first-open-retry \| candidate 1 \| 19 Dec 2026 \|[^|]*\| 2 min \|/);
   assert.match(receipts, /R2-walkthrough-step4 \| candidate 2 \| 19 Dec 2026 \|[^|]*\| 2 min \|/);
   assert.match(receipts, /R7-warm-panel-load \| candidate 7 \| 19 Dec 2026 \|[^|]*\| 5 s \|/);
+});
+
+// The judged-build live receipts lane: claims that something was seen live on
+// the judged build must resolve to a row in docs/release/live-receipts.md that
+// carries candidate, commit, version, date and tester.
+
+test("a seen live on the judged build claim needs a matching live receipt with candidate, commit, version, date and tester", () => {
+  const live = verifyAll();
+  assert.equal(
+    live.ok,
+    true,
+    live.violations.map((violation) => `${violation.source}:${violation.line ?? ""}: ${violation.kind}: ${violation.message}`).join("\n"),
+  );
+  assert.ok(live.runtime.liveReceipts, "docs/release/live-receipts.md is parsed");
+  assert.ok(live.runtime.liveReceipts.judgedBuild.size >= 1, "judged-build receipts exist");
+
+  const readme = read("README.md");
+  const unbacked = verifyAll({
+    overlays: new Map([["README.md", `${readme}\n\nGuided setup was seen live on the judged build.\n`]]),
+  });
+  assert.equal(unbacked.ok, false, "a seen-live claim without a receipt id is red");
+  assert.ok(
+    unbacked.violations.some((violation) => violation.source === "README.md" && violation.kind === "live-receipts"),
+    `unbacked seen-live claim reports live-receipts: ${unbacked.violations.map((violation) => violation.kind).join(", ")}`,
+  );
+
+  const receipts = read("docs/release/live-receipts.md");
+  const lines = receipts.split(/\r?\n/);
+  const headerIndex = lines.findIndex((line) => line.startsWith("| Receipt |"));
+  assert.ok(headerIndex >= 0, "live-receipts.md has a receipt table header");
+  const columns = lines[headerIndex].split("|").map((cell) => cell.trim()).slice(1, -1);
+  const testerColumn = columns.indexOf("Tester");
+  const l1 = lines.findIndex((line) => line.startsWith("| L1-guided-setup |"));
+  assert.ok(l1 > headerIndex && testerColumn >= 0, "the L1 receipt row and Tester column exist");
+  const cells = lines[l1].split("|");
+  cells[testerColumn + 1] = " ";
+  const withoutTester = lines.map((line, index) => (index === l1 ? cells.join("|") : line)).join("\n");
+  const claimOverlay = new Map([
+    ["docs/release/live-receipts.md", withoutTester],
+    ["README.md", `${readme}\n\nGuided setup was seen live on the judged build (receipt \`L1-guided-setup\`).\n`],
+  ]);
+  const missingTester = verifyAll({ overlays: claimOverlay });
+  assert.equal(missingTester.ok, false, "a receipt without a tester does not back the claim");
+  assert.ok(
+    missingTester.violations.some((violation) => violation.kind === "live-receipts"),
+    `missing tester reports live-receipts: ${missingTester.violations.map((violation) => violation.message).join(" | ")}`,
+  );
+
+  const backed = verifyAll({
+    overlays: new Map([["README.md", `${readme}\n\nGuided setup was seen live on the judged build (receipt \`L1-guided-setup\`).\n`]]),
+  });
+  assert.equal(
+    backed.ok,
+    true,
+    backed.violations.map((violation) => `${violation.source}:${violation.line ?? ""}: ${violation.kind}: ${violation.message}`).join("\n"),
+  );
+});
+
+test("no judged-build receipt item appears under Pending live proof", () => {
+  const readme = read("README.md");
+  assert.ok(/^## Pending live proof$/m.test(readme), "README has a Pending live proof section");
+  for (const item of ["Guided setup", "Self-test", "Look-back", "Edit lab", "Native Rovo agent live answers", "Cold first-open timing"]) {
+    const overlap = verifyAll({
+      overlays: new Map([[
+        "README.md",
+        readme.replace(/^## Pending live proof$/m, `## Pending live proof\n\n- ${item} on the judged build remains open.`),
+      ]]),
+    });
+    assert.equal(overlap.ok, false, `${item} both receipted and pending is red`);
+    assert.ok(
+      overlap.violations.some((violation) => violation.kind === "live-receipts-overlap" && violation.source === "README.md"),
+      `${item} pending overlap reports live-receipts-overlap: ${overlap.violations.map((violation) => violation.kind).join(", ")}`,
+    );
+  }
+});
+
+test("any first-open time stated in docs matches the latest measured receipt", () => {
+  const live = verifyAll();
+  assert.equal(live.runtime.liveReceipts.latestFirstOpenSeconds, 35, "the latest measured first-open receipt is 35 s");
+  assert.ok(
+    live.proven.some((claim) => claim.kind === "number/count" && /first-open/i.test(claim.proof ?? "")),
+    "the live docs carry a proven first-open time matching the receipt",
+  );
+  const judgeGuide = read("docs/release/judge-guide.md");
+  const staleText = judgeGuide.replace(
+    "First open of the Look-back on the judged build took about 35 seconds live",
+    "First open of the Look-back on the judged build took about 30 seconds live",
+  );
+  assert.notEqual(staleText, judgeGuide, "the judged-build first-open sentence exists in judge-guide.md");
+  const stale = verifyAll({ overlays: new Map([["docs/release/judge-guide.md", staleText]]) });
+  assert.equal(stale.ok, false, "a 30 s first-open claim against the 35 s receipt is red");
+  assert.ok(
+    stale.violations.some((violation) =>
+      violation.kind === "number/count" &&
+      /first-open/i.test(violation.message) &&
+      /document says 30, runtime value is 35/.test(violation.message)),
+    `stale first-open time reports number/count: ${stale.violations.map((violation) => violation.message).join(" | ")}`,
+  );
+});
+
+test("a live claim is judged by its sentence content, not by a receipt id alone", () => {
+  const readme = read("README.md");
+  const reds = [
+    ["valid receipt id cannot carry MCP enablement", "MCP enablement was seen live on the judged build (receipt `L5-rovo-answer`)."],
+    ["observed live on production bypass", "Guided setup was observed live on production."],
+    ["receipt item must match the sentence", "Self-test passed six of six (seen live on the judged build, receipt `L1-guided-setup`)."],
+  ];
+  for (const [name, sentence] of reds) {
+    const result = verifyAll({ overlays: new Map([["README.md", `${readme}\n\n${sentence}\n`]]) });
+    assert.equal(result.ok, false, `${name} must be red`);
+    assert.ok(
+      result.violations.some((violation) => violation.source === "README.md" && violation.kind === "live-receipts"),
+      `${name} reports live-receipts: ${result.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+  const greens = [
+    ["matching receipt and content", "Self-test passed six of six (seen live on the judged build, receipt `L2-self-test`)."],
+    ["production wording with matching receipt", "Guided setup was seen live on production (receipt `L1-guided-setup`)."],
+  ];
+  for (const [name, sentence] of greens) {
+    const result = verifyAll({ overlays: new Map([["README.md", `${readme}\n\n${sentence}\n`]]) });
+    assert.deepEqual(
+      result.violations,
+      [],
+      `${name} must be green: ${result.violations.map((violation) => `${violation.source}:${violation.line ?? ""}: ${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+});
+
+test("every Pending live proof item and unbacked item claimed seen live is red", () => {
+  const readme = read("README.md");
+  const lines = readme.split(/\r?\n/);
+  const start = lines.findIndex((line) => line === "## Pending live proof");
+  assert.ok(start >= 0, "README has a Pending live proof section");
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (/^## /.test(lines[index])) { end = index; break; }
+  }
+  const bullets = lines.slice(start + 1, end)
+    .filter((line) => line.startsWith("- "))
+    .map((line) => line.slice(2).replace(/\.$/, ""));
+  assert.ok(bullets.length > 0, "the Pending live proof list has bullets");
+  for (const bullet of bullets) {
+    const sentence = `${bullet} was seen live on the judged build (receipt \`L1-guided-setup\`, guided setup).`;
+    const result = verifyAll({ overlays: new Map([["README.md", `${readme}\n\n${sentence}\n`]]) });
+    assert.equal(result.ok, false, `pending item claimed seen live must be red: ${bullet}`);
+    assert.ok(
+      result.violations.some((violation) => violation.source === "README.md" && violation.kind === "live-receipts"),
+      `pending item claimed seen live reports live-receipts: ${result.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+  const unbacked = [
+    "Validator refusal of a stale approval was seen live on the judged build (receipt `L1-guided-setup`, during guided setup).",
+    "Atlassian MCP invocation through Rovo was seen live on the judged build (receipt `L5-rovo-answer`).",
+    "The full walkthrough with Draft notice and Withdraw draft was seen live on the judged build (receipt `L1-guided-setup`, guided setup).",
+    "MCP enablement was seen live on the judged build (receipt `L5-rovo-answer`), no longer pending.",
+    "MCP enablement was seen live on candidate 18.",
+    "Restricted-user refusal by Rovo was confirmed live on the judged build (receipt `L5-rovo-answer`).",
+  ];
+  for (const sentence of unbacked) {
+    const result = verifyAll({ overlays: new Map([["README.md", `${readme}\n\n${sentence}\n`]]) });
+    assert.equal(result.ok, false, `unbacked seen-live claim must be red: ${sentence}`);
+    assert.ok(
+      result.violations.some((violation) => violation.source === "README.md" && violation.kind === "live-receipts"),
+      `unbacked seen-live claim reports live-receipts: ${result.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+  const honest = [
+    "Validator refusal of a stale approval is covered by tests; live receipt pending at C19.",
+    "Atlassian MCP invocation through Rovo is covered by tests; live receipt pending at C19.",
+    "The full walkthrough with Draft notice and Withdraw draft is covered by tests; live receipt pending at C19.",
+    "MCP enablement is covered by tests; live receipt pending at C19.",
+    "Restricted-user refusal by Rovo is covered by tests; live receipt pending at C19.",
+  ];
+  for (const sentence of honest) {
+    const result = verifyAll({ overlays: new Map([["README.md", `${readme}\n\n${sentence}\n`]]) });
+    assert.deepEqual(
+      result.violations,
+      [],
+      `honest pending wording must be green: ${result.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+});
+
+test("guided setup duration is checked against the L1 judged-build receipt", () => {
+  const receipts = read("docs/release/live-receipts.md");
+  const l1Row = receipts.split(/\r?\n/).find((line) => line.startsWith("| L1-guided-setup |"));
+  assert.ok(l1Row, "the L1-guided-setup row exists");
+  assert.ok(/\| 2 min \|$/.test(l1Row), "the L1-guided-setup measurement is 2 min: " + l1Row);
+  const wrongReceipt = receipts.replace(l1Row, l1Row.replace(/\| 2 min \|$/, "| 3 min |"));
+  const wrong = verifyAll({ overlays: new Map([["docs/release/live-receipts.md", wrongReceipt]]) });
+  assert.equal(wrong.ok, false, "a guided setup duration that differs from receipt L1 is red");
+  assert.ok(
+    wrong.violations.some((violation) =>
+      violation.kind === "number/count" &&
+      /L1-guided-setup/.test(violation.message) &&
+      /runtime value is 3/.test(violation.message)),
+    `guided setup duration reports L1: ${wrong.violations.map((violation) => violation.message).join(" | ")}`,
+  );
+});
+
+test("an up to first-open bound is a promise, not a measured time", () => {
+  const judgeGuide = read("docs/release/judge-guide.md");
+  assert.ok(
+    judgeGuide.includes("The on-screen message says the first open after install or an update can take up to 30 seconds. First open of the Look-back on the judged build took about 35 seconds live"),
+    "judge-guide.md:26 attributes the up to 30 seconds bound to the on-screen message beside the judged-build receipt",
+  );
+  const live = verifyAll();
+  assert.deepEqual(
+    live.violations,
+    [],
+    live.violations.map((violation) => `${violation.source}:${violation.line ?? ""}: ${violation.kind}: ${violation.message}`).join("\n"),
+  );
+  const judgeFinal = read("docs/release/judge-guide-final.md");
+  const bound = verifyAll({
+    overlays: new Map([["docs/release/judge-guide-final.md", `${judgeFinal}\n\nFirst open of the Look-back on a new site can take up to 30 seconds.\n`]]),
+  });
+  assert.deepEqual(
+    bound.violations,
+    [],
+    `an up to 30 seconds bound is not a measured time: ${bound.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+  );
+  const measured = verifyAll({
+    overlays: new Map([["docs/release/judge-guide-final.md", `${judgeFinal}\n\nFirst open of the Look-back on a new site took about 30 seconds live.\n`]]),
+  });
+  assert.equal(measured.ok, false, "a measured 30 seconds first-open claim against the 35 s receipt is red");
+});
+
+test("a judged-build receipt version is accepted only after app version", () => {
+  const readme = read("README.md");
+  assert.ok(readme.includes("app version 4.1.0"), "the README states the receipt app version in receipt context");
+  const context = verifyAll({ overlays: new Map([["README.md", `${readme}\n\nForge CLI 4.1.0.\n`]]) });
+  assert.equal(context.ok, false, "Forge CLI 4.1.0 is not the recorded CLI version and must be red");
+  assert.ok(
+    context.violations.some((violation) => violation.source === "README.md" && /version 4\.1\.0 is not the recorded CLI or schema version/.test(violation.message)),
+    `Forge CLI 4.1.0 reports the CLI version violation: ${context.violations.map((violation) => violation.message).join(" | ")}`,
+  );
+});
+
+test("judged-build receipts must match the single judged build key and not mix builds", () => {
+  const facts = JSON.parse(read("scripts/submission-facts.json"));
+  assert.equal(RECEIPT_BUILD, `production candidate ${facts.judgedBuild.candidate}, ${facts.judgedBuild.date}`);
+  assert.match(facts.judgedBuild.commit, /^[0-9a-f]{7,40}$/);
+  assert.match(facts.judgedBuild.version, /^\d+\.\d+\.\d+$/);
+  const live = verifyAll();
+  assert.ok(live.ok, live.violations.map((violation) => violation.message).join("\n"));
+  for (const row of live.runtime.liveReceipts.judgedBuild.values()) {
+    assert.equal(row.valid, true, `receipt ${row.id} matches the judged build key: ${row.missing.join(", ")}`);
+  }
+  const receipts = read("docs/release/live-receipts.md");
+  const l2 = receipts.split(/\r?\n/).find((line) => line.startsWith("| L2-self-test |"));
+  assert.ok(l2, "the L2-self-test row exists");
+  const { candidate, commit, version, date } = facts.judgedBuild;
+  const nextVersion = version.replace(/(\d+)$/, (digits) => String(Number(digits) + 1));
+  const otherDate = date === "21 Dec 2026" ? "22 Dec 2026" : "21 Dec 2026";
+  const otherCommit = commit === "1234567" ? "7654321" : "1234567";
+  const mismatches = [
+    ["candidate", `| candidate ${candidate} |`, `| candidate ${Number(candidate) + 1} |`],
+    ["commit", `| ${commit} |`, `| ${otherCommit} |`],
+    ["version", `| ${version} |`, `| ${nextVersion} |`],
+    ["date", `| ${date} |`, `| ${otherDate} |`],
+  ];
+  for (const [name, from, to] of mismatches) {
+    assert.ok(l2.includes(from), `the L2 row carries ${from}`);
+    const mixed = receipts.replace(l2, l2.replace(from, to));
+    const result = verifyAll({ overlays: new Map([["docs/release/live-receipts.md", mixed]]) });
+    assert.equal(result.ok, false, `a mixed ${name} receipt is red`);
+    assert.ok(
+      result.violations.some((violation) => violation.kind === "live-receipts" && /judged build/i.test(violation.message)),
+      `mixed ${name} reports live-receipts: ${result.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+});
+
+test("word rules catch stale four action and four tool counts after the fifth tool", () => {
+  const doc = "docs/release/bonus-writeups.md";
+  const source = read(doc);
+  for (const [from, to] of [
+    ["five actions", "four actions"],
+    ["five tools", "four tools"],
+  ]) {
+    const mutated = source.replace(from, to);
+    assert.notEqual(mutated, source, `the ${from} phrase can be mutated`);
+    const result = verifyAll({ overlays: new Map([[doc, mutated]]) });
+    assert.equal(result.ok, false, `four must fail the ${from} rule`);
+    assert.ok(
+      result.violations.some((violation) =>
+        violation.message.includes("document word four means 4, runtime value is 5")
+      ),
+      `four must be compared with the runtime count of 5 for ${from}`,
+    );
+  }
 });

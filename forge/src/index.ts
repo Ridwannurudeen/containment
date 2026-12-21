@@ -1516,6 +1516,11 @@ export const agentRunLookback = createAgentHandler(
   agentActions,
   runtimeContext,
 );
+export const agentListOpenInvestigations = createAgentHandler(
+  "list_open_investigations",
+  agentActions,
+  runtimeContext,
+);
 export const agentListSuspectResults = createAgentHandler(
   "list_suspect_results",
   agentActions,
