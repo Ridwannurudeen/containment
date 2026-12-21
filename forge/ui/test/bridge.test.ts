@@ -268,10 +268,34 @@ test("bridge navigation and context rejections map to fixed sentences", async ()
   });
   await assert.rejects(client.openLab(), (error: unknown) => {
     assert.equal((error as Error).name, "PlatformReplyError");
+    assert.equal((error as Error).message, READ_SENTENCE);
+    assert.doesNotMatch((error as Error).message, /HOST-ONLY|router\.js/);
+    return true;
+  });
+  const targets: unknown[] = [];
+  const spaceClient = fixture(async () => ({ ok: true, value: {} }), {
+    router: {
+      navigate: async (target: unknown) => {
+        targets.push(target);
+        throw new Error(host);
+      },
+    },
+    view: { getContext: async () => ({ extension: { project: { key: "LAB" } } }) },
+  });
+  await assert.rejects(spaceClient.openLab(), (error: unknown) => {
+    assert.equal((error as Error).name, "PlatformReplyError");
     assert.equal((error as Error).message, WRITE_SENTENCE);
     assert.doesNotMatch((error as Error).message, /HOST-ONLY|router\.js/);
     return true;
   });
+  assert.deepEqual(JSON.parse(JSON.stringify(targets)), [
+    { target: "module", moduleKey: "asfound-lab", projectKey: "LAB" },
+  ]);
+  const noSpaceClient = fixture(async () => ({ ok: true, value: {} }), {
+    router: { navigate: async () => assert.fail("navigated without a space key") },
+    view: { getContext: async () => ({ extension: {} }) },
+  });
+  await assert.rejects(noSpaceClient.openLab(), /this view has no Jira space/);
   await assert.rejects(client.graph!.cloudId(), (error: unknown) => {
     assert.equal((error as Error).name, "PlatformReplyError");
     assert.equal((error as Error).message, READ_SENTENCE);
