@@ -1427,6 +1427,7 @@ export function CaseImport({
                         setCsv("");
                         setAmendment(undefined);
                         setAmendmentError("");
+                        setStatus("");
                       }}
                     >
                       Discard case CSV

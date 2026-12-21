@@ -6,6 +6,7 @@ import type { Measurement } from "../../../shared/engine.ts";
 import { SAMPLES } from "../../../shared/sample-lab.ts";
 import { compareAmendment } from "../../src/amend.ts";
 import { reportForCalibration } from "../../src/core.ts";
+import { parseWhatIf } from "../../src/records.ts";
 import { sampleRecords, type LabView } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
@@ -104,13 +105,32 @@ function fixture() {
   return { data, lab, report, records };
 }
 
-function clientFor(data: Snapshot): Client {
+function clientFor(
+  data: Snapshot,
+  options: { failWhatIf?: string } = {},
+): Client {
   return {
     async request<T>(name: string, payload?: Record<string, unknown>) {
       if (name === "panelSnapshot" || name === "labSnapshot")
         return structuredClone(data) as T;
       if (name === "onsetCandidates")
         return { onsetCandidates: [], checkProposals: [] } as T;
+      if (name === "whatIf") {
+        if (options.failWhatIf) throw new Error(options.failWhatIf);
+        const input = { ...payload };
+        delete input.revision;
+        delete input.issueId;
+        const calibration = data.lab.calibrations.find(
+          ({ id }) => id === data.calibrationId,
+        )!;
+        const report = reportForCalibration(
+          data.lab,
+          calibration,
+          data.settings.policy,
+          parseWhatIf(input),
+        );
+        return { saved: false, ranking: [], report } as T;
+      }
       if (name === "previewAmendment")
         return compareAmendment(
           data,
@@ -180,12 +200,18 @@ function accessibleName(control: HTMLElement): string {
     const labels = (control as HTMLInputElement).labels;
     if (labels) {
       const text = [...labels]
-        .map((entry) => entry.textContent ?? "")
+        .map((entry) => {
+          if (control.tagName !== "SELECT") return entry.textContent ?? "";
+          const clone = entry.cloneNode(true) as HTMLElement;
+          for (const select of clone.querySelectorAll("select")) select.remove();
+          return clone.textContent ?? "";
+        })
         .join(" ")
         .trim();
       if (text) return text;
     }
   }
+  if (control.tagName === "SELECT") return "";
   return (control.textContent ?? "").trim();
 }
 
@@ -236,6 +262,22 @@ test("issue panel and opened impact record have one h1, ordered headings and nam
   assertHeadingOrder(view.container, "issue panel with impact record open");
   assertAccessibleNames(view.container, "issue panel with impact record open");
   assertNoNestedLiveRegions(view.container, "issue panel with impact record open");
+  const counts = view.getByRole("heading", { name: /^Counts under/ });
+  const window = view.getByRole("heading", { name: "Look-back window" });
+  const comparison = view.getByRole("heading", {
+    name: "Blanket review vs evidence-directed review",
+  });
+  assert.equal(counts.tagName, "H3");
+  assert.equal(
+    window.tagName,
+    counts.tagName,
+    "the opened record sections are peer headings",
+  );
+  assert.equal(
+    comparison.tagName,
+    counts.tagName,
+    "the review comparison is a peer of the record sections",
+  );
 });
 
 test("App lot view has one h1, ordered headings and named controls", async () => {
@@ -323,16 +365,19 @@ test("Lab has one h1, ordered headings, named controls and one live import statu
 test("standalone and downloaded impact records have one h1 and ordered headings", async () => {
   const app = fixture();
   const view = render(
-    <ImpactRecord
-      report={app.report}
-      lab={app.lab}
-      holds={[]}
-      evidence={[]}
-    />,
+    <>
+      <h1>Standalone impact record view</h1>
+      <ImpactRecord
+        report={app.report}
+        lab={app.lab}
+        holds={[]}
+        evidence={[]}
+      />
+    </>,
   );
   await view.findByRole("heading", {
     name: "Impact assessment record",
-    level: 1,
+    level: 2,
   });
   assertHeadingOrder(view.container, "impact record closed");
   assertAccessibleNames(view.container, "impact record closed");
@@ -348,14 +393,91 @@ test("standalone and downloaded impact records have one h1 and ordered headings"
   assertHeadingOrder(view.container, "impact record open");
   assertAccessibleNames(view.container, "impact record open");
 
+  const article = view.container.querySelector("article.impact-document");
+  assert.ok(article, "the rendered record article is present");
   const unit = app.lab.instruments.find(
     ({ id }) => id === app.report.failure.instrumentId,
   )!.unit;
   const record = impactRecord(app.report, unit, [], []);
-  const markup =
-    "<article><h2>Impact assessment record: REF-100G</h2><h3>Counts</h3></article>";
-  const downloaded = new JSDOM(recordDocument(markup, record)).window.document;
+  const downloaded = new JSDOM(recordDocument(article.outerHTML, record))
+    .window.document;
   assertHeadingOrder(downloaded.body, "downloaded impact record");
+  const downloadedHeadings = headingOutline(downloaded.body);
+  const canonical = downloadedHeadings.find(
+    ({ text }) => text === "Canonical JSON",
+  );
+  assert.equal(
+    canonical?.level,
+    2,
+    "Canonical JSON is a peer of the record sections",
+  );
+  assert.equal(
+    downloadedHeadings.find(
+      ({ text }) => text === "Blanket review vs evidence-directed review",
+    )?.level,
+    2,
+    "the promoted review comparison is a peer of the record sections",
+  );
+});
+
+test("WhatIf preview state keeps ordered headings, named controls and one live announcement", async () => {
+  const app = fixture();
+  const view = render(<App mode="panel" client={clientFor(app.data)} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  fireEvent.click(view.getByRole("button", { name: "What-if" }));
+  const drawer = view.getByRole("region", { name: "What-if — not saved" });
+  fireEvent.change(within(drawer).getByLabelText("As-found error"), {
+    target: { value: "3.5" },
+  });
+  fireEvent.click(within(drawer).getByRole("button", { name: "Preview" }));
+  const preview = await view.findByRole("heading", {
+    name: "Preview — not saved",
+  });
+  const summary = preview.closest(".preview-summary") as HTMLElement;
+  assert.ok(summary, "the preview summary is rendered");
+  assert.equal(summary.getAttribute("aria-live"), null);
+  assert.ok(
+    summary.closest('[aria-live], [role="status"], [role="alert"]') === null,
+    "the preview summary is not a second live announcement",
+  );
+  const label = view.container.querySelector(".preview-label");
+  assert.equal(label?.getAttribute("aria-live"), "polite");
+  assert.match(label?.textContent ?? "", /Requiring review:/);
+  assertHeadingOrder(view.container, "issue panel with WhatIf preview");
+  assertAccessibleNames(view.container, "issue panel with WhatIf preview");
+  assertNoNestedLiveRegions(view.container, "issue panel with WhatIf preview");
+});
+
+test("Challenge error state keeps the alert alone and ordered headings", async () => {
+  const app = fixture();
+  const view = render(
+    <App
+      mode="panel"
+      client={clientFor(app.data, {
+        failWhatIf: "Preview unavailable for this test.",
+      })}
+    />,
+  );
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const challenge = view.container.querySelector<HTMLElement>(
+    "section.challenge",
+  );
+  assert.ok(challenge, "the challenge section is rendered");
+  const disclosure = challenge.querySelector("details")!;
+  fireEvent.click(disclosure.querySelector("summary")!);
+  const card = challenge.querySelector<HTMLElement>(
+    '[data-challenge="onset"]',
+  )!;
+  const cardView = within(card);
+  fireEvent.click(cardView.getAllByRole("checkbox")[0]);
+  fireEvent.click(cardView.getByRole("button", { name: /^Reveal answer/ }));
+  const alert = await cardView.findByRole("alert");
+  assert.equal(alert.textContent, "Preview unavailable for this test.");
+  const result = card.querySelector(".challenge-result") as HTMLElement;
+  assert.equal(result.getAttribute("aria-live"), null);
+  assertNoNestedLiveRegions(view.container, "Challenge error state");
+  assertHeadingOrder(view.container, "Challenge error state");
+  assertAccessibleNames(view.container, "Challenge error state");
 });
 
 test("Configure admin page has one h1, ordered headings and named controls", () => {

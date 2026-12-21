@@ -2069,7 +2069,6 @@ export function Panel({
         />
       )}
       <ImpactRecord
-        heading="h2"
         report={data.report}
         lab={data.lab}
         holds={data.containment?.holds ?? []}

@@ -242,7 +242,7 @@ export function recordDocument(
     .replace("</h2>", "</h1>")
     .replaceAll("<h3>", "<h2>")
     .replaceAll("</h3>", "</h2>");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Impact assessment record</title><style>${RECORD_CSS}</style></head><body>${documentMarkup}<h3>Canonical JSON</h3><p>The record evidence hash is the SHA-256 of the UTF-8 text of the canonical JSON below, exactly as shown (no added whitespace).</p><pre class="canonical">${escapeHtml(canonical(record))}</pre></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Impact assessment record</title><style>${RECORD_CSS}</style></head><body>${documentMarkup}<h2>Canonical JSON</h2><p>The record evidence hash is the SHA-256 of the UTF-8 text of the canonical JSON below, exactly as shown (no added whitespace).</p><pre class="canonical">${escapeHtml(canonical(record))}</pre></body></html>`;
 }
 
 /** The Forge bridge `requestJira`, which runs as the current user. */

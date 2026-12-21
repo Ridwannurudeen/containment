@@ -83,7 +83,7 @@ function ReviewScopeComparison({
   const model = `${ONSETS[report.policy]} (${report.policy})`;
   return (
     <div className="review-scope">
-      <h2>Blanket review vs evidence-directed review</h2>
+      <h3>Blanket review vs evidence-directed review</h3>
       <p>
         A blanket review would examine every measurement in the look-back
         window. The evidence-directed review examines only the results the
@@ -156,7 +156,6 @@ export function ImpactRecord({
   containmentGeneration = 0,
   snapshotEpoch,
   refresh,
-  heading: Heading = "h1",
 }: {
   report: LookBackReport;
   lab: Lab;
@@ -172,8 +171,6 @@ export function ImpactRecord({
   containmentGeneration?: number;
   snapshotEpoch?: number;
   refresh?(button: HTMLButtonElement): void;
-  /** Heading level for the record section; the panel supplies h2 under its h1. */
-  heading?: "h1" | "h2";
 }) {
   const article = useRef<HTMLElement>(null);
   const attachmentArticle = useRef<HTMLElement>(null);
@@ -318,9 +315,9 @@ export function ImpactRecord({
         }
       }}
     >
-      <Heading id="impact-record" tabIndex={-1}>
+      <h2 id="impact-record" tabIndex={-1}>
         Impact assessment record
-      </Heading>
+      </h2>
       <p className="muted">
         A printable record of this look-back under the saved policy, with an
         evidence hash over the complete stored evidence. It is built in the
