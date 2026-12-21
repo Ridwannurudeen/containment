@@ -1,5 +1,5 @@
 {
-  "pin": "9c70400",
+  "pin": "184d081",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|417": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -121,7 +121,7 @@
     "Preview onset (UTC)|docs/numbers.md|26,35-45,101-105": "a8875c30a7278a1241fb8fab29b569ea8d532ca8d9d3535130f6984b39385d8d",
     "Preview the correction|forge/static/index.html|41": "18f266f2863a1016b6bc1355e171cfd3388ebb9c4108bdf7f7479863b0e8f36f",
     "Prove the manifest and generated runtime have no connector|docs/release/checklist.md|26": "69af96f576346e9dd2c0bd10c67638fe1def2833655d840fc488b8667149bb0f",
-    "R10 v3 events are dated linked context and reset with their standard|forge/test/service.test.ts|6238": "18108748f63ab5469aeb7ddf633e1341358f2b32bab441153f750c187d6c7960",
+    "R10 v3 events are dated linked context and reset with their standard|forge/test/service.test.ts|6244": "18108748f63ab5469aeb7ddf633e1341358f2b32bab441153f750c187d6c7960",
     "R11 GET-only Jira transport blocks every mutation before delegation|forge/test/mcp.test.ts|1482": "1d5193007da9a94b715bd8769f0d6ab1e767697660bc986a7d5e24895d61efd1",
     "R11 all four action/MCP tools share a real SELECT-only, GET-only computation path|forge/test/mcp.test.ts|279": "fe91e430d05a46f79b14b6ed540d5fef1e114af845a760d144fd51c2b2eb5968",
     "R11 lot explanation sees Jira-only hold markers and SQL approval never authorizes release|forge/test/mcp.test.ts|1077": "31b310e59c52ab2f127fe2d7193e928e8b1e5cb6dbb69adf53b9cd1a08d56e02",
@@ -138,8 +138,8 @@
     "R12 graph hierarchy errors are caught while linked and two-hop results remain|forge/ui/test/r12-graph.test.ts|214": "5e35c0dfc141f8aa187a57d27509098edab0244963eb933aa5ac84d44f458288",
     "R12 graph linked errors, partial data and malformed replies throw so the Jira links stand alone|forge/ui/test/r12-graph.test.ts|357": "cbb1c7f384635326078417f80e947b96af7f4967eea2c3d8bb3532dd2e93942e",
     "R12 graph-only candidates join the Jira links, are marked, and the graph is never called complete|forge/ui/test/r10-components.test.tsx|1313": "8d98a8ba803f237e06ee8ac0ec659c609ce1b4ffd442304c1de5d38e52083ea8",
-    "R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds|forge/test/service.test.ts|5731": "e23ac30360694fe7bc680937ae418b9af5ccd80fa130a3d48d37727fa00f3aa9",
-    "R9 thermal Create names its own failure item and gives its counts|forge/test/service.test.ts|5047": "8248a5e2527fac484985abe410ea6ab4bdce728f6156af837ba753bddb928f15",
+    "R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds|forge/test/service.test.ts|5737": "e23ac30360694fe7bc680937ae418b9af5ccd80fa130a3d48d37727fa00f3aa9",
+    "R9 thermal Create names its own failure item and gives its counts|forge/test/service.test.ts|5053": "8248a5e2527fac484985abe410ea6ab4bdce728f6156af837ba753bddb928f15",
     "RELEASED_ESCALATION|forge/test/actions.test.ts|754-756": "061e4189e85d1ec983e80ddde1051b75143dd3c3c883fab760e95c82853bb4a5",
     "RELEASE_APPROVAL_REQUIRED|forge/src/containment.ts|93-94": "da8ac75cc286279b24b7176904bec050a72810a83222913b93b53410840f1c2e",
     "Refresh this lot before trying again.|forge/ui/src/App.tsx|1153,1333-1334": "947eb15d5eccb7692a1b1e919f48a33177ea10f910007f0e3d572c98127d3644",
