@@ -10,7 +10,11 @@ import type {
   CaseSummary,
   CaseView,
 } from "../../src/case-import.ts";
-import { CASE_MAX_BYTES } from "../../src/records.ts";
+import {
+  CASE_MAX_BYTES,
+  CASE_REVIEW_ISSUE_GONE,
+  CASE_REVIEW_ISSUE_MOVED,
+} from "../../src/records.ts";
 import pressureExample from "../../test/fixtures/cases/pressure.json" with { type: "json" };
 import pressureReversal from "../../test/fixtures/cases/pressure-reversal.json" with { type: "json" };
 import torqueExample from "../../test/fixtures/cases/torque.json" with { type: "json" };
@@ -562,6 +566,7 @@ export function CaseImport({
   }>();
   const [saved, setSaved] = useState<CaseView>();
   const [reviewKeys, setReviewKeys] = useState(() => new Map<CaseReview, string>());
+  const [reviewKeyStates, setReviewKeyStates] = useState(() => new Map<CaseReview, string>());
   const [csv, setCsv] = useState("");
   const [amendment, setAmendment] = useState<{
     view: CaseView;
@@ -611,6 +616,7 @@ export function CaseImport({
   useEffect(() => {
     let active = true;
     setReviewKeys(new Map());
+    setReviewKeyStates(new Map());
     if (!saved?.report || !saved.calibrationId || !saved.reviews?.length) return;
     const { caseId, reviews } = saved;
     void (async () => {
@@ -619,9 +625,18 @@ export function CaseImport({
         if (!review.hasIssue) continue;
         const { revision, calibrationId, reportHash } = review;
         // Use the caller's Jira access; an unreadable issue has no display key.
-        const key = await client.request<string>("openCaseReview", {
-          caseId, revision, calibrationId, reportHash,
-        }).catch(() => undefined);
+        let key: string | undefined;
+        try {
+          key = await client.request<string>("openCaseReview", {
+            caseId, revision, calibrationId, reportHash,
+            ...(review.retained ? { retained: true } : {}),
+          });
+        } catch (error: unknown) {
+          if (!active) break;
+          setReviewKeyStates((states) =>
+            new Map(states).set(review, error instanceof Error ? error.message : ""));
+          continue;
+        }
         if (active && key) setReviewKeys((keys) => new Map(keys).set(review, key));
       }
     })();
@@ -685,7 +700,7 @@ export function CaseImport({
             ? problem.message
             : "The case request failed. Retry after checking the fields.",
         );
-        if (name === "createCaseReview") {
+        if (name === "createCaseReview" || name === "checkCaseReview") {
           try {
             const value = await client.request<CaseView>("openCase", {
               caseId: payload.caseId,
@@ -1242,50 +1257,84 @@ export function CaseImport({
                 </p>
                 {saved.reviews?.length ? (
                   <ul>
-                    {saved.reviews.map((review) => (
-                      <li key={`${review.revision}/${review.calibrationId}/${review.reportHash}`}>
+                    {saved.reviews.map((review, index) => {
+                      const peers = (saved.reviews ?? []).filter((other) =>
+                        !other.retained && other.hasIssue &&
+                        other.revision === review.revision &&
+                        other.calibrationId === review.calibrationId &&
+                        other.reportHash === review.reportHash);
+                      const currentPeer = peers.find((other) => other.state === "current");
+                      const blockingPeer = peers.find((other) =>
+                        other.state === "pending" &&
+                        (reviewKeys.has(other) ||
+                          (reviewKeyStates.get(other) !== CASE_REVIEW_ISSUE_GONE &&
+                            reviewKeyStates.get(other) !== CASE_REVIEW_ISSUE_MOVED)));
+                      const hasCurrentReview = !!currentPeer;
+                      return (
+                      <li key={`${review.revision}/${review.calibrationId}/${review.reportHash}/${index}`}>
                         <p>
                           {review.calibrationId}, revision {review.revision}, assessment {review.reportHash.slice(0, 12)}
-                          {" · "}{review.state === "stale" ? "Stale" : review.state === "current" ? "Current" : "Awaiting Jira confirmation"}
+                          {" · "}{review.state === "stale" ? "Stale" : review.state === "current" ? "Current" : review.retained ? "Awaiting Jira confirmation (retained attempt)" : "Awaiting Jira confirmation"}
                           {review.jiraStalePending && (review.hasIssue
                             ? " · Jira stale label pending"
-                            : " · Awaiting Jira confirmation")}
+                            : review.retained ? "" : " · Awaiting Jira confirmation")}
                         </p>
-                        <div className="actions">
-                          {reviewKeys.has(review) && (
-                            <span>Jira review key: <code>{reviewKeys.get(review)}</code></span>
-                          )}
-                          {review.hasIssue && (
-                            <button
-                              type="button"
-                              disabled={!!busy}
-                              onClick={() => void request<string>(
-                                "openCaseReview",
-                                { caseId: saved.caseId, revision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
-                                "Opening Jira review…",
-                                (key) => client.openIssue(key),
+                        {review.retained && review.hasIssue && (
+                          <>
+                            <p className="field-note">
+                              {hasCurrentReview
+                                ? reviewKeys.has(review) || reviewKeyStates.get(review) === CASE_REVIEW_ISSUE_MOVED
+                                  ? "This retained attempt is a late duplicate of the current review. It stays blocked on closure. Delete this duplicate in Jira."
+                                  : "This retained attempt stays blocked on closure."
+                                : blockingPeer
+                                  ? `This retained attempt stays blocked on closure. ${
+                                      blockingPeer.canConfirm && reviewKeys.has(blockingPeer)
+                                        ? `Confirm ${reviewKeys.get(blockingPeer)}`
+                                        : "Check the other Jira review"} for closure instead.`
+                                  : review.state === "pending"
+                                    ? reviewKeys.has(review)
+                                      ? `This retained attempt is the only saved review for this evidence. Confirm ${reviewKeys.get(review)} for closure.`
+                                      : "This retained attempt is awaiting its Jira key before it can be confirmed."
+                                    : "This retained attempt stays blocked on closure."}
+                            </p>
+                            <div className="actions">
+                              {reviewKeys.has(review) && (
+                                <span>Jira review key: <code>{reviewKeys.get(review)}</code></span>
                               )}
-                            >
-                              Open {review.state} Jira review
-                            </button>
-                          )}
-                          {review.state === "stale" && (
-                            <button
-                              type="button"
-                              disabled={!!busy || !!refreshError}
-                              onClick={() => void request<CaseView>(
-                                "syncStaleCaseReview",
-                                { caseId: saved.caseId, revision: saved.revision, reviewRevision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
-                                "Updating stale review in Jira…",
-                                applyReview,
+                              {!currentPeer && !blockingPeer && review.state === "pending" && reviewKeys.has(review) && (
+                                <button
+                                  type="button"
+                                  disabled={!!busy || !!refreshError}
+                                  onClick={() => void request<CaseView>(
+                                    "checkCaseReview",
+                                    { caseId: saved.caseId, revision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash, confirmIssueKey: reviewKeys.get(review) },
+                                    "Confirming Jira review…",
+                                    applyReview,
+                                  )}
+                                >
+                                  Confirm {reviewKeys.get(review)} for closure
+                                </button>
                               )}
-                            >
-                              {review.hasIssue
-                                ? review.jiraStalePending ? "Retry Jira stale label" : "Check Jira stale label"
-                                : "Check stale Jira review"}
-                            </button>
-                          )}
-                          {review.state === "pending" && (
+                              <button
+                                type="button"
+                                disabled={!!busy}
+                                onClick={() => void request<string>(
+                                  "openCaseReview",
+                                  { caseId: saved.caseId, revision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash, retained: true },
+                                  "Opening Jira review…",
+                                  (key) => client.openIssue(key),
+                                )}
+                              >
+                                {review.state === "pending" ? "Open Jira review" : `Open ${review.state} Jira review`}
+                              </button>
+                            </div>
+                          </>
+                        )}
+                        {review.retained && !review.hasIssue && review.state === "pending" &&
+                          (saved.reviews ?? []).some((other) =>
+                            !other.retained && other.revision === review.revision &&
+                            other.calibrationId === review.calibrationId && other.reportHash === review.reportHash) && (
+                          <div className="actions">
                             <button
                               type="button"
                               disabled={!!busy || !!refreshError}
@@ -1296,15 +1345,103 @@ export function CaseImport({
                                 applyReview,
                               )}
                             >
-                              Check Jira review
+                              Check retained Jira review
                             </button>
-                          )}
-                        </div>
+                          </div>
+                        )}
+                        {!review.retained && (
+                          <div className="actions">
+                            {reviewKeys.has(review) && (
+                              <span>Jira review key: <code>{reviewKeys.get(review)}</code></span>
+                            )}
+                            {review.hasIssue && (
+                              <button
+                                type="button"
+                                disabled={!!busy}
+                                onClick={() => void request<string>(
+                                  "openCaseReview",
+                                  { caseId: saved.caseId, revision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
+                                  "Opening Jira review…",
+                                  (key) => client.openIssue(key),
+                                )}
+                              >
+                                {review.state === "pending" ? "Open Jira review" : `Open ${review.state} Jira review`}
+                              </button>
+                            )}
+                            {review.state === "stale" && (
+                              <button
+                                type="button"
+                                disabled={!!busy || !!refreshError}
+                                onClick={() => void request<CaseView>(
+                                  "syncStaleCaseReview",
+                                  { caseId: saved.caseId, revision: saved.revision, reviewRevision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
+                                  "Updating stale review in Jira…",
+                                  applyReview,
+                                )}
+                              >
+                                {review.hasIssue
+                                  ? review.jiraStalePending ? "Retry Jira stale label" : "Check Jira stale label"
+                                  : "Check stale Jira review"}
+                              </button>
+                            )}
+                            {review.state === "pending" && review.canConfirm && reviewKeys.has(review) ? (
+                              <button
+                                type="button"
+                                disabled={!!busy || !!refreshError}
+                                onClick={() => void request<CaseView>(
+                                  "checkCaseReview",
+                                  {
+                                    caseId: saved.caseId, revision: review.revision,
+                                    calibrationId: review.calibrationId, reportHash: review.reportHash,
+                                    confirmIssueKey: reviewKeys.get(review),
+                                  },
+                                  "Confirming Jira review…",
+                                  applyReview,
+                                )}
+                              >
+                                Confirm {reviewKeys.get(review)} for closure
+                              </button>
+                            ) : review.state === "pending" && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={!!busy || !!refreshError}
+                                  onClick={() => void request<CaseView>(
+                                    "checkCaseReview",
+                                    { caseId: saved.caseId, revision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
+                                    "Checking Jira review…",
+                                    applyReview,
+                                  )}
+                                >
+                                  Check Jira review
+                                </button>
+                                {review.canResend && (
+                                  <button
+                                    type="button"
+                                    disabled={!!busy || !!refreshError}
+                                    onClick={() => void request<CaseView>(
+                                      "resendCaseReview",
+                                      { caseId: saved.caseId, revision: review.revision, calibrationId: review.calibrationId, reportHash: review.reportHash },
+                                      "Resending Jira review…",
+                                      (value) => {
+                                        applyReview(value);
+                                        setStatus("Jira review resent.");
+                                      },
+                                    )}
+                                  >
+                                    Resend Jira review
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
                       </li>
-                    ))}
+                      );
+                    })}
                   </ul>
                 ) : null}
-                {!saved.reviews?.some((review) => review.state !== "stale" && review.calibrationId === saved.calibrationId) && (
+                {!saved.reviews?.some((review) => !review.retained && review.state !== "stale" && review.calibrationId === saved.calibrationId) && (
                   <>
                     <label>
                       <input

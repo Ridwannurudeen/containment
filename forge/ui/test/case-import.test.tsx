@@ -1297,6 +1297,140 @@ test("Jira review acknowledgement binds the shown revision, displays the key and
   await waitFor(() => assert.deepEqual(opened, ["LAB-321"]));
 });
 
+test("an empty Jira review check refreshes the pending entry and offers an explicit resend", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [{
+    revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+    state: "pending", hasIssue: false, jiraStalePending: false,
+  }];
+  const original = app.client.request.bind(app.client);
+  const sent: Array<Record<string, unknown> | undefined> = [];
+  let checked = false;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "checkCaseReview") {
+      checked = true;
+      throw new Error("Jira has yet to confirm this review. Check again if the work item appears, or resend it to create a new work item.");
+    }
+    if (name === "openCase" && checked) return {
+      ...app.saved,
+      reviews: [{ ...app.saved.reviews![0], canResend: true }],
+    } as T;
+    if (name === "resendCaseReview") {
+      sent.push(payload);
+      return {
+        ...app.saved,
+        reviews: [
+          { revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+            state: "pending", hasIssue: false, retained: true, jiraStalePending: false },
+          { revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+            state: "current", hasIssue: true, jiraStalePending: false },
+        ],
+      } as T;
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  fireEvent.click(await view.findByRole("button", { name: "Check Jira review" }));
+  const resend = await view.findByRole("button", { name: "Resend Jira review" });
+  assert.match((await view.findByRole("alert")).textContent!, /yet to confirm/i);
+  fireEvent.click(resend);
+  await waitFor(() => assert.equal(sent.length, 1));
+  assert.deepEqual(sent[0], {
+    caseId: app.saved.caseId, revision: app.saved.revision,
+    calibrationId: "P-FAIL", reportHash: hash,
+  });
+  await view.findByRole("button", { name: /Open current Jira review/i });
+  assert.match(view.getByText(/Awaiting Jira confirmation \(retained attempt\)/).textContent!, /retained attempt/i);
+  assert.match(view.getByRole("status").textContent!, /Jira review resent/i);
+});
+
+test("a retained attempt alone keeps Create Jira review available after reload", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [{
+    revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+    state: "pending", hasIssue: false, retained: true, jiraStalePending: false,
+  }];
+  const original = app.client.request.bind(app.client);
+  const created: Array<Record<string, unknown> | undefined> = [];
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "createCaseReview") {
+      created.push(payload);
+      return {
+        ...app.saved,
+        reviews: [
+          { revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+            state: "current", hasIssue: true, jiraStalePending: false },
+          ...app.saved.reviews!,
+        ],
+      } as T;
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  const create = await view.findByRole("button", { name: "Create Jira review" });
+  fireEvent.click(view.getByRole("checkbox", { name: /acknowledge this saved evidence/i }));
+  fireEvent.click(create);
+  await waitFor(() => assert.equal(created.length, 1));
+  assert.deepEqual(created[0], {
+    caseId: app.saved.caseId, revision: app.saved.revision,
+    calibrationId: "P-FAIL", reportHash: hash, acknowledged: true,
+  });
+  await view.findByRole("button", { name: /Open current Jira review/i });
+  assert.match(view.getByText(/Awaiting Jira confirmation \(retained attempt\)/).textContent!, /retained attempt/i);
+});
+
+test("Check searches a retained attempt and shows a late original with Open and duplicate guidance", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  const opened: string[] = [];
+  app.client.openIssue = async (issue) => { opened.push(issue); };
+  app.saved.reviews = [
+    { revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "current", hasIssue: true, jiraStalePending: false },
+    { revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: false, retained: true, jiraStalePending: false },
+  ];
+  const original = app.client.request.bind(app.client);
+  let checkPayload: Record<string, unknown> | undefined;
+  let checked = false;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview") return (payload?.retained ? "LAB-321" : "LAB-322") as T;
+    if (name === "checkCaseReview") {
+      checked = true;
+      checkPayload = payload;
+      return {
+        ...app.saved,
+        reviews: [
+          app.saved.reviews![0],
+          { ...app.saved.reviews![1], hasIssue: true },
+        ],
+      } as T;
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  const checkRetained = await view.findByRole("button", { name: "Check retained Jira review" });
+  fireEvent.click(checkRetained);
+  await waitFor(() => assert.equal(checked, true));
+  assert.deepEqual(checkPayload, {
+    caseId: app.saved.caseId, revision: app.saved.revision,
+    calibrationId: "P-FAIL", reportHash: hash,
+  });
+  await view.findByText(/Delete this duplicate in Jira/);
+  await view.findByText("LAB-321");
+  const openRetained = await view.findByRole("button", { name: "Open Jira review" });
+  fireEvent.click(openRetained);
+  await waitFor(() => assert.deepEqual(opened, ["LAB-321"]));
+});
+
 test("an interrupted Jira create reconciles a pending claim and exposes its check", async () => {
   const app = fixture();
   const original = app.client.request.bind(app.client);
@@ -1311,10 +1445,13 @@ test("an interrupted Jira create reconciles a pending claim and exposes its chec
       reviews: [{ revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: app.saved.report!.hash,
         state: "pending", hasIssue: false, jiraStalePending: false }],
     } as T;
+    if (name === "openCaseReview") return "LAB-321" as T;
     if (name === "checkCaseReview") return {
       ...app.saved,
       reviews: [{ revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: app.saved.report!.hash,
-        state: "current", hasIssue: true, jiraStalePending: false }],
+        state: payload?.confirmIssueKey === "LAB-321" ? "current" : "pending",
+        hasIssue: true, canConfirm: payload?.confirmIssueKey ? undefined : true,
+        jiraStalePending: false }],
     } as T;
     return original<T>(name, payload);
   };
@@ -1329,6 +1466,10 @@ test("an interrupted Jira create reconciles a pending claim and exposes its chec
   assert.ok(view.queryByRole("button", { name: "Create Jira review" }) === null);
   assert.ok(view.queryByText(/^Jira review key:/) === null);
   fireEvent.click(check);
+  const confirm = await view.findByRole("button", { name: "Confirm LAB-321 for closure" });
+  assert.ok(view.queryByRole("button", { name: "Open current Jira review" }) === null);
+  assert.match(view.getByRole("button", { name: "Open Jira review" }).textContent!, /Open Jira review/i);
+  fireEvent.click(confirm);
   await view.findByRole("button", { name: "Open current Jira review" });
 });
 
@@ -1855,6 +1996,7 @@ const WRITE_RESOLVERS = new Set([
   "amendCaseMeasurements",
   "createCaseReview",
   "checkCaseReview",
+  "resendCaseReview",
   "syncStaleCaseReview",
 ]);
 
@@ -1878,6 +2020,7 @@ function realImportClient() {
   };
   const stored = new Map<string, SavedCaseRow>();
   const issues = new Map<string, JiraIssue>();
+  const claims = new Map<string, { projectId: string; caseId: string; issueId?: string }>();
   const writes: string[] = [];
   const read = async (_site: string, _project: string, caseId: string) =>
     stored.get(caseId);
@@ -1886,8 +2029,29 @@ function realImportClient() {
       getSettingsSnapshot: async () => ({ settings, json: settingsJson }),
       listImportedCases: async () => ({ cases: [] }),
       getImportedCase: read,
+      getCaseReviewTarget: async (_site, issueId) => {
+        for (const [claimLabel, entry] of claims) {
+          if (entry.issueId === issueId) return { ...entry, claimLabel };
+        }
+        return undefined;
+      },
     },
     db: {
+      writeCaseReviewClaim: async (_site, projectId, caseId, label) => {
+        if (!claims.has(label)) claims.set(label, { projectId, caseId });
+      },
+      clearCaseReviewClaim: async (_site, label) => { claims.delete(label); },
+      bindCaseReview: async (_site, projectId, caseId, label, issueId) => {
+        const claim = claims.get(label);
+        assert.equal(claim?.projectId, projectId);
+        assert.equal(claim?.caseId, caseId);
+        assert.ok(issues.has(issueId));
+        claims.set(label, { projectId, caseId, issueId });
+      },
+      getVerifiedCaseReviewIssue: async (_site, projectId, caseId, label) => {
+        const claim = claims.get(label);
+        return claim?.projectId === projectId && claim.caseId === caseId ? claim.issueId : undefined;
+      },
       getImportedCase: read,
       insertImportedCase: async (
         _site,
@@ -2481,4 +2645,336 @@ test("saving the pressure exchange stales the Harbor review and a new acknowledg
     { revision: original.revision, reportHash: originalReport.hash },
     { revision: updated.revision, reportHash: updatedReport.hash },
   ]);
+});
+
+test("a retained late original without a current review offers Confirm instead of delete guidance", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [{
+    revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+    state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+  }];
+  const original = app.client.request.bind(app.client);
+  let confirmPayload: Record<string, unknown> | undefined;
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview") return "LAB-321" as T;
+    if (name === "checkCaseReview" && payload?.confirmIssueKey) {
+      confirmPayload = payload;
+      return {
+        ...app.saved,
+        reviews: [{
+          revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+          state: "current", hasIssue: true, jiraStalePending: false,
+        }],
+      } as T;
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  const confirm = await view.findByRole("button", { name: "Confirm LAB-321 for closure" });
+  assert.equal(view.queryByText(/Delete this duplicate in Jira/) === null, true);
+  fireEvent.click(confirm);
+  await waitFor(() => assert.ok(confirmPayload));
+  assert.deepEqual(confirmPayload, {
+    caseId: app.saved.caseId, revision: app.saved.revision,
+    calibrationId: "P-FAIL", reportHash: hash, confirmIssueKey: "LAB-321",
+  });
+  await view.findByRole("button", { name: /Open current Jira review/i });
+});
+
+test("a pending live attempt does not count as a current review for delete guidance", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: false, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview")
+      return (payload?.retained ? "LAB-321" : "LAB-322") as T;
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByRole("button", { name: "Confirm LAB-321 for closure" });
+  assert.equal(view.queryByText(/Delete this duplicate in Jira/) === null, true);
+  assert.equal(view.queryByText(/late duplicate of the current review/) === null, true);
+});
+
+test("delete guidance requires the current review to match the same evidence", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: "b".repeat(64),
+      state: "current", hasIssue: true, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview")
+      return (payload?.retained ? "LAB-321" : "LAB-322") as T;
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByRole("button", { name: "Confirm LAB-321 for closure" });
+  assert.equal(view.queryByText(/Delete this duplicate in Jira/) === null, true);
+});
+
+test("a retained late original does not offer Confirm while a pending peer has an issue", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, canConfirm: true, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview")
+      return (payload?.retained ? "LAB-321" : "LAB-322") as T;
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByRole("button", { name: "Confirm LAB-322 for closure" });
+  await view.findByText(/Confirm LAB-322 for closure instead\./);
+  const confirms = view.queryAllByRole("button", { name: /^Confirm .* for closure$/ });
+  assert.deepEqual(confirms.map((button) => button.textContent), ["Confirm LAB-322 for closure"]);
+  assert.equal(view.queryByRole("button", { name: "Confirm LAB-321 for closure" }) === null, true);
+  assert.equal(view.queryByText(/only saved review/) === null, true);
+  assert.match(view.getByText(/stays blocked on closure/).textContent!, /stays blocked on closure/);
+});
+
+test("a retained late original does not offer Confirm while a current peer exists", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "current", hasIssue: true, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview")
+      return (payload?.retained ? "LAB-321" : "LAB-322") as T;
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByText(/Delete this duplicate in Jira/);
+  assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
+  assert.equal(view.queryByText(/only saved review/) === null, true);
+});
+
+test("IE-26 a stale retained row after an amendment never names a stale peer or one without Confirm", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: "1", calibrationId: "P-FAIL", reportHash: hash,
+      state: "stale", hasIssue: true, jiraStalePending: false,
+    },
+    {
+      revision: "1", calibrationId: "P-FAIL", reportHash: hash,
+      state: "stale", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview") return (payload?.retained ? "LAB-321" : "LAB-322") as T;
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findAllByText(/Jira review key:/);
+  await waitFor(() => assert.ok(view.getByText(/stays blocked on closure/)));
+  const note = view.getByText(/stays blocked on closure/).textContent!;
+  assert.equal(note, "This retained attempt stays blocked on closure.");
+  assert.equal(view.queryByText(/Confirm LAB-322 for closure instead/) === null, true);
+  assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
+});
+
+test("IE-25 a pending peer whose Jira key cannot load does not block the retained Confirm", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, canConfirm: true, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview") {
+      if (payload?.retained) return "LAB-321" as T;
+      throw new Error("The requested evidence is unavailable.");
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByRole("button", { name: "Confirm LAB-321 for closure" });
+  assert.match(view.getByText(/only saved review for this evidence/).textContent!,
+    /Confirm LAB-321 for closure\./);
+  assert.equal(view.queryByText(/Confirm LAB-322 for closure instead/) === null, true);
+  assert.equal(view.queryByText(/Confirm the other Jira review for closure instead/) === null, true);
+  assert.equal(view.queryByText(/Check the other Jira review for closure instead/) === null, true);
+  const confirms = view.queryAllByRole("button", { name: /^Confirm .* for closure$/ });
+  assert.deepEqual(confirms.map((button) => button.textContent), ["Confirm LAB-321 for closure"]);
+});
+
+test("a pending peer without a Confirm button says the other Jira review and offers no retained Confirm", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview")
+      return (payload?.retained ? "LAB-321" : "LAB-322") as T;
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByText(/Check the other Jira review for closure instead\./);
+  assert.equal(view.queryByText(/Confirm the other Jira review for closure instead\./) === null, true);
+  assert.equal(view.queryByText(/only saved review/) === null, true);
+  assert.equal(view.queryByText(/Confirm LAB-322 for closure instead/) === null, true);
+  assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
+});
+
+test("IE-25 a transient peer read outage says the other Jira review and offers no refused Confirm", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, canConfirm: true, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview") {
+      if (payload?.retained) return "LAB-321" as T;
+      throw new Error("This Jira review could not be read. Retry after Jira responds.");
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByText("LAB-321");
+  await view.findByText(/Check the other Jira review for closure instead\./);
+  assert.equal(view.queryByText(/Confirm the other Jira review for closure instead\./) === null, true);
+  assert.equal(view.queryByText(/only saved review/) === null, true);
+  assert.equal(view.queryByText(/Confirm LAB-322 for closure instead/) === null, true);
+  assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
+  assert.match(view.getByText(/the other Jira review/).textContent!, /stays blocked on closure/);
+});
+
+test("IE-25 after deleted-peer recovery the set-aside row does not advise deleting the gone duplicate", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "current", hasIssue: true, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview") {
+      if (payload?.retained) throw new Error("The requested evidence is unavailable.");
+      return "LAB-321" as T;
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByText("LAB-321");
+  await view.findByText("This retained attempt stays blocked on closure.");
+  assert.equal(view.queryByText(/Delete this duplicate in Jira/) === null, true);
+  assert.equal(view.queryByText(/late duplicate of the current review/) === null, true);
+  assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
+});
+
+test("IE-25 after moved-peer recovery the set-aside row still advises deleting the duplicate", async () => {
+  const app = fixture();
+  const hash = app.saved.report!.hash;
+  app.saved.reviews = [
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "current", hasIssue: true, jiraStalePending: false,
+    },
+    {
+      revision: app.saved.revision, calibrationId: "P-FAIL", reportHash: hash,
+      state: "pending", hasIssue: true, retained: true, jiraStalePending: false,
+    },
+  ];
+  const original = app.client.request.bind(app.client);
+  app.client.request = async <T,>(name: string, payload?: Record<string, unknown>) => {
+    if (name === "openCaseReview") {
+      if (payload?.retained) throw new Error("This Jira review is in another project.");
+      return "LAB-321" as T;
+    }
+    return original<T>(name, payload);
+  };
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  await view.findByRole("button", { name: "Open current Jira review" });
+  await view.findByText(/Delete this duplicate in Jira/);
 });

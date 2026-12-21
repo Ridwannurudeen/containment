@@ -63,6 +63,7 @@ export interface JiraIssue {
     "asfound-event"?: unknown;
     "asfound-event-setup"?: unknown;
     "asfound-check-proposal"?: unknown;
+    "asfound-case-review"?: unknown;
   };
 }
 
@@ -681,7 +682,7 @@ export class Jira {
     const read = jiraReader("issue", "Reload the work item and retry.");
     const raw = read.object(
       await this.json<unknown>(
-        `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks,description,summary,duedate,created&properties=asfound,asfound-lookback,asfound-containment,asfound-notice,asfound-notice-withdrawal,asfound-event,asfound-event-setup,asfound-check-proposal`,
+        `/rest/api/3/issue/${segment(id)}?fields=project,status,labels,issuelinks,description,summary,duedate,created&properties=asfound,asfound-lookback,asfound-containment,asfound-notice,asfound-notice-withdrawal,asfound-event,asfound-event-setup,asfound-check-proposal,asfound-case-review`,
       ),
       "issue",
     );
@@ -1144,6 +1145,7 @@ export class Jira {
     summary: string,
     description: AdfNode,
     claimLabel: string,
+    marker: string,
   ): Promise<{ id: string }> {
     return this.json("/rest/api/3/issue", "POST", {
       fields: {
@@ -1153,6 +1155,7 @@ export class Jira {
         description,
         labels: ["asfound-case-review", claimLabel],
       },
+      properties: [{ key: "asfound-case-review", value: { marker } }],
     });
   }
 

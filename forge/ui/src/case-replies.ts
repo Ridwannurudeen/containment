@@ -35,6 +35,8 @@ const caseView = shape({
   reviews: optional(array(shape({
     revision: string, calibrationId: string, reportHash: string,
     state: literal("pending", "current", "stale"), hasIssue: boolean, jiraStalePending: boolean,
+    canConfirm: optional(literal(true)), canResend: optional(literal(true)),
+    retained: optional(literal(true)),
   }))),
 });
 const caseReply: Decoder<Checked<typeof caseView>> = (value, payload): value is Checked<typeof caseView> =>
@@ -77,6 +79,7 @@ export const auxiliaryReplies = {
   amendCaseMeasurements: caseReply,
   createCaseReview: caseReply,
   checkCaseReview: caseReply,
+  resendCaseReview: caseReply,
   openCaseReview: nonblank,
   syncStaleCaseReview: caseReply,
   previewAmendment: shape({

@@ -1,4 +1,5 @@
 import { APP_ERROR_CODE, appError, markDeliberate } from "./app-error.ts";
+import { caseReviewDecision } from "./case-import.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { decimalSumText } from "../../shared/decimal.ts";
 import {
@@ -72,6 +73,17 @@ const UNVERIFIED_WITHDRAWAL = "The saved withdrawal could not be verified. Recon
  */
 export const FIXTURE_HOLDER = "asfound-fixture-technician";
 export const FIXTURE_HOLD_LOT = "GP-26Q4";
+export type ReleaseRefusalContext = "setup-check" | "review-stale" | "review-unavailable";
+
+const CASE_REVIEW_REFUSALS = {
+  "review-stale": "This imported case review is stale. Open the saved case in Lab and continue on the replacement review.",
+  "review-unavailable": "The imported case review could not be verified. Retry the transition or recover the Jira review in Lab.",
+} as const;
+
+export function caseReviewRefusalMessage(context: ReleaseRefusalContext | undefined): string | undefined {
+  return context && context !== "setup-check" ? CASE_REVIEW_REFUSALS[context] : undefined;
+}
+
 export const RELEASE_APPROVAL_REQUIRED =
   "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
 const HUMAN_HOLD_REQUIRED = "This evidence requires a human hold. Use Repair hold.";
@@ -711,7 +723,7 @@ type Store = Pick<
   | "queueReleaseGuard"
   | "listReleaseGuards"
   | "completeReleaseGuard"
-> & Partial<Pick<Database, "getRun">>;
+> & Partial<Pick<Database, "getRun" | "getCaseReviewTarget" | "getImportedCase" | "hasNativeLot" | "hasCaseReviewHistory" | "hasUnresolvedCaseReview">>;
 type Authorize = (
   issueId: string,
   action: "edit" | "transition" | "link",
@@ -2542,10 +2554,11 @@ export class ContainmentService {
     site: string,
     lotIssueId: string,
     targetStatus: string,
-    onStale?: (reason: string, context?: "setup-check") => void,
+    onStale?: (reason: string, context?: ReleaseRefusalContext) => void,
     targetStatusId?: string,
     started = Date.now(),
   ): Promise<boolean> {
+    let native = false;
     if (targetStatusId) {
       const intakeSettings = await this.releaseIntake.getSettings(site);
       // No saved settings means only the legacy Released status is guarded.
@@ -2558,9 +2571,13 @@ export class ContainmentService {
         // cannot be verified.
         const issue = await this.jira.issue(lotIssueId);
         if (issue.id !== lotIssueId || !issue.properties) return false;
-        return !hasLotHoldMarker(issue);
+        if (hasLotHoldMarker(issue)) return false;
+        if (await this.db.hasCaseReviewHistory?.() && !(await this.db.hasNativeLot?.(site, lotIssueId)))
+          return (await this.importedReviewAllowed(site, lotIssueId, onStale, () => Promise.resolve(issue))) ?? true;
+        return true;
       }
       const state = await this.db.getContainment(site, lotIssueId);
+      native = state !== undefined;
       const check = state?.releaseCheck;
       if (check?.statusId === targetStatusId) {
         const hold = state?.hold;
@@ -2573,9 +2590,17 @@ export class ContainmentService {
         return false;
       }
     }
-    // The status filter comes first: a transition the gate ignores takes no lease.
     const settings = await this.db.getSettings(site);
-    if (!isReleaseStatus(settings, targetStatus, targetStatusId)) return true;
+    const release = isReleaseStatus(settings, targetStatus, targetStatusId);
+    if (!native && this.db.getCaseReviewTarget &&
+        (settings || await this.db.hasCaseReviewHistory?.()) &&
+        !(await this.db.hasNativeLot?.(site, lotIssueId))) {
+      const review = await this.importedReviewAllowed(
+        site, lotIssueId, onStale, () => this.jira.issue(lotIssueId), release ? hasLotHoldMarker : undefined,
+      );
+      if (review !== undefined) return review;
+    }
+    if (!release) return true;
     const owner = randomUUID();
     if (!(await acquireSampleLease(this.db, site, owner, 300, userLeaseWaitMs(started, this.leaseWaitMs))))
       throw appError(APP_ERROR_CODE,
@@ -2595,6 +2620,28 @@ export class ContainmentService {
     if (allowed && !(await this.db.releaseLeaseAndCheckOwner(site, "sample", owner)))
       throw appError(APP_ERROR_CODE, "The lab changed during release verification. Retry shortly.");
     return allowed;
+  }
+
+  private async importedReviewAllowed(
+    site: string,
+    issueId: string,
+    onStale: ((reason: string, context?: ReleaseRefusalContext) => void) | undefined,
+    readIssue: () => Promise<JiraIssue>,
+    verifyHold?: (issue: JiraIssue) => boolean,
+  ): Promise<boolean | undefined> {
+    const getCaseReviewTarget = this.db.getCaseReviewTarget?.bind(this.db);
+    const getImportedCase = this.db.getImportedCase?.bind(this.db);
+    const hasUnresolvedCaseReview = this.db.hasUnresolvedCaseReview?.bind(this.db);
+    if (!getCaseReviewTarget || !getImportedCase) return undefined;
+    const decision = await caseReviewDecision(
+      { getCaseReviewTarget, getImportedCase, hasUnresolvedCaseReview }, site, issueId, readIssue, verifyHold,
+    );
+    if (!decision) return undefined;
+    if (decision === "current") return true;
+    if (decision === "native-refusal") return false;
+    const context = decision === "stale" ? "review-stale" : "review-unavailable";
+    onStale?.(CASE_REVIEW_REFUSALS[context], context);
+    return false;
   }
 
   /**
