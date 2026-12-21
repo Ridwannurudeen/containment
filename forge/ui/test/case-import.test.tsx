@@ -1347,7 +1347,7 @@ test("an empty Jira review check refreshes the pending entry and offers an expli
   assert.match(view.getByRole("status").textContent!, /Jira review resent/i);
 });
 
-test("a earlier review attempt alone keeps Create Jira review available after reload", async () => {
+test("an earlier review attempt alone keeps Create Jira review available after reload", async () => {
   const app = fixture();
   const hash = app.saved.report!.hash;
   app.saved.reviews = [{
@@ -1385,7 +1385,7 @@ test("a earlier review attempt alone keeps Create Jira review available after re
   assert.match(view.getByText(/Awaiting Jira confirmation \(earlier review attempt\)/).textContent!, /earlier review attempt/i);
 });
 
-test("Check searches a earlier review attempt and shows a late original with Open and duplicate guidance", async () => {
+test("Check searches an earlier review attempt and shows a late original with Open and duplicate guidance", async () => {
   const app = fixture();
   const hash = app.saved.report!.hash;
   const opened: string[] = [];
