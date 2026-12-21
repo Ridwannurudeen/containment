@@ -70,9 +70,11 @@ Promise<TeamworkGraphResult>`, where `TeamworkGraphResult` is
    `"jira-link"` when the standard links it (also found by the graph), else
    `"teamwork-graph"`. Nothing is written or sent off the platform.
 7. `forge/ui/src/Panel.tsx`: graph-only candidates are marked "Teamwork
-   Graph". The candidate heading carries one line: "Jira links read. Teamwork
-   Graph added N; it can omit items without saying so." or "Teamwork Graph
-   unavailable; Jira links only." Nothing says the graph was complete.
+   Graph". A successful Graph read reports any additional candidates and notes
+   that Graph can omit items. A Graph read failure after a successful Jira-link
+   read shows "The investigation is complete using Jira links. Teamwork Graph
+   adds hierarchy context when available." A failed merged request shows
+   "Teamwork Graph items could not be checked; Jira links only."
 
 ## Tests first
 
@@ -81,8 +83,8 @@ for graph ids, Jira links still read with no graph ids); resolver (bounded,
 numeric, unique `graphIssueIds`); `graph.ts` (query, variables, ARI,
 pagination cap, `errors`, malformed and missing-scope-empty replies); UI
 (merged candidates marked, Jira links shown when the graph throws or the
-merged request fails, unavailable wording, no graph call without the client
-capability). Existing tests stay unchanged.
+merged request fails, exact fallback wording, no graph call without the client
+capability).
 
 ## Removal
 

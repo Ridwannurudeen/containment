@@ -4,6 +4,7 @@ import { JSDOM } from "jsdom";
 import { MASS_V3_CORRECTIONS, MASS_V3_JULY_ONSET, SAMPLES } from "../../../shared/sample-lab.ts";
 import type { LotContainmentView } from "../../src/containment.ts";
 import type { OnsetCalibration } from "../../src/records.ts";
+import type { CorrectionView } from "../../src/reversal.ts";
 import { labView, orderForCalculation, sampleRecords, type LabView } from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
@@ -546,6 +547,74 @@ test("the calibration panel moves to step 7 once the held lot is released in Jir
   view.unmount();
 });
 
+test("a released unsigned stale hold uses hold wording until a prior signature is recorded", async () => {
+  const unsigned = snapshot("stale", true);
+  unsigned.containment!.holds[1].released = true;
+  const counts = { "still conforms": 0, "now fails": 0, indeterminate: 0, "not made worse": 0, "not accepted at release": 0 };
+  const side = (hash: string, revision: string) => ({
+    hash, revision, counts, needingReview: 0, customers: [], held: [], lots: [],
+  });
+  const recorded: CorrectionView = {
+    id: "unsigned-correction",
+    recordedAt: "2026-12-15T09:00:00.000Z",
+    calibrationId: SAMPLES["mass-v3"].failureId,
+    calibrationIssueId: "10000",
+    policy: "step",
+    changes: MASS_V3_CORRECTIONS.map(([id, after]) => ({ id, lot: "GP-26Q2", unit: "mg", after })),
+    before: side("a".repeat(64), "a".repeat(64)),
+    after: side("b".repeat(64), "b".repeat(64)),
+    staleApprovals: [],
+    notices: { drafted: [], withdrawn: [] },
+  };
+  unsigned.containment!.corrections = [recorded];
+  const app = harness(unsigned);
+  const view = render(<App mode="panel" client={app.client} />);
+  let rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  let headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.match(headline, /GP-26Q4 already reached its Jira release status\./);
+  assert.match(headline, /The hold covers older evidence\./);
+  assert.doesNotMatch(headline, /Approval is stale/);
+  assert.match(rail.textContent!, /Corrected before approval/);
+  assert.match(rail.textContent!, /lists none for GP-26Q4/);
+
+  const signed = structuredClone(unsigned);
+  Object.assign(signed.containment!.holds[1], { priorApproval: true });
+  await app.update(signed);
+  rail = view.getByRole("region", { name: "Hero walkthrough" });
+  headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.match(headline, /Approval is stale on the current evidence\./);
+});
+
+test("the lot panel walkthrough uses hold wording for an unsigned stale hold and approval wording when signed", async () => {
+  const stored = snapshot("stale", true);
+  stored.settings.releaseStatus = "Done";
+  delete stored.containment;
+  stored.lotContext = {
+    lotId: "GP-26Q4", status: "Done", held: true, approval: "stale",
+    holdRenewalAvailable: true, fictionalHolder: true, changes: [], releaseBlocked: true,
+    revision: "b".repeat(64),
+    sources: [{
+      issueId: "10000", issueKey: "LAB-1", calibrationId: SAMPLES["mass-v3"].failureId,
+      hash: "c".repeat(64), readings: [], heldSource: true, approvedSource: false,
+      approval: "stale", heroCorrectionApplied: true, heroNoticeResolved: true,
+    }],
+  };
+  const app = harness(stored);
+  const view = render(<App mode="panel" client={app.client} />);
+  let rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  let headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.match(headline, /GP-26Q4 already reached its Jira release status\./);
+  assert.match(headline, /The hold covers older evidence\./);
+  assert.doesNotMatch(headline, /Approval is stale/);
+
+  const signed = structuredClone(stored);
+  Object.assign(signed.lotContext!.sources[0], { priorApproval: true });
+  await app.update(signed);
+  rail = view.getByRole("region", { name: "Hero walkthrough" });
+  headline = rail.querySelector(".walkthrough-action")!.textContent!;
+  assert.match(headline, /Approval is stale on the current evidence\./);
+});
+
 test("an early Jira release and a stale approval stay separate after correction", async () => {
   const initial = snapshot("approved");
   initial.containment!.holds[1].released = true;
@@ -554,6 +623,7 @@ test("an early Jira release and a stale approval stay separate after correction"
   const rail = await view.findByRole("region", { name: "Hero walkthrough" });
   const corrected = snapshot("stale", true);
   corrected.containment!.holds[1].released = true;
+  Object.assign(corrected.containment!.holds[1], { priorApproval: true });
   delete corrected.containment!.holds[0].noticeIssueId;
   delete corrected.containment!.holds[0].noticeIssueKey;
   const identity = { calibrationIssueId: "10000", hash: "a".repeat(64), revision: "a".repeat(64) };
