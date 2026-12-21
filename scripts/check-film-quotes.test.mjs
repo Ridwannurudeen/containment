@@ -107,11 +107,11 @@ test("a stale line citation and a stale document line reference are rejected", (
   assert.equal(blank.ok, false);
   assert.ok(onlyViolations(blank, "citation").some((violation) => /blank line|checklist row 25/.test(violation.message)));
 
-  const wrongLine = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("`forge/test/admin-ui.test.ts:3368`", "`forge/test/admin-ui.test.ts:2910`")) });
+  const wrongLine = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("`forge/test/admin-ui.test.ts:3398`", "`forge/test/admin-ui.test.ts:2910`")) });
   assert.equal(wrongLine.ok, false);
   assert.ok(onlyViolations(wrongLine, "citation").some((violation) => /does not contain the pinned text/.test(violation.message)));
 
-  const wrongGuide = verifyFilmQuotes({ overlays: overlay(SHOTS, (text) => text.replace("`docs/release/judge-guide.md:87`, `:93`", "`docs/release/judge-guide.md:85-86`")) });
+  const wrongGuide = verifyFilmQuotes({ overlays: overlay(SHOTS, (text) => text.replace("`docs/release/judge-guide.md:8`, `:100`", "`docs/release/judge-guide.md:85-86`")) });
   assert.equal(wrongGuide.ok, false);
   assert.ok(onlyViolations(wrongGuide, "citation").length >= 1);
 });
@@ -121,7 +121,7 @@ test("[LIVE] markers must map to a live-proof row or a live receipt row", () => 
   assert.equal(unknown.ok, false);
   assert.ok(onlyViolations(unknown, "live-marker").some((violation) => /no live-proof requirements row/.test(violation.message)));
 
-  const dropped = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("**[LIVE]** L2.", "Confirmed live. L2.")) });
+  const dropped = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("**[LIVE]** L7", "Confirmed live. L7")) });
   assert.equal(dropped.ok, false);
   assert.ok(onlyViolations(dropped, "live-marker").some((violation) => /has no live receipt row/.test(violation.message)));
 

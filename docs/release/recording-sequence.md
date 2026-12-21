@@ -5,7 +5,7 @@ Click-by-click recording plan for Tuesday's filming, in the order the owner reco
 - **Core cut:** 3:50, 230.0 s, 6,900 frames, 51 shots (S01 to S49, S51 and S52), 14 beats B1 to B14.
 - **Optional inserts:** O1 to O4 add at most 25.0 s, to the 4:15 hard cap (255.0 s, 7,650 frames). Insert takes never change the core shot ids or timecodes; where an insert is used it shifts later shots by its own length, as listed in the shot list.
 - **Sample:** Mass chain v3 on the judged Containment build, live in Jira. Record the installed Forge version and product commit in `NOTES.md` before the first take.
-- **Source pins:** labels below were checked against `forge/static` and `forge/ui/src` at `6c7cf16` (main with batch 1, including production candidate 18, the refusal reasons merge, and the plimits, split, industries, realcase and license merges, 21 Dec 2026), which carries the lane commits named in the script: `feat-pick` `93183c0` and `a0e7796`, `esc-lot` `1359486`, `esc-cal` `d6f4b43`, `rovo-lot` `1ace0fa`, `labnav` `e8271bc`, `judge-docs` `62b25e5`, and `refusal-reasons` `ca46ebb`, `90f01c2` and `b3fa976`. Re-pin to the exact commit deployed to the judged app at pre-flight P1 and re-run the label check before recording.
+- **Source pins:** labels below were checked against `forge/static` and `forge/ui/src` at `825cca3` (integ3 with batch 1, batch 2, a11y2 and filmsync merged, 21 Dec 2026), which carries the lane commits named in the script: `feat-pick` `93183c0` and `a0e7796`, `esc-lot` `1359486`, `esc-cal` `d6f4b43`, `rovo-lot` `1ace0fa`, `labnav` `e8271bc`, `judge-docs` `62b25e5`, and `refusal-reasons` `ca46ebb`, `90f01c2` and `b3fa976`. Re-pin to the exact commit deployed to the judged app at pre-flight P1 and re-run the label check before recording.
 - **Live only:** Rovo, Teamwork Graph, `Get started` style admin entry points and the two-person investigation are captured only on the judged build. Never stage, mock or reuse footage from another state.
 - **Keys:** keep the failed calibration, lot and draft work item keys in the take log (`NOTES.md`). Keys change when a sample is recreated or reset.
 
@@ -181,7 +181,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 - **Prerequisite state.** After R6 approval, before R8 correction. Approved original evidence; lot not released. Live only (P7): native Rovo agent `Containment look-back` appears in Rovo chat, credits are available, `app.rovo` accepted at deploy.
 - **Click path.**
   1. Start a new conversation with the agent `Containment look-back`.
-  2. Use the exact prompt `For this failed calibration, is a lot held and what does release need?` (manifest conversation starter). Append the failed calibration Jira key if Rovo needs it. Reuse this same prompt for R10 and R14.
+  2. Use the exact prompt `Which failed Calibrations can I review, and is any lot held or waiting for approval?` (manifest conversation starter). Append the failed calibration Jira key if Rovo needs it. Reuse this same prompt for R10 and R14.
   3. Wait for the reply. Expect it to describe GP-26Q4's current approval and continued unreleased status. Keep this same conversation open through R10 and R14; never merge separate conversations.
 - **On screen.** Rovo chat reply, cropped to its key sentence at 1.33x in edit. Lower third in edit: `Rovo agent: Containment look-back. State 1: original evidence`. Show what the reply actually says.
 - **Sanitize.** No account ids, no site names, no install links. Crop out the chat profile, avatar, account name and any email, crop the Jira/Rovo site header and URL, keep Chrome full screen, and hide other chat history in the sidebar.
@@ -223,7 +223,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 #### R10. Rovo state 2 (live only; same conversation)
 
 - **Prerequisite state.** Corrected evidence saved after R8, approval stale, before R13 `Repair hold`. The R7 conversation is still open. Live only.
-- **Click path.** In the same R7 conversation, send the same exact prompt `For this failed calibration, is a lot held and what does release need?` (failed calibration key appended if needed). Wait for the reply; expect unchanged totals and a stale GP-26Q4 approval. Keep the conversation open.
+- **Click path.** In the same R7 conversation, send the same exact prompt `Which failed Calibrations can I review, and is any lot held or waiting for approval?` (failed calibration key appended if needed). Wait for the reply; expect unchanged totals and a stale GP-26Q4 approval. Keep the conversation open.
 - **On screen.** Reply cropped to its key sentence. Lower third in edit: `Rovo agent: Containment look-back. State 2: corrected evidence`.
 - **Sanitize.** No account ids, no site names, no install links. Same Rovo crop: no profile, avatar, account name or email; no site header, URL or address bar.
 - **Covers.** S45 (B13, 3:09.0, f5670, 4.0 s, 120 frames).
@@ -278,7 +278,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 #### R14. Rovo state 3 (live only; same conversation)
 
 - **Prerequisite state.** After R13 renewed approval, before R15 release. The R7/R10 conversation is still open. Live only.
-- **Click path.** In the same conversation, repeat the same exact prompt `For this failed calibration, is a lot held and what does release need?` (key appended if needed). Wait for the reply; expect current approval on the corrected evidence. Hold on its key sentence.
+- **Click path.** In the same conversation, repeat the same exact prompt `Which failed Calibrations can I review, and is any lot held or waiting for approval?` (key appended if needed). Wait for the reply; expect current approval on the corrected evidence. Hold on its key sentence.
 - **On screen.** Reply cropped to its key sentence. Lower third in edit: `Rovo agent: Containment look-back. State 3: renewed approval`.
 - **Sanitize.** No account ids, no site names, no install links. Same Rovo crop: no profile, avatar, account name or email; no site header, URL or address bar.
 - **Covers.** S46 (B13, 3:13.0, f5790, 3.5 s, 105 frames).
@@ -366,7 +366,7 @@ R18b also uses the alternate 03 ↔ 17 values, but not through the Configure gui
 
 ### The Rovo and Teamwork Graph takes
 
-- **Rovo (live only, P7):** R7 (state 1, S44), R10 (state 2, S45) and R14 (state 3, S46). Start one new conversation with `Containment look-back` at R7, after R6 approval and before R8. Send the same exact prompt each time: `For this failed calibration, is a lot held and what does release need?` (append the failed calibration key if Rovo needs it). Keep that conversation open through R10 (after R8 correction, before R13) and R14 (after R13 renewal, before R15). Do not merge separate conversations. Show what each reply actually says. If native Rovo is not available on the judged build, use F5: R3 `Test yourself` extended to 11.0 s replaces S44 to S46.
+- **Rovo (live only, P7):** R7 (state 1, S44), R10 (state 2, S45) and R14 (state 3, S46). Start one new conversation with `Containment look-back` at R7, after R6 approval and before R8. Send the same exact prompt each time: `Which failed Calibrations can I review, and is any lot held or waiting for approval?` (append the failed calibration key if Rovo needs it). Keep that conversation open through R10 (after R8 correction, before R13) and R14 (after R13 renewal, before R15). Do not merge separate conversations. Show what each reply actually says. If native Rovo is not available on the judged build, use F5: R3 `Test yourself` extended to 11.0 s replaces S44 to S46.
 - **Teamwork Graph (live only, P8):** R16 (S47 and S48), after R15 release. Click **Open source calibration <KEY>** on GP-26Q4's `Containment` panel marked `Lot`, open `Look-back`, and read `Measurement timeline` > `Linked onset candidates`. Hold on `Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.` Choose the 14 July marker labelled `Teamwork Graph: two links away` (not `Direct Jira link`), hold `Requiring review: 16 to 11.`, then click `Clear preview` to restore saved counts. If live Graph or the two-link candidate is unavailable, use F6: keep S47 and S48 on the `Direct Jira link` marker, frame below the Graph status line, and omit the Graph lower third; make no Graph claim and mark the Best Teamwork Graph integration inclusion gate 10 unmet.
 
 ## 4. Reset plan between takes
