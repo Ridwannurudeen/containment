@@ -978,10 +978,48 @@ function resolveLabel(label, ctx) {
   return null;
 }
 
+// Native release refusals are the base sentence plus one fixed reason sentence
+// in NATIVE_RELEASE_REFUSAL_MESSAGES (forge/src/containment.ts). Read the
+// constants from that file so the full messages resolve as product text.
+function nativeRefusalMessages(reader) {
+  const file = "forge/src/containment.ts";
+  if (!reader.exists(file)) return [];
+  const source = reader.read(file);
+  const anchors = [
+    "export const RELEASE_APPROVAL_REQUIRED =",
+    "\"awaiting-approval\": RELEASE_APPROVAL_REQUIRED + \" \" + AWAITING_APPROVAL_REFUSAL,",
+    "\"approval-stale\": RELEASE_APPROVAL_REQUIRED + \" \" + STALE_APPROVAL_REFUSAL,",
+    "\"human-hold\": RELEASE_APPROVAL_REQUIRED + \" \" + HUMAN_HOLD_REQUIRED,",
+    "\"other-source\": RELEASE_APPROVAL_REQUIRED + \" \" + OTHER_SOURCE_REFUSAL,",
+    "\"hold-marker\": RELEASE_APPROVAL_REQUIRED + \" \" + HOLD_MARKER_REFUSAL,",
+    "\"source-cleared\": RELEASE_APPROVAL_REQUIRED + \" \" + SOURCE_CLEARED_REFUSAL,",
+    "\"unverifiable\": RELEASE_APPROVAL_REQUIRED,",
+  ];
+  if (!anchors.every((anchor) => source.includes(anchor))) return [];
+  const constant = (name) => {
+    const match = source.match(new RegExp(`const ${name} =\\s*"([^"]*)"`));
+    return match ? match[1] : null;
+  };
+  const base = constant("RELEASE_APPROVAL_REQUIRED");
+  if (!base) return [];
+  const tails = [
+    "AWAITING_APPROVAL_REFUSAL",
+    "STALE_APPROVAL_REFUSAL",
+    "HUMAN_HOLD_REQUIRED",
+    "OTHER_SOURCE_REFUSAL",
+    "HOLD_MARKER_REFUSAL",
+    "SOURCE_CLEARED_REFUSAL",
+  ].map(constant).filter(Boolean);
+  return [base, ...tails.map((tail) => `${base} ${tail}`)];
+}
+
 function resolveQuote(quote, ctx) {
   const needle = normalizeSpace(quote.replace(/\*\*/g, ""));
   if (REFERENCE_QUOTES.has(quote) || REFERENCE_QUOTES.has(needle)) {
     return { status: "reference", proof: "recorded reference or heading" };
+  }
+  if (nativeRefusalMessages(ctx.reader).includes(needle)) {
+    return { status: "proven", proof: "rendered template in forge/src/containment.ts" };
   }
   if (/^I approved this lot\./.test(needle) && /So why won't Jira release it\?$/.test(needle)) {
     if (!ctx.reader.exists("../film-kit/copy.json")) return { status: "skipped", proof: "film-kit not present" };

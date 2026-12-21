@@ -70,6 +70,16 @@ test("a stale double-quoted on-screen string is rejected", () => {
   assert.equal(quotes[0].claim, "Saved policy, Drift change:");
 });
 
+test("a refusal reason wording change turns the film refusal quotes red", () => {
+  const result = verifyFilmQuotes({
+    overlays: overlay("forge/src/containment.ts", (text) => text.replace("The recorded approval covers earlier evidence.", "The recorded approval is out of date.")),
+  });
+  assert.equal(result.ok, false);
+  const quotes = onlyViolations(result, "quote");
+  assert.ok(quotes.some((violation) => violation.source === DEMO && violation.line === 68 && /The recorded approval covers earlier evidence\./.test(violation.claim)));
+  assert.ok(quotes.some((violation) => violation.source === RECORDING && violation.line === 237 && /The recorded approval covers earlier evidence\./.test(violation.claim)));
+});
+
 test("a film-kit copy change turns every doc quote of the old copy red", () => {
   const copy = JSON.parse(read(COPY));
   copy.cards.S49.line2 = "52 change which readings need review.";
@@ -81,7 +91,7 @@ test("a film-kit copy change turns every doc quote of the old copy red", () => {
 });
 
 test("a stale source pin is rejected and a pinned product-equivalent commit passes", () => {
-  const stale = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("`49bbf3f`", "`beac0dd`")) });
+  const stale = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace(/(checked against `)[0-9a-f]{7,40}(`)/, "$1beac0dd$2")) });
   assert.equal(stale.ok, false);
   const pins = onlyViolations(stale, "pin");
   assert.equal(pins.length, 1);

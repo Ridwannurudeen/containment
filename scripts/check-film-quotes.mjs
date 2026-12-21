@@ -231,7 +231,7 @@ const REFERENCE_QUOTES = new Map([
 // Rendered-template proofs: a quoted string is produced by the named source
 // template with values derived from the committed fixtures, and every anchor
 // below must still exist in the candidate source.
-function buildRenderedProofs({ facts, runtime }) {
+function buildRenderedProofs({ facts, runtime, reader }) {
   const sample = facts.sample;
   const corrected = facts.corrected;
   const july = facts.julyPreview;
@@ -254,6 +254,26 @@ function buildRenderedProofs({ facts, runtime }) {
   const previewLine = `Requiring review: ${sample.requireReview} to ${july.requireReview}.`;
   const thermalReady = `Sterilisation temperature chain (fictional). ${thermal.records} sample records ready.`;
   const earlierInstall = "This space holds Containment sample work items from an earlier installation (3, for example GP-26Q1). Delete them or choose an empty software space, then run guided setup again.";
+
+  // Native release refusals are the base sentence plus one fixed reason sentence
+  // in NATIVE_RELEASE_REFUSAL_MESSAGES (forge/src/containment.ts). Read the
+  // constants from that file so a wording change turns stale film quotes red.
+  const containmentSource = reader.read("forge/src/containment.ts");
+  const containmentString = (name) => {
+    const match = containmentSource.match(new RegExp(`const ${name} =\\s*"([^"]*)"`));
+    return match ? match[1] : null;
+  };
+  const refusalBase = containmentString("RELEASE_APPROVAL_REQUIRED");
+  const refusalTails = [
+    "AWAITING_APPROVAL_REFUSAL",
+    "STALE_APPROVAL_REFUSAL",
+    "HUMAN_HOLD_REQUIRED",
+    "OTHER_SOURCE_REFUSAL",
+    "HOLD_MARKER_REFUSAL",
+    "SOURCE_CLEARED_REFUSAL",
+  ].map(containmentString).filter(Boolean);
+  const refusalMessages = refusalBase ? [refusalBase, ...refusalTails.map((tail) => `${refusalBase} ${tail}`)] : [];
+  const refusalPattern = refusalMessages.length > 1 ? new RegExp(`^(?:${refusalMessages.map(escapeRegExp).join("|")})$`) : /$^/;
 
   const proof = (name, pattern, anchors, check) => ({ name, pattern, anchors, check });
   const exact = (value) => (text) => text === value;
@@ -384,6 +404,16 @@ function buildRenderedProofs({ facts, runtime }) {
       ["forge/src/reply-sanitizer.ts", "if (error instanceof TypeError) return \"TypeError\";"],
       ["forge/ui/src/CaseImport.tsx", "${customer} (${lots.join(\", \")})"],
     ]),
+    proof("native release refusal", refusalPattern, [
+      ["forge/src/containment.ts", "export const RELEASE_APPROVAL_REQUIRED ="],
+      ["forge/src/containment.ts", "\"awaiting-approval\": RELEASE_APPROVAL_REQUIRED + \" \" + AWAITING_APPROVAL_REFUSAL,"],
+      ["forge/src/containment.ts", "\"approval-stale\": RELEASE_APPROVAL_REQUIRED + \" \" + STALE_APPROVAL_REFUSAL,"],
+      ["forge/src/containment.ts", "\"human-hold\": RELEASE_APPROVAL_REQUIRED + \" \" + HUMAN_HOLD_REQUIRED,"],
+      ["forge/src/containment.ts", "\"other-source\": RELEASE_APPROVAL_REQUIRED + \" \" + OTHER_SOURCE_REFUSAL,"],
+      ["forge/src/containment.ts", "\"hold-marker\": RELEASE_APPROVAL_REQUIRED + \" \" + HOLD_MARKER_REFUSAL,"],
+      ["forge/src/containment.ts", "\"source-cleared\": RELEASE_APPROVAL_REQUIRED + \" \" + SOURCE_CLEARED_REFUSAL,"],
+      ["forge/src/containment.ts", "\"unverifiable\": RELEASE_APPROVAL_REQUIRED,"],
+    ], (text) => refusalMessages.includes(text)),
   ];
   return proofList;
 }
@@ -722,7 +752,7 @@ export function verifyFilmQuotes(options = {}) {
   const submissionFacts = JSON.parse(reader.read("scripts/submission-facts.json"));
   const facts = deriveFixtureFacts(reader);
   const runtime = deriveRuntimeFacts(reader, facts);
-  const proofs = buildRenderedProofs({ facts, runtime });
+  const proofs = buildRenderedProofs({ facts, runtime, reader });
 
   let copyRaw = null;
   let copyStrings = [];
