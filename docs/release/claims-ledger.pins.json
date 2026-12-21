@@ -1,5 +1,5 @@
 {
-  "pin": "135afdf",
+  "pin": "b7ec4f6",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|342": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -108,7 +108,7 @@
     "On the evidence shown now|forge/ui/src/DecisionDelta.tsx|191": "c76d2e7de4676be0ebcc731d1c10f474401815f1f206dabced4c312333a14b75",
     "Open failed calibration|forge/static/admin.ts|294": "b094dd4e65f850b10d40fc0da17bf231419a18a03983d21dc5d4919a302ee02c",
     "Outbound destinations and manifest|docs/data-flows.md|23": "e7282e7f04283539647b7d5403492fa2532c2e7438c059e4abfc5831d7855578",
-    "Owner approves the exact tested source|docs/release/checklist.md|57-61": "6b62eefbe5b32ccd55b64e61fc490b99c3af22c00815b825b08c56c19c424963",
+    "Owner approves the exact tested source|docs/release/checklist.md|57-61": "1089c76a383e2644732fd96cc371f35991ae71ab8c6d14e6e09bca6b4ebb069b",
     "PANEL_RETRY_DELAYS|forge/ui/src/App.tsx|49,252": "12d6258b5605c159f0edcee517618817e1e2a12b7a3c9d55d733e160f7b636ae",
     "Policy | Step|docs/numbers.md|24": "aaef112f6d9b710ca1914d4c6149a6e556426355fd578696ae8a64734bb94c86",
     "Preparing lab storage for first use|forge/src/database.ts|476-477": "3a2fef73537d6a2ad62494a1980cd4d3b5f30a87d52a1369e95dc93eeb1a9490",
@@ -213,7 +213,6 @@
     "Under the wave gate lock|docs/release/checklist.md|18": "145cd9b0f27b6722857c6535729aded78c77e3894c03f1b7b6912e2469948ed5",
     "Use a fresh sample for the separate saved-onset exercise|docs/release/judge-guide.md|119": "20827b157bde6ec850591ce62d6603329c1f302255acf3082d93a36f1aed5893",
     "Verdict totals are unchanged|forge/ui/test/amend.test.tsx|62": "99594611d7be5f3a6fcf9feeba81c98dd3e5238ed530b894915dfc0a996efd6d",
-    "Verdicts follow ILAC G8:09/2019|README.md|56": "793e7d08bd656e469b2ef900aece893e253d236743a237f231cdbe95aabe370f",
     "Verify ordinary-user and restricted-user access|docs/release/checklist.md|27": "2f3df30cf074277bcdb18bdabdac5531883c39fc98db67d502a9bee593a27f8b",
     "WITHDRAWN_NOTICE_LABEL|forge/src/containment.ts|64": "48411d43c47d596ab218c73cfaedffeb618acf15c85b22ca87dfdcd5be621002",
     "With Step selected in the space, the pressure fixture|docs/case-format.md|112-137": "355b94c77a8b1607ccb819062c4faaafc7497310b6ed57cab70cda31999aa9c6",
