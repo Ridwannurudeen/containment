@@ -18,11 +18,11 @@ const forgeDirectory = path.resolve(
 // Measured 2026-12-21 after `npm run build` on w3-split (Node 24.22.3, zlib
 // gzip level 9). The Lab route is a lazy chunk, so it is deferred and left out
 // of the initial total. Initial assets:
-//   static/lookback/assets/index-B8w0txkw.js 129640
+//   static/lookback/assets/index-CQ5KFm1k.js 129653
 //   static/lookback/assets/index-CX9CHyzM.css 5917
 //   static/build/admin.css 2267
 //   static/build/admin.js 45760
-const BASELINE_INITIAL_GZIP_BYTES = 183_584;
+const BASELINE_INITIAL_GZIP_BYTES = 183_597;
 const BASELINE_MEASURED_ON = "2026-12-21";
 const BUDGET_PERCENT = 1.05;
 const DEFAULT_BUDGET_BYTES = Math.ceil(
