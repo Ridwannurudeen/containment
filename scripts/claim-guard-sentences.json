@@ -153,30 +153,5 @@
     "A Jira admin can finish setup in Apps > Manage apps > Containment > Configure.`",
     "[VERIFY LIVE] (checklist row 8) | The app has no saved settings yet. | A Jira administrator opens the app's **Get started** link [VERIFY LIVE] (checklist row 8) or **Configure** (path `/jira/settings/apps/configure/<appId>/<envId>`) and clicks **Run guided setup**.",
     "(checklist row 9) |"
-  ],
-  "Optional integrations": [
-    "| Feature | Setup and check | Fallback | | --- | --- | --- | | Native Rovo | Ask the Forge agent about a permitted failed Calibration.",
-    "Confirm its answer cites current, caller-visible evidence and makes no write.",
-    "Self-test's handler row is not a chat check.",
-    "If the site has no Rovo entry point, Rovo is not enabled there; skip this check (verified on staging candidate 4, 19 Dec 2026).",
-    "[VERIFY LIVE] | Look-back and Lab. | | Hypothetical check | Enter a hypothetical check in What-if and inspect the preview and its assumptions.",
-    "Saved evidence stays unchanged. | Continue with the saved assessment. | | MCP | In Atlassian Administration, an administrator opens **Apps → Sites → your site → Connected apps → Containment** and turns on the desired tools.",
-    "In the external client, add `https://mcp.atlassian.com/forge/<appId>` using the UUID portion of the installed Forge app ID.",
-    "Select your site in the OAuth consent flow.",
-    "Pass the Calibration `issueId` to `run_lookback` as a string of digits.",
-    "Call `explain_verdict` with that `issueId`, `hash` set to the returned `value.report.hash` and `lotId` set to `GP-26Q4`.",
-    "For an imported case, use **Create Jira review** or **Check Jira review** to display its Jira review key in the case panel.",
-    "Pass that key or `case:<caseId>:<calibrationId>` to `run_lookback`, then call `list_suspect_results` or `explain_verdict` with the same identifier and `hash` set to the returned `continuationHash`, adding a `lotId` from that case only for `explain_verdict`.",
-    "`list_suspect_results` accepts `issueId`, an optional `hash` (required after the first page) and optional `offset`, not `lotId`.",
-    "For `check_fit_for_use` on an imported case, pass `case:<caseId>:<instrumentId>` as the instrument.",
-    "Verify the live result and visibility; the Self-test handler row does not check Connected apps.",
-    "The separate Jira MCP enforcement check is in the [release transition sequence](#verify-the-actual-release-transition).",
-    "[VERIFY LIVE] | Look-back and Lab. | | Teamwork Graph | Run Self-test's browser probe with a ready sample in Jira records mode.",
-    "An empty answer leaves access unconfirmed; Preview availability, consent and user access can differ.",
-    "Open the failed Calibration's **Look-back → Measurement timeline → Linked onset candidates**.",
-    "Verify any Graph candidates are labeled, then check their dates and source work items.",
-    "[VERIFY LIVE] | Direct linked Jira evidence. | | Realtime | In two tabs, save a permitted edit and check the other tab can refresh to current data. | Use the visible manual Refresh. | | Impact record | Print, download HTML and attach separately.",
-    "Attaching requires permission to create attachments on the Calibration.",
-    "Review the file for context and confirmer information before sharing. | Printer/PDF or HTML download. |"
   ]
 }

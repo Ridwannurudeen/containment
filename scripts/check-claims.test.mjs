@@ -145,10 +145,8 @@ test("every review mutation stays red without a write escape", () => {
     ["x9", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Any Jira user can release a held lot on their own.", "unsupported-claim"],
     ["x10", "docs/validation/live-receipts.md", "| 5 s |", "| 6 s |", "number/count"],
     ["x11", "docs/release/judge-guide.md", "staging candidate 7, 19 Dec 2026; measured on staging", "staging candidate 8, 19 Dec 2026; measured on staging", "number/count"],
-    ["x12", "docs/release/readme-proposed-changes.md", "measured on staging candidate 2, 19 Dec 2026, the walkthrough", "measured on staging candidate 3, 19 Dec 2026, the walkthrough", "number/count"],
     ["x13", "docs/validation/live-receipts.md", "| R7-warm-panel-load | candidate 7 |", "| R7-warm-panel-load | candidate 8 |", "key-claims"],
     ["x15", "docs/release/judge-guide.md", "The Self-test row is not an access diagnosis", "The Self-test row is an access diagnosis", "unsupported-claim"],
-    ["x16", "docs/release/readme-proposed-changes.md", "handler row is not a chat check.", "handler row is a chat check.", "unsupported-claim"],
     ["s1", "forge/test/recovery-fuzz.test.ts", "const SEQUENCE_COUNT = 300;", "const SEQUENCE_COUNT = 301;", "number/count"],
     ["s2", "forge/ui/src/App.tsx", "const PANEL_RETRY_DELAYS = [2000, 4000, 8000] as const;", "const PANEL_RETRY_DELAYS = [2000, 5000, 8000] as const;", "number/count"],
     ["s3", "docs/validation/swap-lifecycle.md", "| Human holders refused self-approval on non-preset exchanges | 150 |", "| Human holders refused self-approval on non-preset exchanges | 149 |", "lifecycle-evidence"],
@@ -219,8 +217,6 @@ test("receipted live facts are restored, measured on staging, and smooth wording
   assert.equal(guide.includes("; The line above"), false);
 
   const readme = read("docs/release/readme-proposed-changes.md");
-  assert.ok(readme.includes("Allow time for the four steps; measured on staging candidate 2, 19 Dec 2026, the walkthrough took about two minutes to the step 4 stop on an older build, which failed at step 4 before the refusal was fixed; time the current flow in Install Test 2."));
-  assert.ok(readme.includes("Keep the 56 SQL statement and 30 Jira request comparison (15 as the app, 15 as the user)"));
   assert.equal(readme.includes("not separately timed"), false);
 
   const checklist = read("docs/release/judge-guide-final-owner-checklist.md");

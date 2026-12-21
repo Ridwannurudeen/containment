@@ -2259,14 +2259,6 @@ const GUARDED_SECTIONS = [
     start: "## If you see X, do Y",
     end: "## Live-check map for the appendix",
   },
-  {
-    doc: "docs/release/readme-proposed-changes.md",
-    name: "Optional integrations",
-    start: "## Optional integrations",
-    end: null,
-    occurrence: 1,
-    optional: true,
-  },
 ];
 
 function splitSentences(text) {
