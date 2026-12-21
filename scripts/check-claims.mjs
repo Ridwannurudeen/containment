@@ -855,7 +855,7 @@ const REFERENCE_QUOTES = new Set([
   "How it works",
   "Verify a checkout",
   "Two people decide",
-  "UNLICENSED",
+  "MIT",
 ]);
 
 const PRODUCT_COMPOSITE_PROOFS = [

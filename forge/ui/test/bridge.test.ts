@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
 import type { Client } from "../src/client.ts";
+import { contractRouter, jiraViolation } from "../../test/platform-contract.ts";
 
 const bundle = await build({
   entryPoints: ["ui/src/bridge.ts"],
@@ -32,17 +33,38 @@ function fixture(
   host: {
     router?: Record<string, unknown>;
     view?: Record<string, unknown>;
-    requestJira?: (path: string, init?: { method?: string }) => Promise<unknown>;
+    requestJira?: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>;
   } = {},
 ) {
+  const hostJira = host.requestJira ?? (async () => {
+    throw new Error("unexpected Jira request");
+  });
+  const requestJira = async (path: string, init?: { method?: string; body?: unknown }) => {
+    const method = init?.method ?? "GET";
+    if (typeof init?.body === "string") {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(init.body);
+      } catch {
+        parsed = undefined;
+      }
+      const violation = jiraViolation(method, path, parsed);
+      if (violation) {
+        return {
+          ok: false,
+          status: violation.status,
+          json: async () => ({ errorMessages: [violation.message] }),
+        };
+      }
+    }
+    return hostJira(path, init);
+  };
   const context = {
     testBridge: {
       invoke,
-      router: host.router ?? {},
+      router: contractRouter(host.router ?? {}),
       view: host.view ?? {},
-      requestJira: host.requestJira ?? (async () => {
-        throw new Error("unexpected Jira request");
-      }),
+      requestJira,
     },
     bridge: undefined as { client: Client } | undefined,
     setTimeout,

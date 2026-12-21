@@ -5,15 +5,15 @@ Verify without network access: node scripts/check-notice.mjs
 
 Scope: every non-development package entry in forge/package-lock.json (143) and the optional local bench-bridge/package-lock.json (9); 152 runtime installation entries, including nested versions and browser-bundled dependencies. 3 additional build packages are included for their browser-injected polyfill/runtime helper code: Vite, Rolldown and esbuild. Total inventory entries: 155.
 This is a conservative production dependency inventory: a package remains listed even if a particular bundle tree-shakes its code. Other development-only build/test tools, the system Node.js/SQLite distribution and Atlassian-hosted platform/runtime components are outside this npm inventory and retain their own supplied licences.
-This file does not license Containment itself; the Forge and bench-bridge package manifests declare UNLICENSED.
+Containment itself is MIT licensed (see LICENSE), and NOTICE covers third-party components.
 
 MIT, ISC, BSD, Blue Oak, Apache and Python licence grants/disclaimers are retained below. No listed SPDX licence imposes a non-commercial-use restriction. The 9 Forge SDK packages marked SEE LICENSE IN LICENSE.txt instead retain Atlassian's supplied permission notice and link to the Atlassian Developer Terms; those are contractual terms, not an open-source licence or a blanket permission for unrelated redistribution.
 8 published package archives omit a separate licence file. Their exact declared licence and published author are retained, with the standard declared grant/disclaimer; iframe-resizer's shipped copyright header is also retained. Statsig's shared ISC notice was matched against its exact published source commit. No missing year or unpublished copyright notice has been invented.
 Full Apache-2.0 licence: T016. All supplied LICENSE/LICENCE, NOTICE, COPYING and COPYRIGHT files are retained, including Undici's nested fetch licence. Text-identical notices share one reference; all originating package paths remain listed.
 Carry this NOTICE with distributed browser/backend artifacts because the admin build removes inline legal comments. Package updates require regenerating and rechecking this file. No upstream dependency source was modified for this checkpoint.
 
-forge/package-lock.json sha256 38f0f332947e2142cb98d0617649d607452effb0c4dc4935fa5b0337e96b020e
-bench-bridge/package-lock.json sha256 cd029585cee99be3b6b3db9ac8ce6e31cb6204903992ea500fb06504d73795df
+forge/package-lock.json sha256 f7d1fe5fa3dda2f9f4cda1a4031b6af06e7387a75e08887a051507d0aed93599
+bench-bridge/package-lock.json sha256 7feffaad959cdd76791cc8945b5cc5f7c1855edd090928181a32e1240ddb8a86
 
 RUNTIME INVENTORY
 component | package@version | declared licence | installed archive path | retained text

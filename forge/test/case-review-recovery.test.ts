@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CaseView } from "../src/case-import.ts";
 import { Database } from "../src/database.ts";
-import { caseReviewRefusalMessage } from "../src/containment.ts";
+import {
+  caseReviewRefusalMessage,
+  NATIVE_RELEASE_REFUSAL_MESSAGES,
+  RELEASE_APPROVAL_REQUIRED,
+} from "../src/containment.ts";
 import { createReviewWorld } from "./case-review-fixture.ts";
 
 for (const interruption of ["SQL confirmation", "Jira reply"] as const) {
@@ -130,6 +134,29 @@ test("IE-04 a current review cannot override the native orphan-hold refusal", as
   const { issueId } = await world.createReview(saved);
   world.issues.get(issueId)!.fields.labels.push("asfound-held");
   assert.equal((await world.validateEvent(issueId)).result, false);
+});
+
+test("IE-04 a retained hold marker reports hold-marker and an item read mismatch reports unverifiable", async () => {
+  const world = await createReviewWorld();
+  const saved = await world.savePressure();
+  const { issueId } = await world.createReview(saved);
+  const issue = world.issues.get(issueId)!;
+  issue.fields.labels.push("asfound-held");
+  const held = await world.validate(issueId, "Released");
+  assert.deepEqual(held, {
+    allowed: false,
+    reason: RELEASE_APPROVAL_REQUIRED,
+    context: "hold-marker",
+  });
+  assert.equal(caseReviewRefusalMessage(held.context), NATIVE_RELEASE_REFUSAL_MESSAGES["hold-marker"]);
+  issue.id = "999";
+  const unverified = await world.validate(issueId, "Released");
+  assert.deepEqual(unverified, {
+    allowed: false,
+    reason: RELEASE_APPROVAL_REQUIRED,
+    context: "unverifiable",
+  });
+  assert.equal(caseReviewRefusalMessage(unverified.context), RELEASE_APPROVAL_REQUIRED);
 });
 
 test("IE-04 unrelated issues ignore corrupt and unreadable case bodies across two pages", async () => {

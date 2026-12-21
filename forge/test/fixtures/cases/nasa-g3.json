@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "caseId": "nasa-hdbk-8739-19-4-g3",
+  "title": "NASA-HDBK-8739.19-4 G.3 DMM out-of-tolerance look-back (illustrative encoding)",
+  "instruments": [
+    {
+      "id": "G3-MTE-DMM",
+      "kind": "instrument",
+      "unit": "mV"
+    }
+  ],
+  "calibrations": [
+    {
+      "id": "G3-MTE-CAL-PRIOR",
+      "instrumentId": "G3-MTE-DMM",
+      "unit": "mV",
+      "at": "2006-04-19T00:00:00Z",
+      "link": "offset",
+      "result": "pass",
+      "asFound": 0,
+      "asFoundU": 0.789,
+      "k": 1,
+      "adjusted": false
+    },
+    {
+      "id": "G3-MTE-CAL-2008-04-19",
+      "instrumentId": "G3-MTE-DMM",
+      "unit": "mV",
+      "at": "2008-04-19T00:00:00Z",
+      "link": "offset",
+      "result": "fail",
+      "asFound": -2.81,
+      "asFoundU": 0.789,
+      "k": 1,
+      "adjusted": false
+    }
+  ],
+  "lots": [
+    {
+      "id": "G3-END-ITEM-LOT",
+      "customer": "G3 end item population (illustrative label)",
+      "shipped": true,
+      "specifications": [
+        {
+          "instrumentId": "G3-MTE-DMM",
+          "unit": "mV",
+          "lower": -10,
+          "upper": 8,
+          "U": 2.33,
+          "k": 1,
+          "decisionRule": { "kind": "guarded", "guardBand": 2.33 }
+        }
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "id": "G3-UUT-TEST-2007-04-15",
+      "instrumentId": "G3-MTE-DMM",
+      "at": "2007-04-15T00:00:00Z",
+      "unit": "mV",
+      "value": 4.81,
+      "lot": "G3-END-ITEM-LOT"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "G3-SOURCE-NOTE",
+      "instrumentId": "G3-MTE-DMM",
+      "at": "2008-04-19T12:00:00Z",
+      "kind": "deviation",
+      "reference": "NASA-HDBK-8739.19-4 Appendix G.3, Table G-2 (PDF pages 187 and 188, printed pages 167 and 168)",
+      "summary": "Source note (this note row is illustrative, not a published event). Published values from NASA-HDBK-8739.19-4, Estimation and Evaluation of Measurement Decision Risk, Appendix G.3, Table G-2, PDF pages 187 and 188 (printed pages 167 and 168): UUT tolerance lower -10 mV and upper +8 mV; UUT in tolerance at test 95.00%; estimated UUT bias uncertainty 4.4826 mV; deviation recorded at test 4.81 mV; test process uncertainty 2.33 mV; test date 4/15/2007; 370 days elapsed since the test; MTE bias uncertainty at test 0.9239 mV; MTE tolerance plus or minus 2.5 mV with 95% in tolerance at time of test; deviation at calibration (as-found) -2.81 mV, outside the MTE tolerance; total calibration process uncertainty 0.789 mV; calibration date 4/19/2008; estimated MTE bias -2.0324 mV with bias uncertainty 0.6710 mV; handbook result UUT CFAR at time of test 10.1308% (handbook result, not computed by this engine). Illustrative values added for the v1 case format: this note row and its id, date and reference text; all ids; the customer label; shipped true; UTC midnight timestamps on the published dates; the prior pass calibration dated 2006-04-19 with as-found 0 mV; the coverage factor k 1 (Table G-1 defines these as standard uncertainties); adjusted false; the guarded decision rule with guard band 2.33 mV, which reuses the published test process uncertainty because the handbook states no decision rule (with a simple rule the engine reports still conforms and does not flag the reading)."
+    }
+  ]
+}
