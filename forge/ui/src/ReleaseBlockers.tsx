@@ -47,6 +47,7 @@ function sourceStep(lot: LotContext, source: Source): { kind: Kind; step: Releas
         "A different person then approves the current evidence.",
       );
     case "repair":
+      if (lot.blocked) return step("repair", lot.blocked, EDITOR);
       return step("repair", `Repair the hold for ${name} before approval.`, EDITOR);
     case "stale":
       if (!lot.revision)
