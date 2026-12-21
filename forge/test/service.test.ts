@@ -1715,6 +1715,26 @@ test("missing links and incomplete measurements fail closed without posting", as
   assert.equal(fake.comments.size, 0);
 });
 
+test("a lot conflict refusal keeps its repair sentence when Jira omits issuelinks", async () => {
+  const { db, fake, service, issueId } = await fixture();
+  const lot = [...fake.issues.values()].find(
+    (issue) => (issue.properties?.asfound as LabRecord).kind === "lot",
+  )!;
+  const record = lot.properties!.asfound as Extract<LabRecord, { kind: "lot" }>;
+  for (const issue of fake.issues.values())
+    delete (issue.fields as { issuelinks?: unknown }).issuelinks;
+  db.lotCustomerConflicts = async () => new Map([[lot.id!, {
+    projectId: SETTINGS.projectId,
+    lotId: record.data.id,
+    jiraCustomer: "Saved Jira customer",
+    sqlCustomer: "Saved SQL customer",
+    observedAt: "2026-12-17T00:00:00.000Z",
+  }]]);
+  await assert.rejects(service.run(SITE, issueId), {
+    message: "Resolve the legacy Jira lot customer conflict before opening current evidence.",
+  });
+});
+
 test("a Jira lot specification conflicting with recorded release evidence fails closed", async () => {
   const { service, fake, issueId } = await fixture();
   const issue = [...fake.issues.values()].find(

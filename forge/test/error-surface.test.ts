@@ -854,7 +854,7 @@ test("Forge SQL and Forge API error classes map to fixed sentences with the clas
   });
 });
 
-test("one cold production-configured panelSnapshot stays pinned to 49 SQL and 30 Jira calls", async (t) => {
+test("one cold production-configured panelSnapshot stays pinned to 35 SQL and 30 Jira calls", async (t) => {
   const w = await coldWorld();
   const records = await w.db.listRecords(SITE);
   const failure = failedCalibration(records);
@@ -871,7 +871,7 @@ test("one cold production-configured panelSnapshot stays pinned to 49 SQL and 30
   );
   assert.equal(reply.ok, true, reply.error);
   assert.deepEqual(w.counts(), {
-    sql: 49,
+    sql: 35,
     ddl: 0,
     jira: 30,
     appJira: 15,
@@ -988,14 +988,14 @@ test("cold panelSnapshot and first Lab load shorten the critical path without ra
   assert.equal(panel.reply.ok, true, panel.reply.error);
   assert.equal(lab.reply.ok, true, lab.reply.error);
   assert.deepEqual(panel.counts, {
-    sql: 49,
+    sql: 35,
     ddl: 0,
     jira: 30,
     appJira: 15,
     userJira: 15,
   });
   assert.deepEqual(lab.counts, {
-    sql: 19,
+    sql: 12,
     ddl: 0,
     jira: 12,
     appJira: 0,
@@ -1017,6 +1017,38 @@ test("cold panelSnapshot and first Lab load shorten the critical path without ra
     lab.depth <= 10,
     `first Lab load critical-path depth ${lab.depth} must stay within the re-measured 10`,
   );
+});
+
+test("a cold thermal sample without saved onsets stays pinned to 12 SQL on Lab and 32 on panel", async (t) => {
+  const thermalWorld = async () => {
+    const w = createWorld();
+    await prepareAndConfigure(w);
+    await createSampleFully(w, "thermal");
+    const saved = w.sql.db
+      .prepare("SELECT COUNT(*) AS count FROM asfound_containment")
+      .get() as { count: number };
+    assert.equal(saved.count, 0, "the thermal sample has no saved containment rows");
+    return w;
+  };
+  const labWorld = await thermalWorld();
+  labWorld.resetCounts();
+  const lab = await labWorld.invokeProdLab("labSnapshot");
+  assert.equal(lab.ok, true, lab.error);
+  const labSql = labWorld.counts().sql;
+  const panelWorld = await thermalWorld();
+  const failure = failedCalibration(await panelWorld.db.listRecords(SITE));
+  panelWorld.resetCounts();
+  const panel = await panelWorld.invokeProdLab(
+    "panelSnapshot",
+    {},
+    { project: { id: PROJECT_ID }, issue: { id: failure.issueId! } },
+    MEMBER,
+  );
+  assert.equal(panel.ok, true, panel.error);
+  const panelSql = panelWorld.counts().sql;
+  t.diagnostic(`thermal cold SQL lab ${labSql} panel ${panelSql}`);
+  assert.equal(labSql, 12, `thermal cold Lab load used ${labSql} SQL`);
+  assert.equal(panelSql, 32, `thermal cold panelSnapshot used ${panelSql} SQL`);
 });
 
 async function invokeColdStateChange(

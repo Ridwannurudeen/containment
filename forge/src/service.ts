@@ -853,7 +853,7 @@ type Notebook = Pick<
   Partial<
     Pick<
       Database,
-      "getSampleEvents" | "putSampleEvents" | "getContainment" | "putContainment" | "pendingPrivacyActorIds"
+      "getSampleEvents" | "putSampleEvents" | "getContainment" | "putContainment" | "getContainments"
     >
   >;
 
@@ -1804,39 +1804,43 @@ export class LabService {
     );
     const conflictsPending = this.db.lotCustomerConflicts(site);
     conflictsPending.catch(() => {});
-    let missingLink: string | undefined;
-    if (settings.recordsMode === "jira") {
-      links: for (const { record, issue } of items) {
-        for (const target of targets(record)) {
-          const parent = items.find(
-            (item) =>
-              item.record.kind === "instrument" &&
-              item.record.data.id === target,
-          );
-          if (
-            !parent?.issue ||
-            !issue?.fields.issuelinks.some(
-              (link) =>
-                link.type.id === settings.linkTypeId &&
-                link.outwardIssue?.id === parent.issue!.id,
+    let linkError: unknown;
+    try {
+      if (settings.recordsMode === "jira") {
+        for (const { record, issue } of items) {
+          for (const target of targets(record)) {
+            const parent = items.find(
+              (item) =>
+                item.record.kind === "instrument" &&
+                item.record.data.id === target,
+            );
+            if (
+              !parent?.issue ||
+              !issue?.fields.issuelinks.some(
+                (link) =>
+                  link.type.id === settings.linkTypeId &&
+                  link.outwardIssue?.id === parent.issue!.id,
+              )
             )
-          ) {
-            missingLink = `Missing issue link from ${record.data.id} to instrument ${target}. Repair the link before running.`;
-            break links;
+              throw appError(APP_ERROR_CODE,
+                `Missing issue link from ${record.data.id} to instrument ${target}. Repair the link before running.`,
+              );
           }
         }
       }
+    } catch (error: unknown) {
+      linkError = error;
     }
-    const measurementsPending = missingLink ? Promise.resolve([]) : this.db.listMeasurements(site);
-    const checksPending = missingLink ? Promise.resolve([]) : this.db.listChecks(site);
-    const onsetStatesPending = missingLink ? Promise.resolve(undefined) : this.prefetchOnsetStates(site, mappings);
+    const measurementsPending = linkError ? Promise.resolve([]) : this.db.listMeasurements(site);
+    const checksPending = linkError ? Promise.resolve([]) : this.db.listChecks(site);
+    const onsetStatesPending = linkError ? Promise.resolve(undefined) : this.prefetchOnsetStates(site, mappings);
     measurementsPending.catch(() => {});
     checksPending.catch(() => {});
     onsetStatesPending.catch(() => {});
     const conflicts = await conflictsPending;
     if (items.some(({ record, issue }) => record.kind === "lot" && issue && conflicts.has(issue.id)))
       throw appError(APP_ERROR_CODE, "Resolve the legacy Jira lot customer conflict before opening current evidence.");
-    if (missingLink) throw appError(APP_ERROR_CODE, missingLink);
+    if (linkError) throw linkError;
     const lab: Lab = {
       instruments: [],
       calibrations: [],
@@ -1931,15 +1935,15 @@ export class LabService {
     const ids = mappings.flatMap((entry) =>
       entry.record.kind === "calibration" ? [entry.record.data.id] : [],
     );
-    const pendingPrivacy = ids.length
-      ? this.db.pendingPrivacyActorIds?.(site)
-      : undefined;
-    pendingPrivacy?.catch(() => {});
+    if (this.db.getContainments) {
+      const saved = await this.db.getContainments(site, ids.map(onsetKey));
+      return new Map(ids.map((id) => [id, saved.get(onsetKey(id))]));
+    }
     const states = new Map<string, ContainmentRecord | undefined>();
-    const concurrency = 8;
+    const concurrency = 5;
     for (let offset = 0; offset < ids.length; offset += concurrency) {
       await Promise.all(ids.slice(offset, offset + concurrency).map(async (id) => {
-        states.set(id, await store.getContainment(site, onsetKey(id), pendingPrivacy));
+        states.set(id, await store.getContainment(site, onsetKey(id)));
       }));
     }
     return states;
