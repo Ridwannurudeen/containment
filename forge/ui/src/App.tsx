@@ -1,10 +1,15 @@
 import {
+  Component,
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import type { LookBackReport, Measurement } from "../../../shared/engine.ts";
 import { SAMPLES, THERMAL_SAMPLE_NAME } from "../../../shared/sample-lab.ts";
@@ -24,7 +29,6 @@ import {
   StoragePendingError,
   type Client,
 } from "./client.ts";
-import { Lab } from "./Lab.tsx";
 import { canonical } from "./impact-record.ts";
 import { Panel, type ContainmentAction, type LotAction, type OnsetActionInput, type PanelData } from "./Panel.tsx";
 import { needsReview, reviewChange } from "./lookback.ts";
@@ -41,6 +45,57 @@ const OUTCOME_ORDER = [
   "not made worse",
   "not accepted at release",
 ] as const;
+
+const loadLab = () => import("./Lab.tsx");
+
+/** Warm the Lab chunk while the first Look-back open is idle. */
+function prefetchLab() {
+  void loadLab().catch(() => {
+    // Best effort only; the Lab route loads the chunk itself when it opens.
+  });
+}
+
+function LabLoading({ message }: { message: string }) {
+  return (
+    <>
+      <p className="status" role="status" aria-live="polite">
+        {message}
+      </p>
+      <div className="loading-layout" aria-hidden="true">
+        <div />
+        <div />
+        <div />
+      </div>
+    </>
+  );
+}
+
+export class LabChunkBoundary extends Component<
+  { onRetry: () => void; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="problem" role="alert">
+        <p>The Lab page could not be loaded. Check the connection and retry.</p>
+        <button
+          type="button"
+          onClick={() => {
+            this.setState({ failed: false });
+            this.props.onRetry();
+          }}
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+}
 
 /** The storage or setup lease is held by another operation; a fresh panel read can race it. */
 const PANEL_BUSY_RETRY_MESSAGE =
@@ -123,10 +178,17 @@ function matchesMeasurements(saved: Measurement[], submitted: Measurement[]): bo
 export function App({
   mode,
   client,
+  loadLabChunk = loadLab,
 }: {
   mode: "panel" | "lab";
   client: Client;
+  loadLabChunk?: typeof loadLab;
 }) {
+  const [labAttempt, setLabAttempt] = useState(0);
+  const Lab = useMemo(
+    () => lazy(() => loadLabChunk().then((module) => ({ default: module.Lab }))),
+    [labAttempt, loadLabChunk],
+  );
   const [data, setData] = useState<LabView | PanelData>();
   const [loading, setLoading] = useState(true);
   const [autoRetrying, setAutoRetrying] = useState(false);
@@ -254,6 +316,18 @@ export function App({
     );
     return () => clearTimeout(slowTimer.current);
   }, []);
+
+  useEffect(() => {
+    if (mode !== "panel" || busy) return;
+    if (typeof window.requestIdleCallback === "function") {
+      const handle = window.requestIdleCallback(prefetchLab, { timeout: 2000 });
+      return () => window.cancelIdleCallback(handle);
+    }
+    if (typeof window.requestAnimationFrame === "function") {
+      const handle = window.requestAnimationFrame(() => prefetchLab());
+      return () => window.cancelAnimationFrame(handle);
+    }
+  }, [mode, busy]);
 
   useEffect(() => {
     if (busy || (status?.savedRevision === undefined && !reconcilingMeasurements))
@@ -1343,203 +1417,207 @@ export function App({
           </p>
         )}
       </header>
-      <Walkthrough data={data} busy={busy} mode={mode} available={!busy && !error && !containment.unresolved &&
-        !unconfirmedOnset && !reconcilingMeasurements} />
-      <div
-        className="notebook-feedback"
-        data-floating={Boolean(opening || pendingAction || (loading && data))}
-      >
-        {error && !containmentFeedback && (
-          <div className="problem" role="alert">
-            <p>{error}</p>
-            {!dirty && !reconcilingMeasurements && (
+      <Suspense fallback={<LabLoading message={loadMessage} />}>
+        <Walkthrough data={data} busy={busy} mode={mode} available={!busy && !error && !containment.unresolved &&
+          !unconfirmedOnset && !reconcilingMeasurements} />
+        <div
+          className="notebook-feedback"
+          data-floating={Boolean(opening || pendingAction || (loading && data))}
+        >
+          {error && !containmentFeedback && (
+            <div className="problem" role="alert">
+              <p>{error}</p>
+              {!dirty && !reconcilingMeasurements && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    retryOrigin.current = true;
+                    void load({ explicitRefresh: true });
+                  }}
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+          {navigationProblem && (
+            <div className="problem" role="alert">
+              <p>{navigationProblem.message}</p>
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => {
-                  retryOrigin.current = true;
-                  void load({ explicitRefresh: true });
-                }}
+                ref={retryNavigation}
+                aria-disabled={Boolean(opening || pendingAction)}
+                onClick={() => void open(navigationProblem.issueKey, true)}
               >
-                Retry
+                {navigationProblem.issueKey
+                  ? "Retry opening work item"
+                  : "Retry opening Lab"}
               </button>
-            )}
-          </div>
-        )}
-        {navigationProblem && (
-          <div className="problem" role="alert">
-            <p>{navigationProblem.message}</p>
+            </div>
+          )}
+          <p
+            className="status"
+            ref={activity}
+            role="status"
+            aria-live="polite"
+            tabIndex={-1}
+          >
+            {progress}
+          </p>
+          {reconcilingMeasurements && (
             <button
               type="button"
-              ref={retryNavigation}
-              aria-disabled={Boolean(opening || pendingAction)}
-              onClick={() => void open(navigationProblem.issueKey, true)}
+              disabled={busy}
+              ref={retryMeasurementSave}
+              onClick={(event) => {
+                saveOrigin.current = event.currentTarget;
+                void load({ explicitRefresh: true });
+              }}
             >
-              {navigationProblem.issueKey
-                ? "Retry opening work item"
-                : "Retry opening Lab"}
+              Check saved measurements
             </button>
-          </div>
-        )}
-        <p
-          className="status"
-          ref={activity}
-          role="status"
-          aria-live="polite"
-          tabIndex={-1}
-        >
-          {progress}
-        </p>
-        {reconcilingMeasurements && (
+          )}
+          {reconcilingMeasurements && status.mayUseCurrentReadings && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={(event) => {
+                const button = event.currentTarget;
+                void load({
+                  useCurrentReadings: true,
+                  onLoaded: () => {
+                    if (document.activeElement === button) activity.current?.focus();
+                  },
+                });
+              }}
+            >
+              Use current readings
+            </button>
+          )}
+        </div>
+        {returnIssue && (
           <button
             type="button"
-            disabled={busy}
-            ref={retryMeasurementSave}
-            onClick={(event) => {
-              saveOrigin.current = event.currentTarget;
-              void load({ explicitRefresh: true });
+            ref={continuation}
+            aria-disabled={busy}
+            onClick={() => {
+              if (!busy) void open(returnIssue);
             }}
           >
-            Check saved measurements
+            Return to failed calibration
           </button>
         )}
-        {reconcilingMeasurements && status.mayUseCurrentReadings && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={(event) => {
-              const button = event.currentTarget;
-              void load({
-                useCurrentReadings: true,
-                onLoaded: () => {
-                  if (document.activeElement === button) activity.current?.focus();
-                },
-              });
-            }}
-          >
-            Use current readings
-          </button>
+        {liveWarning && (
+          <p className="muted live-warning" aria-live="polite">
+            {liveWarning}
+          </p>
         )}
-      </div>
-      {returnIssue && (
-        <button
-          type="button"
-          ref={continuation}
-          aria-disabled={busy}
-          onClick={() => {
-            if (!busy) void open(returnIssue);
-          }}
+        <div
+          className="notebook-content"
+          role="region"
+          aria-label={mode === "panel" ? "Look-back content" : "Lab content"}
+          aria-busy={(busy && (mode === "panel" || Boolean(data))) || reconcilingMeasurements}
+          onKeyDown={dismissDisclosure}
         >
-          Return to failed calibration
-        </button>
-      )}
-      {liveWarning && (
-        <p className="muted live-warning" aria-live="polite">
-          {liveWarning}
-        </p>
-      )}
-      <div
-        className="notebook-content"
-        role="region"
-        aria-label={mode === "panel" ? "Look-back content" : "Lab content"}
-        aria-busy={(busy && (mode === "panel" || Boolean(data))) || reconcilingMeasurements}
-        onKeyDown={dismissDisclosure}
-      >
-        {lot && <ReleaseBlockers lot={lot} released={releasedLot} />}
-        {panel ? (
-          <Panel
-            data={releasedLot && lot && lotApprovalUnknown(lot)
-              ? { ...panel, lotContext: { ...lot, releaseBlocked: undefined } }
-              : panel}
-            busy={busy}
-            investigation={
-              panel.report
-                ? {
-                    client,
-                    revision: panel.revision,
-                    snapshotEpoch: editorVersion,
-                    busy,
-                    canAccept: !dirty,
-                    onAccept: (proposal, stability) =>
-                      acceptCheck(undefined, proposal, stability),
-                  }
-                : undefined
-            }
-            onContainment={(action, lotId, noticeIssueId, resumeRevision) => void contain(action, lotId, noticeIssueId, resumeRevision)}
-            onOnset={(action, input) => void changeOnset(action, input)}
-            onLotAction={(action, calibrationIssueId) => void actOnLot(action, calibrationIssueId)}
-            containmentFeedback={containmentFeedback}
-            impact={{
-              blocked: Boolean(unresolved || unconfirmedOnset || panel.containment?.onset?.pending),
-              containmentGeneration: containment.generation,
-              refresh: (button) => refreshFrom(button, "impact-record"),
-            }}
-            attachRecord={client.attachRecord}
-            evidenceHistory={panel.evidenceCursor ? {
-              evidence: currentHistory?.evidence,
-              loadAll: () => loadAllEvidence(panel, sequence),
-              controls: (
-                <>
-                  {!currentHistory?.evidence && (
-                    <button
-                      type="button"
-                      aria-disabled={busy || Boolean(currentHistory && !currentHistory.error)}
-                      onClick={() => {
-                        if (!busy && (!currentHistory || currentHistory.error))
-                          void showHistory(panel, sequence);
-                      }}
-                    >
-                      {currentHistory?.error
-                        ? "Retry stored evidence"
-                        : panel.evidence.length ? "Check for more stored evidence" : "Check for stored evidence"}
-                    </button>
-                  )}
-                  <p className="muted" role="status">
-                    {currentHistory?.evidence ? (
-                      historyAddedEvidence ? "Stored evidence loaded." :
-                        panel.evidence.length ? "No additional visible stored evidence found." :
-                          "No visible stored evidence found."
-                    ) :
-                      currentHistory && !currentHistory.error ? "Loading stored evidence…" : ""}
-                  </p>
-                  {currentHistory?.error && <p role="alert">{currentHistory.error}</p>}
-                </>
-              ),
-            } : undefined}
-            loadEvidence={(hash, receipt) =>
-              client.request<FullEvidence>(
-                "storedEvidence",
-                receipt === undefined ? { hash } : { hash, receipt },
-              )
-            }
-            openIssue={(key) => void open(key)}
-          />
-        ) : mode === "lab" ? (
-          <Lab
-            epoch={editorVersion}
-            data={data as LabView | undefined}
-            busy={busy || reconcilingMeasurements}
-            loading={loading}
-            exchangeRefreshVersion={exchangeRefreshVersion}
-            caseRefreshVersion={caseRefreshVersion}
-            client={client}
-            canAccept={!dirty && !reconcilingMeasurements}
-            acceptCheck={acceptCheck}
-            onDirty={markDirty}
-            saveRecord={(record: LabRecord) => save({ record })}
-            saveMeasurements={(rows: Measurement[]) => save({ rows })}
-            openIssue={(key) => void open(key)}
-          />
-        ) : (
-          !error && (
-            <div className="loading-layout" aria-hidden="true">
-              <div />
-              <div />
-              <div />
-            </div>
-          )
-        )}
-      </div>
+          {lot && <ReleaseBlockers lot={lot} released={releasedLot} />}
+          {panel ? (
+            <Panel
+              data={releasedLot && lot && lotApprovalUnknown(lot)
+                ? { ...panel, lotContext: { ...lot, releaseBlocked: undefined } }
+                : panel}
+              busy={busy}
+              investigation={
+                panel.report
+                  ? {
+                      client,
+                      revision: panel.revision,
+                      snapshotEpoch: editorVersion,
+                      busy,
+                      canAccept: !dirty,
+                      onAccept: (proposal, stability) =>
+                        acceptCheck(undefined, proposal, stability),
+                    }
+                  : undefined
+              }
+              onContainment={(action, lotId, noticeIssueId, resumeRevision) => void contain(action, lotId, noticeIssueId, resumeRevision)}
+              onOnset={(action, input) => void changeOnset(action, input)}
+              onLotAction={(action, calibrationIssueId) => void actOnLot(action, calibrationIssueId)}
+              containmentFeedback={containmentFeedback}
+              impact={{
+                blocked: Boolean(unresolved || unconfirmedOnset || panel.containment?.onset?.pending),
+                containmentGeneration: containment.generation,
+                refresh: (button) => refreshFrom(button, "impact-record"),
+              }}
+              attachRecord={client.attachRecord}
+              evidenceHistory={panel.evidenceCursor ? {
+                evidence: currentHistory?.evidence,
+                loadAll: () => loadAllEvidence(panel, sequence),
+                controls: (
+                  <>
+                    {!currentHistory?.evidence && (
+                      <button
+                        type="button"
+                        aria-disabled={busy || Boolean(currentHistory && !currentHistory.error)}
+                        onClick={() => {
+                          if (!busy && (!currentHistory || currentHistory.error))
+                            void showHistory(panel, sequence);
+                        }}
+                      >
+                        {currentHistory?.error
+                          ? "Retry stored evidence"
+                          : panel.evidence.length ? "Check for more stored evidence" : "Check for stored evidence"}
+                      </button>
+                    )}
+                    <p className="muted" role="status">
+                      {currentHistory?.evidence ? (
+                        historyAddedEvidence ? "Stored evidence loaded." :
+                          panel.evidence.length ? "No additional visible stored evidence found." :
+                            "No visible stored evidence found."
+                      ) :
+                        currentHistory && !currentHistory.error ? "Loading stored evidence…" : ""}
+                    </p>
+                    {currentHistory?.error && <p role="alert">{currentHistory.error}</p>}
+                  </>
+                ),
+              } : undefined}
+              loadEvidence={(hash, receipt) =>
+                client.request<FullEvidence>(
+                  "storedEvidence",
+                  receipt === undefined ? { hash } : { hash, receipt },
+                )
+              }
+              openIssue={(key) => void open(key)}
+            />
+          ) : mode === "lab" ? (
+            <LabChunkBoundary onRetry={() => setLabAttempt((n) => n + 1)}>
+              <Lab
+                epoch={editorVersion}
+                data={data as LabView | undefined}
+                busy={busy || reconcilingMeasurements}
+                loading={loading}
+                exchangeRefreshVersion={exchangeRefreshVersion}
+                caseRefreshVersion={caseRefreshVersion}
+                client={client}
+                canAccept={!dirty && !reconcilingMeasurements}
+                acceptCheck={acceptCheck}
+                onDirty={markDirty}
+                saveRecord={(record: LabRecord) => save({ record })}
+                saveMeasurements={(rows: Measurement[]) => save({ rows })}
+                openIssue={(key) => void open(key)}
+              />
+            </LabChunkBoundary>
+          ) : (
+            !error && (
+              <div className="loading-layout" aria-hidden="true">
+                <div />
+                <div />
+                <div />
+              </div>
+            )
+          )}
+        </div>
+      </Suspense>
       <footer>Computed evidence; disposition by a qualified person.</footer>
     </main>
   );

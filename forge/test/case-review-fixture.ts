@@ -19,9 +19,15 @@ import { createLabResolver, createReleaseValidator } from "../src/index.ts";
 import { Jira, type JiraTransport } from "../src/jira.ts";
 import type { SiteSettings } from "../src/records.ts";
 import { LabService, settingsVersion } from "../src/service.ts";
+import {
+  ContractRecorder,
+  forgeSqlBoundError,
+  jiraSearchPage,
+} from "./platform-contract.ts";
 
 export class MemorySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
+  readonly contract: ContractRecorder;
   readonly calls: { statement: string; parameters: SqlValue[] }[] = [];
   readonly migrations = new Set<string>();
   readonly executedMigrations: string[] = [];
@@ -29,7 +35,8 @@ export class MemorySql implements SqlAdapter {
   failBeforeQuery?: string;
   beforeQuery?: (statement: string) => Promise<void>;
 
-  constructor() {
+  constructor(contract: ContractRecorder = new ContractRecorder()) {
+    this.contract = contract;
     this.db.function("UNIX_TIMESTAMP", () => 1_800_000_000);
   }
 
@@ -54,15 +61,9 @@ export class MemorySql implements SqlAdapter {
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }> {
     this.calls.push({ statement, parameters: [...parameters] });
-    if (/\bLIMIT \?/i.test(statement))
-      throw new ForgeSQLAPIError(
-        { status: 400, statusText: "Bad Request" },
-        {
-          code: "SQL_EXECUTION_ERROR",
-          message: "Incorrect arguments to LIMIT",
-          context: { debug: { code: "ER_WRONG_ARGUMENTS", errno: 1210, sqlState: "HY000" } },
-        },
-      );
+    const violation = this.contract.sql(statement);
+    if (violation)
+      throw forgeSqlBoundError(violation.message.endsWith("OFFSET") ? "OFFSET" : "LIMIT");
     if (statement === "SELECT name FROM __migrations")
       return { rows: [...this.migrations].map((name) => ({ name })) };
     if (!/^\s*(SELECT|INSERT|UPDATE|DELETE)\b/i.test(statement))
@@ -114,6 +115,8 @@ export interface FakeIssue {
 export interface ReviewWorld {
   adapter: MemorySql;
   database: Database;
+  contract: ContractRecorder;
+  transport: JiraTransport;
   site: string;
   settings: SiteSettings;
   json: string;
@@ -140,7 +143,8 @@ export interface ReviewWorld {
 export async function createReviewWorld(
   options: { settings?: Partial<SiteSettings> } = {},
 ): Promise<ReviewWorld> {
-  const adapter = new MemorySql();
+  const contract = new ContractRecorder();
+  const adapter = new MemorySql(contract);
   const database = new Database(adapter);
   const site = "case-site";
   const settings: SiteSettings = {
@@ -173,6 +177,9 @@ export async function createReviewWorld(
   const transport: JiraTransport = async (path, request) => {
     beforeJira?.(path, request);
     const method = request.method ?? "GET";
+    const body = request.body ? JSON.parse(request.body) as Record<string, unknown> : undefined;
+    const violation = contract.jira(method, path, body);
+    if (violation) return reply({ errorMessages: [violation.message] }, violation.status);
     if (method === "GET" && path.startsWith("/rest/api/3/mypermissions")) {
       const url = new URL(`https://jira.example${path}`);
       const permission = url.searchParams.get("permissions") ?? "";
@@ -190,13 +197,31 @@ export async function createReviewWorld(
     if (method === "GET" && path === "/rest/api/3/issueLinkType")
       return reply({ issueLinkTypes: [{ id: settings.linkTypeId, name: "Relates" }] });
     if (method === "POST" && path === "/rest/api/3/search/jql") {
-      const { jql } = JSON.parse(request.body ?? "{}") as { jql: string };
-      return reply({ issues: [...issues.values()].filter((item) =>
+      const { jql, properties } = (body ?? {}) as { jql: string; properties?: unknown };
+      const requested = Array.isArray(properties)
+        ? properties.filter((key): key is string => typeof key === "string")
+        : [];
+      const matched = [...issues.values()].filter((item) =>
         item.fields.labels.some((label) => jql.includes(`"${label}"`)),
-      ) });
+      );
+      const page = jiraSearchPage(matched, body);
+      return reply({
+        issues: page.items.map((item) => ({
+          id: item.id,
+          key: item.key,
+          fields: item.fields,
+          properties: Object.fromEntries(
+            requested
+              .map((key) => [key, item.properties[key]] as const)
+              .filter(([, value]) => value !== undefined),
+          ),
+        })),
+        isLast: page.isLast,
+        ...(page.nextPageToken === undefined ? {} : { nextPageToken: page.nextPageToken }),
+      });
     }
     if (method === "POST" && path === "/rest/api/3/issue") {
-      const body = JSON.parse(request.body ?? "{}") as {
+      const issueBody = (body ?? {}) as {
         fields: { labels?: string[]; description?: unknown; summary?: string };
         properties?: { key: string; value: unknown }[];
       };
@@ -204,18 +229,18 @@ export async function createReviewWorld(
       issues.set(id, {
         id,
         key: `LAB-${id}`,
-        properties: Object.fromEntries((body.properties ?? []).map(({ key, value }) => [key, value])),
+        properties: Object.fromEntries((issueBody.properties ?? []).map(({ key, value }) => [key, value])),
         fields: {
           project: { id: settings.projectId },
           status: { id: "10", name: "To Do" },
-          labels: [...(body.fields.labels ?? [])],
-          description: body.fields.description,
-          summary: body.fields.summary,
+          labels: [...(issueBody.fields.labels ?? [])],
+          description: issueBody.fields.description,
+          summary: issueBody.fields.summary,
           issuelinks: [],
         },
       });
       lastId = id;
-      writes.push({ method, path, body: body as Record<string, unknown> });
+      writes.push({ method, path, body: issueBody as Record<string, unknown> });
       const action = afterCreate;
       afterCreate = undefined;
       action?.();
@@ -230,16 +255,16 @@ export async function createReviewWorld(
       const id = path.slice("/rest/api/3/issue/".length).split(/[?/]/)[0];
       const issue = issues.get(id);
       if (!issue) return reply(undefined, 404);
-      const body = JSON.parse(request.body ?? "{}") as {
+      const updateBody = (body ?? {}) as {
         update?: { labels?: { add?: string; remove?: string }[] };
       };
-      writes.push({ method, path, body: body as Record<string, unknown> });
+      writes.push({ method, path, body: updateBody as Record<string, unknown> });
       if (failLabelUpdate !== undefined) {
         const status = failLabelUpdate;
         failLabelUpdate = undefined;
         return reply(undefined, status);
       }
-      for (const entry of body.update?.labels ?? []) {
+      for (const entry of updateBody.update?.labels ?? []) {
         if (entry.add && !issue.fields.labels.includes(entry.add))
           issue.fields.labels.push(entry.add);
         if (entry.remove)
@@ -274,6 +299,7 @@ export async function createReviewWorld(
     functionKey: string,
     payload?: Record<string, unknown>,
   ): Promise<T> {
+    const started = Date.now();
     const response = (await resolver(
       {
         call: { functionKey, payload },
@@ -285,6 +311,7 @@ export async function createReviewWorld(
       },
       { principal: { accountId: "reviewer" } },
     )) as { ok: true; value: T } | { ok: false; error: string };
+    contract.resolver(payload, response, Date.now() - started);
     if (!response.ok) throw new Error(response.error);
     return response.value;
   }
@@ -369,6 +396,8 @@ export async function createReviewWorld(
   return {
     adapter,
     database,
+    contract,
+    transport,
     site,
     settings,
     json,

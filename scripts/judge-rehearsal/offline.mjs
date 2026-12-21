@@ -124,7 +124,7 @@ async function bindBrowser(context, world, projectId, assets, problems, trace, g
       assert.ok(moduleKey, `No mounted Forge module at ${url.href}`);
       return {
         moduleKey,
-        extension: { project: { id: projectId }, ...(issue ? { issue: { id: issue.id, key: issue.key } } : {}) },
+        extension: { project: { id: projectId, key: world.projectKey }, ...(issue ? { issue: { id: issue.id, key: issue.key } } : {}) },
       };
     }
     if (name === "requestTeamworkGraph") {
