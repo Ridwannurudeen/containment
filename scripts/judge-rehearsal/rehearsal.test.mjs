@@ -27,6 +27,7 @@ import {
   STEPS,
   VALIDATOR_ERROR,
   VALIDATOR_REFUSAL,
+  VALIDATOR_REFUSAL_REASONS,
   activeExpectations,
   buildSummary,
   checkBaselinePanel,
@@ -205,6 +206,14 @@ test("classifyRefusal accepts only the validator's exact errorMessage as a valid
   assert.equal(classifyRefusal(`Error: ${VALIDATOR_SENTENCE}`), "validator");
   assert.equal(classifyRefusal(`  ${VALIDATOR_SENTENCE.replace(/ /g, "  ")}  `), "validator");
   assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Retry later.`), "other");
+  assert.equal(VALIDATOR_REFUSAL_REASONS.length, 5);
+  for (const reason of VALIDATOR_REFUSAL_REASONS) {
+    const message = `${VALIDATOR_SENTENCE} ${reason}`;
+    assert.equal(classifyRefusal(message), "validator", reason);
+    assert.equal(classifyRefusal(`Error: ${message}`), "validator", reason);
+    assert.equal(classifyRefusal(`${message} Retry later.`), "other", reason);
+    assert.ok(message.length < 300, `${message.length}: ${reason}`);
+  }
   assert.equal(classifyRefusal(VALIDATOR_CRASH), "validator-error");
   for (const line of PANEL_GATE_LINES) assert.equal(classifyRefusal(line), "other", line);
   assert.equal(classifyRefusal(APPROVAL_COMMENT), "other");

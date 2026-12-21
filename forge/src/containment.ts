@@ -73,20 +73,50 @@ const UNVERIFIED_WITHDRAWAL = "The saved withdrawal could not be verified. Recon
  */
 export const FIXTURE_HOLDER = "asfound-fixture-technician";
 export const FIXTURE_HOLD_LOT = "GP-26Q4";
-export type ReleaseRefusalContext = "setup-check" | "review-stale" | "review-unavailable";
+export type ReleaseRefusalContext =
+  | "setup-check"
+  | "review-stale"
+  | "review-unavailable"
+  | "awaiting-approval"
+  | "approval-stale"
+  | "human-hold"
+  | "other-source"
+  | "hold-marker"
+  | "unverifiable";
 
 const CASE_REVIEW_REFUSALS = {
   "review-stale": "This imported case review is stale. Open the saved case in Lab and continue on the replacement review.",
   "review-unavailable": "The imported case review could not be verified. Retry the transition or recover the Jira review in Lab.",
 } as const;
 
-export function caseReviewRefusalMessage(context: ReleaseRefusalContext | undefined): string | undefined {
-  return context && context !== "setup-check" ? CASE_REVIEW_REFUSALS[context] : undefined;
-}
-
 export const RELEASE_APPROVAL_REQUIRED =
   "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
 const HUMAN_HOLD_REQUIRED = "This evidence requires a human hold. Use Repair hold.";
+const AWAITING_APPROVAL_REFUSAL =
+  "Second-person approval of the current evidence is still needed. Review the lot panel and ask a different person to approve it.";
+const STALE_APPROVAL_REFUSAL =
+  "The recorded approval covers earlier evidence. Use Repair hold on the current evidence, then ask a different person to approve it.";
+const OTHER_SOURCE_REFUSAL =
+  "Another source still holds or flags this lot without a current approved hold. Review every listed source in the lot panel.";
+const HOLD_MARKER_REFUSAL =
+  "This lot carries a Jira hold marker without a recorded hold. Reconcile the hold in Jira or the lot panel before release.";
+
+export const NATIVE_RELEASE_REFUSAL_MESSAGES = {
+  "awaiting-approval": RELEASE_APPROVAL_REQUIRED + " " + AWAITING_APPROVAL_REFUSAL,
+  "approval-stale": RELEASE_APPROVAL_REQUIRED + " " + STALE_APPROVAL_REFUSAL,
+  "human-hold": RELEASE_APPROVAL_REQUIRED + " " + HUMAN_HOLD_REQUIRED,
+  "other-source": RELEASE_APPROVAL_REQUIRED + " " + OTHER_SOURCE_REFUSAL,
+  "hold-marker": RELEASE_APPROVAL_REQUIRED + " " + HOLD_MARKER_REFUSAL,
+  "unverifiable": RELEASE_APPROVAL_REQUIRED,
+} as const;
+
+export function caseReviewRefusalMessage(context: ReleaseRefusalContext | undefined): string | undefined {
+  if (!context || context === "setup-check") return undefined;
+  if (context === "review-stale" || context === "review-unavailable")
+    return CASE_REVIEW_REFUSALS[context];
+  return NATIVE_RELEASE_REFUSAL_MESSAGES[context];
+}
+
 const STILL_FLAGGED =
   "This source still flags this lot on the current evidence. Use Repair hold and a second-person approval instead.";
 /** Notice drafts name no customer: the name stays in protected Forge SQL. */
@@ -2570,8 +2600,14 @@ export class ContainmentService {
         // cold reinstall. Refuse a held item and any item whose marker read
         // cannot be verified.
         const issue = await this.jira.issue(lotIssueId);
-        if (issue.id !== lotIssueId || !issue.properties) return false;
-        if (hasLotHoldMarker(issue)) return false;
+        if (issue.id !== lotIssueId || !issue.properties) {
+          onStale?.(RELEASE_APPROVAL_REQUIRED, "unverifiable");
+          return false;
+        }
+        if (hasLotHoldMarker(issue)) {
+          onStale?.(RELEASE_APPROVAL_REQUIRED, "hold-marker");
+          return false;
+        }
         if (await this.db.hasCaseReviewHistory?.() && !(await this.db.hasNativeLot?.(site, lotIssueId)))
           return (await this.importedReviewAllowed(site, lotIssueId, onStale, () => Promise.resolve(issue))) ?? true;
         return true;
@@ -2585,7 +2621,7 @@ export class ContainmentService {
           hold.generation === check.holdGeneration;
         onStale?.(
           correlated ? refusalWithReference(check.reference) : UNCONFIRMED_RELEASE_CHECK,
-          correlated ? "setup-check" : undefined,
+          correlated ? "setup-check" : "unverifiable",
         );
         return false;
       }
@@ -2638,7 +2674,10 @@ export class ContainmentService {
     );
     if (!decision) return undefined;
     if (decision === "current") return true;
-    if (decision === "native-refusal") return false;
+    if (decision === "native-refusal") {
+      onStale?.(RELEASE_APPROVAL_REQUIRED, "hold-marker");
+      return false;
+    }
     const context = decision === "stale" ? "review-stale" : "review-unavailable";
     onStale?.(CASE_REVIEW_REFUSALS[context], context);
     return false;
@@ -2824,7 +2863,7 @@ export class ContainmentService {
       onCalculationUpgrade,
       statusId,
     }: {
-      onStale?: (reason: string) => void;
+      onStale?: (reason: string, context?: ReleaseRefusalContext) => void;
       onCalculationUpgrade?: (reason: string) => void;
       statusId?: string;
     } = {},
@@ -2833,19 +2872,28 @@ export class ContainmentService {
     if (!isReleaseStatus(settings, targetStatus, statusId)) return true;
     const state = await this.db.getContainment(site, lotIssueId);
     if (!state?.hold) {
-      if (state?.additionalHolds?.length) return false;
+      if (state?.additionalHolds?.length) {
+        onStale?.(unapprovedFlagged, "other-source");
+        return false;
+      }
       const issue = await this.jira.issue(lotIssueId);
-      if (hasLotHoldMarker(issue)) return false;
+      if (hasLotHoldMarker(issue)) {
+        onStale?.(RELEASE_APPROVAL_REQUIRED, "hold-marker");
+        return false;
+      }
       // No hold, so no approval: a lot flagged in the saved report is refused.
       if (await this.flaggedWithoutHold(site, lotIssueId)) {
-        onStale?.(unapprovedFlagged);
+        onStale?.(unapprovedFlagged, "awaiting-approval");
         return false;
       }
       const confirmed = await this.db.getContainment(site, lotIssueId);
       return !confirmed?.hold && !confirmed?.additionalHolds?.length;
     }
     const hold = state.hold;
-    if (!holdApprovalRecorded(hold)) return false;
+    if (!holdApprovalRecorded(hold)) {
+      onStale?.(unapprovedFlagged, "awaiting-approval");
+      return false;
+    }
     const mappings = await this.db.listRecords(site);
     if (
       !mappings.some(
@@ -2854,8 +2902,10 @@ export class ContainmentService {
           entry.record.kind === "lot" &&
           entry.record.data.id === state.lotId,
       )
-    )
+    ) {
+      onStale?.(RELEASE_APPROVAL_REQUIRED, "unverifiable");
       return false;
+    }
     const upgradeReason = calculationUpgradeReason(hold);
     if (upgradeReason) onCalculationUpgrade?.(upgradeReason.trim());
     const current = await this.current(
@@ -2866,12 +2916,12 @@ export class ContainmentService {
       true,
     ).catch((error: unknown) => {
       if (!onStale || !(error instanceof NoCurrentFailure)) throw error;
-      onStale(`${upgradeReason}${staleApprovalGuidance(error.snapshot)}`);
+      onStale(`${upgradeReason}${staleApprovalGuidance(error.snapshot)}`, "approval-stale");
     });
     if (!current) return false;
     const { snapshot, issue } = current;
     if (!matchesHoldEvidence(hold, hold.calibrationIssueId, snapshot)) {
-      onStale?.(`${upgradeReason}${staleApprovalGuidance(snapshot)}`);
+      onStale?.(`${upgradeReason}${staleApprovalGuidance(snapshot)}`, "approval-stale");
       return false;
     }
     if (!snapshot.report?.lots.some((lot) => lot.lot === state.lotId))
@@ -2883,18 +2933,20 @@ export class ContainmentService {
         issue?.id === lotIssueId &&
         holdMarkerMatches(state, issue, snapshot)
       )
-    )
+    ) {
+      onStale?.(RELEASE_APPROVAL_REQUIRED, "unverifiable");
       return false;
+    }
     if (
       hold.by === FIXTURE_HOLDER &&
       !(await this.keepsFixtureHolder(hold, issue, snapshot, state.lotId, hold.calibrationIssueId))
     ) {
-      onStale?.(HUMAN_HOLD_REQUIRED);
+      onStale?.(HUMAN_HOLD_REQUIRED, "human-hold");
       return false;
     }
     const reports = lotCauseReports(snapshot, hold.calibrationIssueId);
     if (causesFlaggingWithoutHold(state, state.lotId, reports).length) {
-      onStale?.(unapprovedFlagged);
+      onStale?.(unapprovedFlagged, "other-source");
       return false;
     }
     for (const cause of state.additionalHolds ?? []) {
@@ -2908,7 +2960,7 @@ export class ContainmentService {
           cause.calibrationIssueId === hold.calibrationIssueId,
         )
       ) {
-        onStale?.(unapprovedFlagged);
+        onStale?.(unapprovedFlagged, "other-source");
         return false;
       }
     }
