@@ -180,10 +180,29 @@ export async function authorizeLabRead(
   allowLotProjection = false,
 ) {
   const issues = new Map<string, JiraIssue>();
+  let activeReads = 0;
+  const readWaiters: Array<() => void> = [];
+  const acquireRead = () => {
+    if (activeReads < ISSUE_READ_CONCURRENCY) {
+      activeReads++;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => readWaiters.push(resolve));
+  };
+  const releaseRead = () => {
+    const next = readWaiters.shift();
+    if (next) next();
+    else activeReads--;
+  };
   const read = async (id: string) => {
-    const issue = await readEvidenceIssue(user, settings.projectId, id);
-    issues.set(id, issue);
-    return issue;
+    await acquireRead();
+    try {
+      const issue = await readEvidenceIssue(user, settings.projectId, id);
+      issues.set(id, issue);
+      return issue;
+    } finally {
+      releaseRead();
+    }
   };
   await requireEvidenceBrowse(user, settings.projectId);
   if (issueId) await read(issueId);

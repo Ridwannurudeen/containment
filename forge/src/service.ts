@@ -1743,8 +1743,9 @@ export class LabService {
     issues?: ReadonlyMap<string, JiraIssue>,
     readIssue: (id: string) => Promise<JiraIssue> = (id) => this.jira.issue(id),
     allowEmpty = false,
+    readyMappings?: MappedRecord[],
   ) {
-    const mappings = await this.db.listRecords(site);
+    const mappings = readyMappings ?? await this.db.listRecords(site);
     if (allowEmpty && !mappings.length && !(await this.db.isSampleCreating(site))) {
       const lab: Lab = {
         instruments: [],
@@ -1765,6 +1766,14 @@ export class LabService {
       throw appError(APP_ERROR_CODE,
         "Finish creating the sample lab before running a look-back.",
       );
+    const conflictsPending = this.db.lotCustomerConflicts(site);
+    const measurementsPending = this.db.listMeasurements(site);
+    const checksPending = this.db.listChecks(site);
+    const onsetStatesPending = this.prefetchOnsetStates(site, mappings);
+    conflictsPending.catch(() => {});
+    measurementsPending.catch(() => {});
+    checksPending.catch(() => {});
+    onsetStatesPending.catch(() => {});
     const items = await Promise.all(
       mappings.map(async (entry) => {
         if (settings.recordsMode === "forge-storage") {
@@ -1801,7 +1810,7 @@ export class LabService {
         };
       }),
     );
-    const conflicts = await this.db.lotCustomerConflicts(site);
+    const conflicts = await conflictsPending;
     if (items.some(({ record, issue }) => record.kind === "lot" && issue && conflicts.has(issue.id)))
       throw appError(APP_ERROR_CODE, "Resolve the legacy Jira lot customer conflict before opening current evidence.");
     if (settings.recordsMode === "jira") {
@@ -1829,8 +1838,8 @@ export class LabService {
     const lab: Lab = {
       instruments: [],
       calibrations: [],
-      measurements: await this.db.listMeasurements(site),
-      checks: await this.db.listChecks(site),
+      measurements: await measurementsPending,
+      checks: await checksPending,
     };
     for (const { record } of items) {
       if (record.kind === "instrument") lab.instruments.push(record.data);
@@ -1893,7 +1902,13 @@ export class LabService {
         ? [{ id: record.data.id, issueId: issue.id, issueKey: issue.key }]
         : [],
     );
-    const onsetReapprovalIds = await this.attachSavedOnsets(site, lab, failures, settings.approverGroup);
+    const onsetReapprovalIds = await this.attachSavedOnsets(
+      site,
+      lab,
+      failures,
+      settings.approverGroup,
+      await onsetStatesPending,
+    );
     return {
       lab,
       records: mappings.map((entry, index) => ({
@@ -1905,6 +1920,25 @@ export class LabService {
     };
   }
 
+  private async prefetchOnsetStates(
+    site: string,
+    mappings: MappedRecord[],
+  ): Promise<Map<string, ContainmentRecord | undefined> | undefined> {
+    const store = this.containmentStore();
+    if (!store) return undefined;
+    const ids = mappings.flatMap((entry) =>
+      entry.record.kind === "calibration" ? [entry.record.data.id] : [],
+    );
+    const states = new Map<string, ContainmentRecord | undefined>();
+    const concurrency = 5;
+    for (let offset = 0; offset < ids.length; offset += concurrency) {
+      await Promise.all(ids.slice(offset, offset + concurrency).map(async (id) => {
+        states.set(id, await store.getContainment(site, onsetKey(id)));
+      }));
+    }
+    return states;
+  }
+
   /**
    * Attach only onsets approved under the current QA group. All calculations
    * then use the unpinned window for approvals that need renewal.
@@ -1914,15 +1948,18 @@ export class LabService {
     lab: Lab,
     failures: { id: string }[],
     approverGroup: string | undefined,
+    onsetStates?: ReadonlyMap<string, ContainmentRecord | undefined>,
   ): Promise<string[] | undefined> {
     const store = this.containmentStore();
-    if (!store) return;
+    if (!store && !onsetStates) return;
     const active = new Set(failures.map(({ id }) => id));
     const needsReapproval: string[] = [];
     const concurrency = 5;
     for (let offset = 0; offset < lab.calibrations.length; offset += concurrency) {
       await Promise.all(lab.calibrations.slice(offset, offset + concurrency).map(async (calibration, index) => {
-        const onset = (await store.getContainment(site, onsetKey(calibration.id)))?.onset;
+        const onset = (onsetStates
+          ? onsetStates.get(calibration.id)
+          : await store!.getContainment(site, onsetKey(calibration.id)))?.onset;
         if (!onset?.applied && !onset?.revision) return;
         const applied = active.has(calibration.id) ? onset.applied : undefined;
         const groupMismatch = !!applied &&
@@ -1945,9 +1982,16 @@ export class LabService {
     allowEmpty = false,
     display = false,
   ): Promise<LabSnapshot> {
-    if (await this.db.isResetting(site))
+    const resettingPending = this.db.isResetting(site);
+    const settingsPending = this.settings(site);
+    const mappingsPending = this.db.listRecords(site);
+    resettingPending.catch(() => {});
+    settingsPending.catch(() => {});
+    mappingsPending.catch(() => {});
+    if (await resettingPending)
       throw appError(APP_ERROR_CODE, "Finish the sample reset before opening the lab.");
-    const settings = await this.settings(site);
+    const settings = await settingsPending;
+    const mappings = await mappingsPending;
     const notebook = await this.notebook(
       site,
       settings,
@@ -1955,6 +1999,7 @@ export class LabService {
       issues,
       readIssue,
       allowEmpty,
+      mappings,
     );
     // Calculation and mutation paths require the saved sources. Display paths
     // can withhold an assessment and expose its restoration controls.
@@ -2021,7 +2066,13 @@ export class LabService {
     display = false,
   ): Promise<LabSnapshot> {
     // Read-only: writes recheck the revision under their own lease.
-    return this.readSnapshot(site, access?.issues, access?.readIssue, allowEmpty, display);
+    return this.readSnapshot(
+      site,
+      access?.issues,
+      access?.readIssue,
+      allowEmpty,
+      display,
+    );
   }
 
   async panel(
