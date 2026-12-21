@@ -138,7 +138,7 @@ Exact control labels come from `forge/ui/src/CaseImport.tsx`, `forge/ui/src/Pane
    ```
 
 8. Select **Preview measurement amendment**. The **Measurement amendment preview** shows the proposed values table and the consequences table; the button reads **Save 2 case measurements**. Select it. The status reads "Case measurements saved. The Look-back shows the updated evidence." The look-back now shows two readings in scope and two indeterminate results; the review row changes to **Stale**, its button reads **Open stale Jira review**, and Lab attempts to add the `asfound-case-review-stale` label to the Jira issue.
-9. Try to close the stale review, or move it to a configured release status. The release validator refuses the transition with: "This imported case review is stale. Open the saved case in Lab and continue on the replacement review." A current replacement review created for the amended evidence is accepted for Done and for release.
+9. Try to close the stale review, or move it to a configured release status. The release validator refuses the transition with: "This imported case review is stale. Open the saved case in Lab, then choose Create Jira review for the replacement review." A current replacement review created for the amended evidence is accepted for Done and for release.
 
 In the test, steps 2 to 9 run through the resolver and in-memory SQL adapter with the fake Jira transport from `case-review-fixture.ts`. After the two-row amendment, the test checks that closure (Done) and release (Released) of the old issue are refused with context `review-stale`, and that a replacement review for the amended evidence is allowed.
 

@@ -173,11 +173,11 @@ test("siteFromUrl validates the site URL and returns masked parts", () => {
   assert.throws(() => siteFromUrl("ftp://example.com"), /http or https/);
 });
 
-// Strings below are copied from the app source at a6dde56.
-// forge/src/containment.ts:73-74 (RELEASE_APPROVAL_REQUIRED, the validator errorMessage).
+// Strings below are copied from the app source at the refshort commit.
+// forge/src/containment.ts (RELEASE_APPROVAL_REQUIRED, the generic validator errorMessage).
 const VALIDATOR_SENTENCE =
-  "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
-// forge/src/index.ts:1534 (the validator's catch path).
+  "Release requirements are not verified for this lot. Check the lot panel, then use Hold, Repair hold or Approve release as shown.";
+// forge/src/index.ts (the validator's catch path).
 const VALIDATOR_CRASH =
   "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
 // forge/ui/src/Panel.tsx:1526-1531 (the lot panel gate line, both branches).
@@ -208,11 +208,10 @@ test("classifyRefusal accepts only the validator's exact errorMessage as a valid
   assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Retry later.`), "other");
   assert.equal(VALIDATOR_REFUSAL_REASONS.length, 6);
   for (const reason of VALIDATOR_REFUSAL_REASONS) {
-    const message = `${VALIDATOR_SENTENCE} ${reason}`;
-    assert.equal(classifyRefusal(message), "validator", reason);
-    assert.equal(classifyRefusal(`Error: ${message}`), "validator", reason);
-    assert.equal(classifyRefusal(`${message} Retry later.`), "other", reason);
-    assert.ok(message.length < 300, `${message.length}: ${reason}`);
+    assert.equal(classifyRefusal(reason), "validator", reason);
+    assert.equal(classifyRefusal(`Error: ${reason}`), "validator", reason);
+    assert.equal(classifyRefusal(`${reason} Retry later.`), "other", reason);
+    assert.ok(reason.length <= 140, `${reason.length}: ${reason}`);
   }
   assert.equal(classifyRefusal(VALIDATOR_CRASH), "validator-error");
   for (const line of PANEL_GATE_LINES) assert.equal(classifyRefusal(line), "other", line);
@@ -220,7 +219,7 @@ test("classifyRefusal accepts only the validator's exact errorMessage as a valid
   for (const line of ROVO_AND_MODULE_LINES) assert.equal(classifyRefusal(line), "other", line);
 });
 
-test("VALIDATOR_REFUSAL_REASONS matches the native refusal tails in containment.ts", async () => {
+test("VALIDATOR_REFUSAL_REASONS matches the native refusal messages in containment.ts", async () => {
   const source = await readFile(new URL("../../forge/src/containment.ts", import.meta.url), "utf8");
   for (const reason of VALIDATOR_REFUSAL_REASONS) {
     assert.ok(source.includes(`"${reason}"`), `containment.ts is missing the quoted literal: ${reason}`);
@@ -229,13 +228,28 @@ test("VALIDATOR_REFUSAL_REASONS matches the native refusal tails in containment.
   assert.ok(start >= 0, "NATIVE_RELEASE_REFUSAL_MESSAGES is declared");
   const end = source.indexOf("} as const;", start);
   assert.ok(end > start, "NATIVE_RELEASE_REFUSAL_MESSAGES is closed");
-  const keys = [...source.slice(start, end).matchAll(/^\s*"([a-z-]+)":/gm)].map((match) => match[1]);
+  const map = source.slice(start, end);
+  const keys = [...map.matchAll(/^\s*"([a-z-]+)":/gm)].map((match) => match[1]);
   assert.ok(keys.includes("unverifiable"), "the map includes unverifiable");
   assert.equal(
     VALIDATOR_REFUSAL_REASONS.length,
     keys.filter((key) => key !== "unverifiable").length,
     "every fixed reason has one mapped context",
   );
+  for (const [key, constant] of [
+    ["awaiting-approval", "AWAITING_APPROVAL_REFUSAL"],
+    ["approval-stale", "STALE_APPROVAL_REFUSAL"],
+    ["human-hold", "HUMAN_HOLD_REQUIRED"],
+    ["other-source", "OTHER_SOURCE_REFUSAL"],
+    ["hold-marker", "HOLD_MARKER_REFUSAL"],
+    ["source-cleared", "SOURCE_CLEARED_REFUSAL"],
+    ["unverifiable", "RELEASE_APPROVAL_REQUIRED"],
+  ]) {
+    assert.ok(map.includes(`"${key}": ${constant},`), `${key} maps directly to ${constant}`);
+  }
+  const base = /export const RELEASE_APPROVAL_REQUIRED =\s*"([^"]+)"/.exec(source)?.[1];
+  assert.equal(base, VALIDATOR_SENTENCE, "the generic refusal matches containment.ts");
+  assert.ok(VALIDATOR_SENTENCE.length <= 140, `${VALIDATOR_SENTENCE.length}: generic refusal`);
 });
 
 test("classifyRefusal allows only a short Jira prefix before the gate sentence", () => {

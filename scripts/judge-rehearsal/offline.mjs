@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import selectors from "./selectors.mjs";
-import { checkCorrectionPreview, parseConsequence, parseVerdictCounts, VALIDATOR_REFUSAL } from "./lib.mjs";
+import { checkCorrectionPreview, parseConsequence, parseVerdictCounts, VALIDATOR_REFUSAL_FORMS } from "./lib.mjs";
+const ANY_VALIDATOR_REFUSAL = new RegExp(VALIDATOR_REFUSAL_FORMS.map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"));
 import { samples } from "./offline-samples.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -255,7 +256,7 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
         await button(page, "Status: Done").waitFor();
         await p(selectors.panel.lotConsequence).filter({ hasText: "Jira status Done." }).waitFor();
       } else {
-        await page.getByRole("alert").filter({ hasText: VALIDATOR_REFUSAL }).waitFor();
+        await page.getByRole("alert").filter({ hasText: ANY_VALIDATOR_REFUSAL }).waitFor();
       }
       assert.equal(transitions.length, count + 1);
       const actual = transitions.at(-1);
