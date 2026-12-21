@@ -4,6 +4,7 @@ import {
   totalsEqual,
   type CorrectionView,
 } from "../../src/reversal.ts";
+import { RELEASE_ESCALATION, reviewGuidance } from "./escalation.ts";
 import { NO_CUSTOMER } from "./impact-record.ts";
 import { number } from "./lookback.ts";
 
@@ -15,12 +16,21 @@ const NAMED = 3;
 /**
  * The evidence the panel shows now: its look-back hash, Lab revision, and the
  * holds whose current hold or approval is for older evidence (gate `stale`),
- * with each hold's generation.
+ * with each hold's generation and whether its lot is already in a release status.
  */
 export interface CurrentEvidence {
   hash: string;
   revision: string;
-  staleHolds: readonly { lotId: string; generation?: string }[];
+  staleHolds: readonly {
+    lotId: string;
+    generation?: string;
+    /** True when the current evidence still flags the lot (flagged readings under review). */
+    flagged: boolean;
+    /** True when a recorded second-person signature covers the older evidence. */
+    signed: boolean;
+    /** True when the lot issue's observed Jira status is a configured release status. */
+    released?: boolean;
+  }[];
 }
 
 export interface DecisionDeltaSummary {
@@ -29,6 +39,8 @@ export interface DecisionDeltaSummary {
   headline: string;
   /** Present only when this correction is the evidence on screen and a lot it made stale is still stale. */
   renew?: string;
+  /** One review message per lot whose matching stale approval is in a release status. */
+  escalation?: string[];
   readings: string[];
   lots: string[];
   approvals: string[];
@@ -137,28 +149,53 @@ export function decisionDelta(
     current !== undefined &&
     current.hash === after.hash &&
     current.revision === after.revision;
+  const currentHolds = onScreen && current ? current.staleHolds : [];
   // Only the approval generation this correction made stale, still stale now.
   const stillStale = onScreen
     ? staleLots.filter((lot) =>
         correction.staleApprovals.some(
           (approval) =>
             approval.lotId === lot &&
-            current.staleHolds.some(
+            currentHolds.some(
               (hold) =>
                 hold.lotId === lot && hold.generation === approval.generation,
             ),
         ),
       )
     : [];
+  // Escalation, renewal and stale hold clearance come from the one review decision.
+  const escalation: string[] = [];
+  const pendingNow: string[] = [];
+  for (const lot of stillStale) {
+    const hold = currentHolds.find(
+      (entry) =>
+        entry.lotId === lot &&
+        correction.staleApprovals.some(
+          (approval) =>
+            approval.lotId === lot && approval.generation === entry.generation,
+        ),
+    );
+    if (!hold) continue;
+    const guidance = reviewGuidance({
+      released: hold.released === true,
+      flagged: hold.flagged,
+      evidence: "stale",
+      signed: hold.signed,
+      approved: false,
+    });
+    if (guidance.escalate) escalation.push(`${lot}: ${RELEASE_ESCALATION}`);
+    else if (guidance.renew) pendingNow.push(lot);
+  }
   const renew =
-    stillStale.length > 0
-      ? `On the evidence shown now, ${stillStale.length === 1 ? `${stillStale[0]}'s hold or approval is` : `the holds or approvals on ${names(stillStale)} are`} still for older evidence: renew the hold and approval before release.`
+    pendingNow.length > 0
+      ? `On the evidence shown now, ${pendingNow.length === 1 ? `${pendingNow[0]}'s hold or approval is` : `the holds or approvals on ${names(pendingNow)} are`} still for older evidence: renew the hold and approval before release.`
       : undefined;
 
   return {
     changed,
     headline,
     ...(renew ? { renew } : {}),
+    ...(escalation.length > 0 ? { escalation } : {}),
     readings: capped(
       correction.changes.map((change) =>
         change.before === undefined
@@ -223,6 +260,16 @@ export function DecisionDelta({
       {summary.renew ? (
         <p className="decision-delta-renew">{summary.renew}</p>
       ) : null}
+      {summary.escalation?.map((message) => (
+        <p
+          key={message}
+          className="advisory decision-delta-escalation"
+          role="note"
+          data-state="released-stale"
+        >
+          {message}
+        </p>
+      ))}
       <dl className="decision-delta-grid">
         {columns.map((column) => (
           <div key={column.title}>

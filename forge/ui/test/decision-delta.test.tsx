@@ -245,7 +245,7 @@ test("the release clause appears only when this correction is the evidence on sc
   const onScreen: CurrentEvidence = {
     hash: after.hash,
     revision: after.revision,
-    staleHolds: [{ lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4" }],
+    staleHolds: [{ lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", flagged: true, signed: true }],
   };
   const cases: { name: string; current?: CurrentEvidence; renew?: string }[] = [
     {
@@ -263,7 +263,7 @@ test("the release clause appears only when this correction is the evidence on sc
       name: "renewed at another evidence point, stale again under a new hold generation",
       current: {
         ...onScreen,
-        staleHolds: [{ lotId: "GP-26Q4", generation: "renewed-hold-2" }],
+        staleHolds: [{ lotId: "GP-26Q4", generation: "renewed-hold-2", flagged: true, signed: true }],
       },
     },
     {
@@ -278,7 +278,7 @@ test("the release clause appears only when this correction is the evidence on sc
       name: "a different lot is stale now",
       current: {
         ...onScreen,
-        staleHolds: [{ lotId: "GP-26Q3", generation: "fixture-hold-GP-26Q3" }],
+        staleHolds: [{ lotId: "GP-26Q3", generation: "fixture-hold-GP-26Q3", flagged: true, signed: true }],
       },
     },
   ];
@@ -627,7 +627,7 @@ test("on a repeated evidence state only the latest card carries the renew line",
   const current: CurrentEvidence = {
     hash: after.hash,
     revision: after.revision,
-    staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation }],
+    staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation, flagged: true, signed: true }],
   };
   // The older card alone would qualify on hash, revision and generation.
   assert.ok(decisionDelta(forward, current).renew);
@@ -654,7 +654,7 @@ test("a correction that leaves only an unapproved hold stale does not claim no d
   const summary = decisionDelta(correction, {
     hash: after.hash,
     revision: after.revision,
-    staleHolds: [{ lotId: "FX-1", generation: "unapproved-hold-1" }],
+    staleHolds: [{ lotId: "FX-1", generation: "unapproved-hold-1", flagged: true, signed: true }],
   });
   assert.equal(
     summary.headline,
@@ -662,4 +662,230 @@ test("a correction that leaves only an unapproved hold stale does not claim no d
   );
   assert.doesNotMatch(summary.headline, /no decision changed/i);
   assert.equal(summary.renew, undefined);
+});
+
+// ---- Post-release correction escalation (calibration summary and attribution) ----
+
+const RELEASE_ESCALATION =
+  "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
+
+test("a released lot whose approval this correction made stale shows the escalation state instead of renewal guidance", () => {
+  const { before, after, changes } = heroSides();
+  const correction = correctionOf(before, after, {
+    changes,
+    staleApprovals: [staleApproval("GP-26Q4", before)],
+  });
+  const onScreen: CurrentEvidence = {
+    hash: after.hash,
+    revision: after.revision,
+    staleHolds: [{ lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true, flagged: true, signed: true }],
+  };
+  const summary = decisionDelta(correction, onScreen);
+  const expected = `GP-26Q4: ${RELEASE_ESCALATION}`;
+  assert.deepEqual(summary.escalation, [expected]);
+  assert.equal(summary.renew, undefined);
+  // The record's own clause stays, whatever the current state.
+  assert.match(
+    summary.headline,
+    /GP-26Q4's approval no longer covers the corrected evidence\.$/,
+  );
+  assert.doesNotMatch(
+    `${summary.headline} ${summary.escalation}`,
+    /[\u2013\u2014]|\brefus|\brecall|\balready shipped\b/i,
+  );
+
+  const view = render(
+    <CorrectionChanges corrections={[correction]} current={onScreen} />,
+  );
+  const delta = summaryOf(view.getByRole("region", { name: "What the correction changed" }));
+  const escalation = delta.querySelector(".decision-delta-escalation") as HTMLElement | null;
+  assert.ok(escalation, "the escalation review state is shown");
+  assert.equal(escalation.textContent, expected);
+  assert.equal(escalation.dataset.state, "released-stale");
+  assert.ok(!delta.querySelector(".decision-delta-renew"));
+  assert.equal(
+    (delta.textContent ?? "").includes("renew the hold and approval before release"),
+    false,
+  );
+});
+
+test("an unreleased stale lot keeps the renewal guidance and gets no escalation state", () => {
+  const { before, after, changes } = heroSides();
+  const correction = correctionOf(before, after, {
+    changes,
+    staleApprovals: [staleApproval("GP-26Q4", before)],
+  });
+  for (const released of [undefined, false] as const) {
+    const onScreen: CurrentEvidence = {
+      hash: after.hash,
+      revision: after.revision,
+      staleHolds: [
+        {
+          lotId: "GP-26Q4",
+          generation: "fixture-hold-GP-26Q4",
+          flagged: true,
+          signed: true,
+          ...(released === undefined ? {} : { released }),
+        },
+      ],
+    };
+    const summary = decisionDelta(correction, onScreen);
+    assert.equal(summary.escalation, undefined);
+    assert.equal(
+      summary.renew,
+      "On the evidence shown now, GP-26Q4's hold or approval is still for older evidence: renew the hold and approval before release.",
+    );
+    const view = render(
+      <CorrectionChanges corrections={[correction]} current={onScreen} />,
+    );
+    const delta = summaryOf(view.getByRole("region", { name: "What the correction changed" }));
+    assert.ok(delta.querySelector(".decision-delta-renew"));
+    assert.ok(!delta.querySelector(".decision-delta-escalation"));
+    cleanup();
+  }
+});
+
+test("a released lot with current valid approval receives no escalation", () => {
+  const { before, after, changes } = heroSides();
+  const correction = correctionOf(before, after, {
+    changes,
+    staleApprovals: [staleApproval("GP-26Q4", before)],
+  });
+  // Renewed approval on the corrected evidence is no longer a stale hold.
+  const renewed: CurrentEvidence = {
+    hash: after.hash,
+    revision: after.revision,
+    staleHolds: [],
+  };
+  const summary = decisionDelta(correction, renewed);
+  assert.equal(summary.escalation, undefined);
+  assert.equal(summary.renew, undefined);
+  // A correction that made no approval stale never escalates, even on a released lot.
+  const quiet = correctionOf(before, after, { changes });
+  const quietSummary = decisionDelta(quiet, {
+    hash: after.hash,
+    revision: after.revision,
+    staleHolds: [{ lotId: "GP-26Q4", generation: "any", released: true, flagged: true, signed: true }],
+  });
+  assert.equal(quietSummary.escalation, undefined);
+  assert.equal(quietSummary.renew, undefined);
+});
+
+test("a stale approval that is not visible in the current view gets no guidance", () => {
+  const { before, after, changes } = heroSides();
+  const correction = correctionOf(before, after, {
+    changes,
+    staleApprovals: [staleApproval("GP-26Q4", before)],
+  });
+  const cases: CurrentEvidence[] = [
+    { hash: after.hash, revision: after.revision, staleHolds: [] },
+    {
+      hash: after.hash,
+      revision: after.revision,
+      staleHolds: [{ lotId: "GP-26Q3", generation: "fixture-hold-GP-26Q4", released: true, flagged: true, signed: true }],
+    },
+  ];
+  for (const current of cases) {
+    const summary = decisionDelta(correction, current);
+    assert.equal(summary.escalation, undefined);
+    assert.equal(summary.renew, undefined);
+    // The record's own facts are unchanged by what the viewer cannot see now.
+    assert.match(summary.headline, /GP-26Q4's approval no longer covers the corrected evidence\.$/);
+  }
+});
+
+test("released and unreleased stale approvals stay independently represented", () => {
+  const { before, after, changes } = heroSides();
+  const correction = correctionOf(before, after, {
+    changes,
+    staleApprovals: [staleApproval("GP-26Q2", before), staleApproval("GP-26Q4", before)],
+  });
+  const mixed: CurrentEvidence = {
+    hash: after.hash,
+    revision: after.revision,
+    staleHolds: [
+      { lotId: "GP-26Q2", generation: "fixture-hold-GP-26Q2", flagged: true, signed: true },
+      { lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true, flagged: true, signed: true },
+    ],
+  };
+  const summary = decisionDelta(correction, mixed);
+  assert.deepEqual(summary.escalation, [`GP-26Q4: ${RELEASE_ESCALATION}`]);
+  assert.equal(
+    summary.renew,
+    "On the evidence shown now, GP-26Q2's hold or approval is still for older evidence: renew the hold and approval before release.",
+  );
+  const both = decisionDelta(correction, {
+    ...mixed,
+    staleHolds: [
+      { lotId: "GP-26Q2", generation: "fixture-hold-GP-26Q2", released: true, flagged: true, signed: true },
+      { lotId: "GP-26Q4", generation: "fixture-hold-GP-26Q4", released: true, flagged: true, signed: true },
+    ],
+  });
+  assert.deepEqual(both.escalation, [
+    `GP-26Q2: ${RELEASE_ESCALATION}`,
+    `GP-26Q4: ${RELEASE_ESCALATION}`,
+  ]);
+  assert.equal(both.renew, undefined);
+  const view = render(<CorrectionChanges corrections={[correction]} current={mixed} />);
+  const delta = summaryOf(view.getByRole("region", { name: "What the correction changed" }));
+  assert.ok(delta.querySelector(".decision-delta-escalation"));
+  assert.ok(delta.querySelector(".decision-delta-renew"));
+});
+
+test("escalation follows the same evidence, lot and approval-generation checks as renewal", () => {
+  const { before, after, changes } = heroSides();
+  const approval = staleApproval("GP-26Q4", before);
+  const correction = correctionOf(before, after, { changes, staleApprovals: [approval] });
+  const base: CurrentEvidence = {
+    hash: after.hash,
+    revision: after.revision,
+    staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation, released: true, flagged: true, signed: true }],
+  };
+  const shown = decisionDelta(correction, base);
+  assert.deepEqual(shown.escalation, [`GP-26Q4: ${RELEASE_ESCALATION}`]);
+  const cases: { name: string; current: CurrentEvidence }[] = [
+    {
+      name: "exact restoration of the approved evidence",
+      current: {
+        hash: before.hash,
+        revision: before.revision,
+        staleHolds: [{ lotId: "GP-26Q4", generation: approval.generation, released: true, flagged: true, signed: true }],
+      },
+    },
+    { name: "same hash at another Lab revision", current: { ...base, revision: "8".repeat(64) } },
+    { name: "a later correction's evidence", current: { ...base, hash: "9".repeat(64) } },
+    { name: "hold replaced on the corrected evidence", current: { ...base, staleHolds: [] } },
+    { name: "renewed approval on the corrected evidence", current: { ...base, staleHolds: [] } },
+    {
+      name: "stale again under an unrelated new hold generation",
+      current: {
+        ...base,
+        staleHolds: [{ lotId: "GP-26Q4", generation: "renewed-hold-2", released: true, flagged: true, signed: true }],
+      },
+    },
+    {
+      name: "a different lot is stale now",
+      current: {
+        ...base,
+        staleHolds: [{ lotId: "GP-26Q3", generation: approval.generation, released: true, flagged: true, signed: true }],
+      },
+    },
+  ];
+  for (const entry of cases) {
+    const summary = decisionDelta(correction, entry.current);
+    assert.equal(summary.escalation, undefined, entry.name);
+    assert.equal(summary.renew, undefined, entry.name);
+  }
+  // After an exact restoration the latest correction made no approval stale.
+  const restored = correctionOf(after, before, {
+    recordedAt: "2026-12-16T09:00:00.000Z",
+    changes: changes.map((change) => ({ ...change, before: change.after, after: change.before! })),
+  });
+  const restoredSummary = decisionDelta(restored, {
+    hash: before.hash,
+    revision: before.revision,
+    staleHolds: [],
+  });
+  assert.equal(restoredSummary.escalation, undefined);
+  assert.equal(restoredSummary.renew, undefined);
 });
