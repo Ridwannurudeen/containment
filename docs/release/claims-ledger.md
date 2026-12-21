@@ -51,13 +51,13 @@ Source documents:
 | 16 to 11 (54 / 4 / 7) on the 14 July preview | `Preview onset (UTC), docs/numbers.md:26, 35-39`; `forge/test/numbers.test.ts` test "every figure in the table is recomputed from the engine"; `forge/test/submission-truth.test.ts` test "14 July preview and saved onset both lower review from 16 to 11" | Matches |
 | 71 measurements, 65 in scope, 49 / 8 / 8, 16 review | `Measurements | 71, docs/numbers.md:33-39`; `forge/test/numbers.test.ts` test "every figure in the table is recomputed from the engine" | Matches |
 | 22 work items in a fresh mass-v3 sample | `22 sample items (18 records and 4 events), docs/w10-second-run.md:22` ("22 sample items (18 records and 4 events)"); `EV-0714-TAG, shared/sample-lab.ts:284-300`; `forge/test/service.test.ts` test "R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds" | Matches |
-| Test counts recorded in release docs | `Spreadsheet oracle (offline asset), docs/release/checklist.md:19` records "forge `npm test` 1441 pass" on 17 Dec 2026 at lane head `039d27b`. That is a historical receipt, not the current count. Measured on 21 December 2026 at commit `d24e363` with the in-repo commands: see "Measured test counts" below | Historical entry only; do not present 1441 as current |
+| Test counts recorded in release docs | `Spreadsheet oracle (offline asset), docs/release/checklist.md:19` records "forge `npm test` 1441 pass" on 17 Dec 2026 at lane head `039d27b`. That is a historical receipt, not the current count. Measured on 21 December 2026 at commit `2d40c06` with the in-repo commands: see "Measured test counts" below | Historical entry only; do not present 1441 as current |
 
-### Measured test counts at commit `d24e363`
+### Measured test counts at commit `2d40c06`
 
-Measured on 21 December 2026 at commit `d24e363` with the in-repo commands below. The applied README records these counts and the runs include the 302-run lifecycle matrix.
+Measured on 21 December 2026 at commit `2d40c06` with the in-repo commands below. The applied README records these counts and the runs include the 302-run lifecycle matrix.
 
-- `forge`: measured with `cd forge && npm test` after `npm run build`: 2,805 tests in 28 suites, 2,805 pass, 0 fail, 0 skipped. Recovery fuzz diagnostic measured in the same run: 305 sequences (38 from empty setup, 262 from a prepared lab, 5 directed claim-insert) across 4 workers, 2,248 operations, 510 injected faults.
+- `forge`: measured with `cd forge && npm test` after `npm run build`: 2,822 tests in 28 suites, 2,822 pass, 0 fail, 0 skipped. Recovery fuzz diagnostic measured in the same run: 305 sequences (38 from empty setup, 262 from a prepared lab, 5 directed claim-insert) across 4 workers, 2,248 operations, 510 injected faults.
 - `forge`: measured with `cd forge && npm run test:lifecycle`: 302 of 302 lifecycle runs, pass 1, fail 0.
 - `bench-bridge`: measured with `cd bench-bridge && npm test`: 20 tests in 4 suites, 20 pass, 0 fail.
 - `node --test scripts/judge-rehearsal/rehearsal.test.mjs`: measured at commit `a7bbe44`: 55 tests, 55 pass, 0 fail.
