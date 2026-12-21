@@ -5,9 +5,6 @@ Lane L6 (evidence). Base commit `beac0dd`; per the lock rules `git merge codex/m
 Pins verified at commit `0a99701`.
 <!-- repin-review:start target=546abe6 -->
 Pins needing review (fix each citation by hand, delete its line, then run node scripts/repin-ledger.mjs):
-- forge/manifest.yml:14-130 "rovo:mcp:" (cited line was edited; check by hand)
-- forge/manifest.yml:51-130 "action:" (cited line was edited; check by hand)
-- forge/manifest.yml:13-139, 187-200, 225-239 "modules:" (pinned text changed; check by hand)
 <!-- repin-review:end -->
 Fix 1 (readme review): blanket release-protection statements are marked UNSUPPORTED and separated from the scripted offline observations; mandatory customer contact is marked UNSUPPORTED; the retired verdict formula is marked UNSUPPORTED; broken citations and overstated receipts are corrected; and the factual additions in `README.md` have their own rows.
 
