@@ -38,13 +38,14 @@ import { createAdminResolver, createIssueUpdated, createLabResolver, createRecon
 import { createAmendmentPreview, type AmendmentComparison } from "../src/amend.ts";
 import { createAgentActions } from "../src/actions.ts";
 import { onsetKey } from "../src/onset-key.ts";
-import type {
-  MappedRecord,
-  ReleaseGuard,
-  EvidencePostClaim,
-  EvidenceRendererInput,
-  EvidenceConfirmer,
-  LotCustomerConflict,
+import {
+  StoragePendingError,
+  type MappedRecord,
+  type ReleaseGuard,
+  type EvidencePostClaim,
+  type EvidenceRendererInput,
+  type EvidenceConfirmer,
+  type LotCustomerConflict,
 } from "../src/database.ts";
 import {
   handoffReceipt,
@@ -2970,6 +2971,43 @@ test("scheduled reconcile runs service work first, then pending release guards, 
     /persistent guard failure/,
   );
   assert.deepEqual(order, ["service", "guards", "sweep"]);
+});
+
+test("reconcile swallows a pending cases storage preparation and rethrows a real cases preparation error", async () => {
+  const make = (preparationError: unknown) => {
+    const prepared: string[] = [];
+    const reconcile = createReconcile({
+      appContext: () => ({}) as never,
+      db: {
+        ensureSchema: async (feature?: string) => {
+          if (feature === "cases") throw new StoragePendingError("cases schema pending");
+        },
+        getReleaseSweepRecord: async () => ({
+          verifiedSince: new Date().toISOString(),
+          state: { cursor: "", confirmed: {}, flagged: {} },
+        }),
+        listReleaseSweepIds: async () => [],
+      } as never,
+      prepareStorage: async (feature) => {
+        prepared.push(feature);
+        throw preparationError;
+      },
+      containment: { reconcileReleases: async () => {} },
+      jira: {} as never,
+      service: { reconcile: async () => {} },
+      labPath: () => "/lab",
+    });
+    return { reconcile, prepared };
+  };
+  const pending = make(new StoragePendingError("cases schema still pending"));
+  assert.deepEqual(await pending.reconcile({}, { cloudId: SITE }), { statusCode: 204 });
+  assert.deepEqual(pending.prepared, ["cases"]);
+  const real = make(new Error("cases storage failed"));
+  await assert.rejects(
+    real.reconcile({}, { cloudId: SITE }),
+    /cases storage failed/,
+  );
+  assert.deepEqual(real.prepared, ["cases"]);
 });
 
 test("reconcile rotates the starting calibration on each tick so slow ones do not starve later ones", async (context) => {

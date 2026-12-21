@@ -26,7 +26,7 @@ const RELEASE_SWEEP_SCAN_LIMIT = 100;
  */
 export const RELEASE_ENTRY_SKEW_MS = 120_000;
 
-/** Confirmed release entries are rechecked at most this often, never every pass. */
+/** Confirmed and flagged release entries are rechecked at most this often, never every pass. */
 export const CONFIRMED_RECHECK_MS = 60 * 60 * 1000;
 
 /**
@@ -73,18 +73,24 @@ function rateLimited(error: unknown): boolean {
  * otherwise it is flagged for review. A read error, SQL error or other throw
  * skips that lot for this run without any Jira write, and the failure is
  * rethrown after the run's state is saved. Flagged and confirmed lots are not
- * re-read every pass: confirmed entries are rechecked hourly at most, and a
- * real status change into a release status clears the lot's decision.
+ * re-read every pass: entries are rechecked hourly at most, and a real status
+ * change into a release status clears the lot's decision.
  */
 export async function sweepReleasedLots(dependencies: {
   db: ReleaseSweepStore;
   jira: ReleaseSweepJira;
   site: string;
   now?: () => number;
+  started?: number;
 }): Promise<void> {
   const { db, jira, site } = dependencies;
   const now = dependencies.now ?? Date.now;
-  const deadline = now() + RELEASE_SWEEP_BUDGET_MS;
+  const current = now();
+  const deadline = Math.min(
+    current + RELEASE_SWEEP_BUDGET_MS,
+    (dependencies.started ?? current) + 20_000,
+  );
+  if (deadline - current < 2_000) return;
   const record = await db.getReleaseSweepRecord(site);
   let verifiedSince = record.verifiedSince;
   let settings: SiteSettings | undefined;
@@ -119,6 +125,7 @@ export async function sweepReleasedLots(dependencies: {
     if (!issue.fields.labels.includes(RELEASE_REVIEW_LABEL))
       await jira.addLabel(id, RELEASE_REVIEW_LABEL);
     state.flagged[id] = { enteredAt, decidedAt: now() };
+    delete state.confirmed[id];
     decisionsChanged = true;
   };
 
@@ -140,38 +147,57 @@ export async function sweepReleasedLots(dependencies: {
       await raiseReviewFlag(issue, now());
       return;
     }
+    if (state.confirmed[id]?.enteredAt === enteredAt) {
+      state.confirmed[id] = { enteredAt, decidedAt: now() };
+      decisionsChanged = true;
+      return;
+    }
+    if (state.flagged[id]?.enteredAt === enteredAt) {
+      state.flagged[id] = { enteredAt, decidedAt: now() };
+      decisionsChanged = true;
+      return;
+    }
     if (enteredAt < verifiedSinceMs) {
       state.confirmed[id] = { enteredAt, decidedAt: now() };
+      delete state.flagged[id];
       decisionsChanged = true;
       return;
     }
     const lotState = await db.getContainment(site, id);
     const candidate = lotState?.verifiedRelease;
+    const recordedAt = candidate ? Date.parse(candidate.at) : NaN;
+    const entryBound =
+      typeof candidate?.enteredAt === "number" &&
+      Number.isFinite(candidate.enteredAt);
     const preliminary =
       !!candidate &&
-      candidate.generation === (lotState?.hold?.generation ?? "") &&
-      Math.abs(
-        (typeof candidate.enteredAt === "number" &&
-        Number.isFinite(candidate.enteredAt)
-          ? candidate.enteredAt
-          : Date.parse(candidate.at)) - enteredAt,
-      ) <= RELEASE_ENTRY_SKEW_MS &&
-      Number.isFinite(Date.parse(candidate.at));
+      Number.isFinite(recordedAt) &&
+      (entryBound
+        ? candidate!.enteredAt === enteredAt
+        : candidate!.generation === (lotState?.hold?.generation ?? "") &&
+          Math.abs(recordedAt - enteredAt) <= RELEASE_ENTRY_SKEW_MS);
     if (preliminary) {
-      const markRow = await db.getContainment(site, evidenceRevisionKey());
-      const revisions =
-        markRow?.evidenceRevisions?.length
-          ? markRow.evidenceRevisions
-          : markRow?.evidenceRevision
-            ? [markRow.evidenceRevision]
-            : [];
-      const entryBound = typeof candidate!.enteredAt === "number";
       let bound = true;
       if (!entryBound) {
-        const recordedAt = Date.parse(candidate!.at);
+        const markRow = await db.getContainment(site, evidenceRevisionKey());
+        const revisions =
+          markRow?.evidenceRevisions?.length
+            ? markRow.evidenceRevisions
+            : markRow?.evidenceRevision
+              ? [markRow.evidenceRevision]
+              : [];
         const from = recordedAt - RELEASE_ENTRY_SKEW_MS;
         const to = enteredAt + RELEASE_ENTRY_SKEW_MS;
-        for (const mark of revisions) {
+        let start = 0;
+        for (let i = revisions.length - 1; i >= 0; i--)
+          if (
+            revisions[i]?.revision === candidate!.revision &&
+            Date.parse(revisions[i]!.at) <= recordedAt
+          ) {
+            start = i + 1;
+            break;
+          }
+        for (const mark of revisions.slice(start)) {
           if (
             !mark ||
             typeof mark.revision !== "string" ||
@@ -203,6 +229,7 @@ export async function sweepReleasedLots(dependencies: {
       }
       if (bound) {
         state.confirmed[id] = { enteredAt, decidedAt: now() };
+        delete state.flagged[id];
         decisionsChanged = true;
         return;
       }
@@ -230,9 +257,10 @@ export async function sweepReleasedLots(dependencies: {
           break outer;
         }
         const confirmed = state.confirmed[id];
+        const flagged = state.flagged[id];
         if (
-          state.flagged[id] ||
-          (confirmed && now() - confirmed.decidedAt < CONFIRMED_RECHECK_MS)
+          (confirmed && now() - confirmed.decidedAt < CONFIRMED_RECHECK_MS) ||
+          (flagged && now() - flagged.decidedAt < CONFIRMED_RECHECK_MS)
         ) {
           state.cursor = id;
           continue;

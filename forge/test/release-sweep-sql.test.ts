@@ -137,6 +137,7 @@ async function seeded(options: { status?: "Held" | "Done"; count?: number } = {}
   }
   await db.putVerifiedSinceOnce(SITE, new Date(Date.now() - 3_600_000).toISOString());
   const status = options.status ?? "Held";
+  const entryAt = Date.now() + 60_000;
   const calls = { issue: 0, previous: 0, comment: 0, label: 0 };
   const labels = new Map<string, string[]>(ids.map((id) => [id, ["asfound-sample-v1"]]));
   const jira = {
@@ -159,7 +160,7 @@ async function seeded(options: { status?: "Held" | "Done"; count?: number } = {}
     },
     async previousStatusChange() {
       calls.previous += 1;
-      return { from: "41", at: Date.now() + 60_000 };
+      return { from: "41", at: entryAt };
     },
     async findComment() {
       return undefined;
@@ -173,7 +174,7 @@ async function seeded(options: { status?: "Held" | "Done"; count?: number } = {}
       labels.get(id)?.push(label);
     },
   } as unknown as ReleaseSweepJira;
-  return { adapter, db, jira, ids, calls, labels };
+  return { adapter, db, jira, ids, calls, labels, entryAt };
 }
 
 test("an idle sweep run makes 2 SQL statements when lots are already confirmed or flagged", async () => {
@@ -219,4 +220,48 @@ test("a sweep run with 5 unconfirmed released lots makes 9 SQL statements and fl
   await sweepReleasedLots({ db: f.db, jira: f.jira, site: SITE });
   assert.ok(f.adapter.statements - before <= 3, "a repeat run is idle");
   assert.equal(f.calls.comment, 5, "no duplicate review comments");
+});
+
+test("an hourly recheck of 5 confirmed lots aged 2 h makes at most 4 SQL statements", async () => {
+  const f = await seeded({ status: "Done" });
+  const record = await f.db.getReleaseSweepRecord(SITE);
+  for (const id of f.ids) {
+    record.state.confirmed[id] = {
+      enteredAt: f.entryAt,
+      decidedAt: Date.now() - 2 * 60 * 60 * 1000,
+    };
+  }
+  await f.db.putReleaseSweepState(SITE, record.state);
+  f.adapter.statements = 0;
+  const beforeIssues = f.calls.issue;
+  await sweepReleasedLots({ db: f.db, jira: f.jira, site: SITE });
+  assert.ok(f.adapter.statements <= 4, `statements ${f.adapter.statements}`);
+  assert.equal(f.calls.issue - beforeIssues, 5, "each confirmed lot is rechecked once");
+  assert.equal(f.calls.comment + f.calls.label, 0);
+});
+
+test("60 confirmed released lots aged 2 h keep every sweep run at 4 SQL statements or fewer", async () => {
+  const f = await seeded({ status: "Done", count: 60 });
+  const record = await f.db.getReleaseSweepRecord(SITE);
+  for (const id of f.ids) {
+    record.state.confirmed[id] = {
+      enteredAt: f.entryAt,
+      decidedAt: Date.now() - 2 * 60 * 60 * 1000,
+    };
+  }
+  await f.db.putReleaseSweepState(SITE, record.state);
+  for (let run = 1; run <= 15; run++) {
+    f.adapter.statements = 0;
+    const beforeIssues = f.calls.issue;
+    await sweepReleasedLots({ db: f.db, jira: f.jira, site: SITE });
+    assert.ok(
+      f.adapter.statements <= 4,
+      `run ${run} made ${f.adapter.statements} statements`,
+    );
+    assert.ok(
+      f.calls.issue - beforeIssues <= 5,
+      `run ${run} rechecked ${f.calls.issue - beforeIssues} lots`,
+    );
+  }
+  assert.equal(f.calls.comment + f.calls.label, 0);
 });

@@ -28,7 +28,12 @@ import {
   createIssueUpdated,
   createReconcile,
 } from "../src/index.ts";
-import { RELEASE_SWEEP_LIMIT } from "../src/release-sweep.ts";
+import {
+  CONFIRMED_RECHECK_MS,
+  RELEASE_SWEEP_LIMIT,
+  sweepReleasedLots,
+  type ReleaseSweepJira,
+} from "../src/release-sweep.ts";
 import {
   sampleRecords,
   type PanelSnapshot,
@@ -381,6 +386,10 @@ function fixture(
         issue.properties = { ...issue.properties, [name]: body };
         return response(undefined, 204);
       }
+      if (options.method === "DELETE") {
+        if (issue.properties) delete issue.properties[name as keyof NonNullable<JiraIssue["properties"]>];
+        return response(undefined, 204);
+      }
       if (options.method === "GET")
         return response({ key: name, value: issue.properties?.[name as keyof typeof issue.properties] });
     }
@@ -692,6 +701,40 @@ async function validHold(
   await f.service.sign(SITE, f.failure.issueId, lot.id, f.report.hash, SIGNER);
 }
 
+async function clearStaleHoldForLot(f: ReturnType<typeof fixture>) {
+  // The source no longer flags the lot on the current evidence.
+  const report = f.panel.report!;
+  f.panel.report = {
+    ...report,
+    held: report.held.filter((id) => id !== f.lot.id),
+    customers: report.customers.map((customer) => ({
+      ...customer,
+      lots: customer.lots.filter((id) => id !== f.lot.id),
+    })),
+  };
+  return f.service.clearStaleHold(
+    SITE,
+    f.lot.issueId!,
+    f.failure.issueId!,
+    HOLDER,
+    async () => {},
+    {
+      async verifySnapshot() {},
+      readIssue: (id: string) => f.jira.issue(id),
+    },
+  );
+}
+
+function ageDecision(
+  f: ReturnType<typeof fixture>,
+  kind: "confirmed" | "flagged",
+  issueId: string,
+) {
+  const decision = f.sweepState()[kind][issueId];
+  assert.ok(decision, `the lot has a ${kind} decision`);
+  decision.decidedAt = Date.now() - CONFIRMED_RECHECK_MS - 1;
+}
+
 test("the first run writes asfound-verified-since once and later runs leave it unchanged", async () => {
   const f = fixture({ verifiedSince: null });
   assert.equal(f.verifiedSince(), undefined);
@@ -879,6 +922,298 @@ test("the issue-update guard records an entry-bound verifiedRelease when it allo
   assert.equal(issue.fields.status.name, "Done");
   assert.deepEqual(writesSince(f, before), []);
   assert.equal(issue.fields.labels.includes(REVIEW_LABEL), false);
+});
+
+test("H1: a checked validator release is not flagged after its hold is cleared or replaced", async () => {
+  for (const change of ["cleared", "replaced"] as const) {
+    const f = fixture();
+    await validHold(f);
+    const issue = f.issues.get(f.lot.issueId!)!;
+    assert.equal(
+      await f.service.validateRelease(SITE, issue.id, "Done", undefined, "42"),
+      true,
+    );
+    const verified = verifiedReleaseOf(f, issue.id)!;
+    f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+    f.commitStatus(issue.id, "42", "Done", Date.parse(verified.at) + 500);
+    await f.reconcile({}, { cloudId: SITE });
+    assert.ok(f.sweepState().confirmed[issue.id], "the checked release was confirmed");
+    if (change === "cleared") {
+      assert.deepEqual(await clearStaleHoldForLot(f), {
+        lotId: f.lot.id,
+        held: false,
+      });
+      assert.equal(f.states.get(issue.id)?.hold, undefined, "the hold was cleared");
+    } else {
+      const state = f.states.get(issue.id)!;
+      // Clear stale hold promotes another hold with a different generation.
+      state.hold!.generation = "promoted-generation";
+      await f.db.putContainment(SITE, state);
+      assert.equal(f.states.get(issue.id)?.hold?.generation, "promoted-generation");
+    }
+    assert.ok(verifiedReleaseOf(f, issue.id), "verifiedRelease is kept");
+    ageDecision(f, "confirmed", issue.id);
+    const before = f.calls.length;
+    await f.reconcile({}, { cloudId: SITE });
+    assert.equal(issue.fields.status.name, "Done");
+    assert.deepEqual(writesSince(f, before), [], change);
+    assert.equal(issue.fields.labels.includes(REVIEW_LABEL), false, change);
+    assert.equal(f.reviewComments(issue.id).length, 0, change);
+  }
+});
+
+test("H1: a checked guard-bound release is not flagged after Clear stale hold", async () => {
+  const f = fixture();
+  await validHold(f);
+  const issue = f.issues.get(f.lot.issueId!)!;
+  const entry = Date.now() + 30_000;
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  f.commitStatus(issue.id, "42", "Done", entry);
+  await f.issueUpdated(eventFor(issue), { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Done");
+  assert.equal(verifiedReleaseOf(f, issue.id)?.enteredAt, entry);
+  await f.reconcile({}, { cloudId: SITE });
+  assert.ok(f.sweepState().confirmed[issue.id], "the checked release was confirmed");
+  assert.deepEqual(await clearStaleHoldForLot(f), {
+    lotId: f.lot.id,
+    held: false,
+  });
+  assert.equal(f.states.get(issue.id)?.hold, undefined, "the hold was cleared");
+  ageDecision(f, "confirmed", issue.id);
+  const before = f.calls.length;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Done");
+  assert.deepEqual(writesSince(f, before), []);
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), false);
+  assert.equal(f.reviewComments(issue.id).length, 0);
+});
+
+test("H1: a guard-bound release whose hold is cleared before the first sweep visit is confirmed", async () => {
+  const f = fixture();
+  await validHold(f);
+  const issue = f.issues.get(f.lot.issueId!)!;
+  const entry = Date.now() + 30_000;
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  f.commitStatus(issue.id, "42", "Done", entry);
+  await f.issueUpdated(eventFor(issue), { cloudId: SITE });
+  assert.equal(f.sweepState().confirmed[issue.id], undefined, "the sweep has not visited yet");
+  assert.deepEqual(await clearStaleHoldForLot(f), {
+    lotId: f.lot.id,
+    held: false,
+  });
+  assert.equal(f.states.get(issue.id)?.hold, undefined, "the hold was cleared");
+  const before = f.calls.length;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Done");
+  assert.deepEqual(writesSince(f, before), []);
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), false);
+  assert.equal(f.reviewComments(issue.id).length, 0);
+  assert.equal(f.sweepState().confirmed[issue.id]?.enteredAt, entry);
+});
+
+test("M2: superseded revision marks from before the verified revision do not flag a checked release", async () => {
+  const f = fixture();
+  const nowMs = Date.now();
+  await f.setRevision("a".repeat(64), nowMs - 100_000);
+  await f.setRevision("b".repeat(64), nowMs - 50_000);
+  await validHold(f);
+  const issue = f.issues.get(f.lot.issueId!)!;
+  assert.equal(
+    await f.service.validateRelease(SITE, issue.id, "Done", undefined, "42"),
+    true,
+  );
+  const verified = verifiedReleaseOf(f, issue.id)!;
+  assert.equal(verified.revision, "b".repeat(64));
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  f.commitStatus(issue.id, "42", "Done", Date.parse(verified.at) + 500);
+  const before = f.calls.length;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Done");
+  assert.deepEqual(writesSince(f, before), []);
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), false);
+  assert.equal(f.reviewComments(issue.id).length, 0);
+  assert.equal(f.sweepState().confirmed[issue.id]?.enteredAt, Date.parse(verified.at) + 500);
+});
+
+test("M5: a flagged lot is rechecked hourly and a new release entry after the label was removed is flagged again", async () => {
+  const f = fixture();
+  await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  const issue = f.issues.get(f.lot.issueId!)!;
+  const entry1 = f.historyClock();
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  f.commitStatus(issue.id, "42", "Done", entry1);
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), true);
+  assert.equal(f.sweepState().flagged[issue.id]?.enteredAt, entry1);
+  assert.equal(f.reviewComments(issue.id).length, 1);
+
+  // The hourly recheck with the same entry costs Jira reads only and keeps the flag.
+  ageDecision(f, "flagged", issue.id);
+  const aged = f.sweepState().flagged[issue.id]!.decidedAt;
+  const before = f.calls.length;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.deepEqual(writesSince(f, before), []);
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), true);
+  assert.equal(f.reviewComments(issue.id).length, 1);
+  assert.ok(
+    f.sweepState().flagged[issue.id]!.decidedAt > aged,
+    "the recheck refreshed the decision time",
+  );
+
+  // A person removes the label; later a new release entry through a lost event is flagged again.
+  issue.fields.labels = issue.fields.labels.filter((label) => label !== REVIEW_LABEL);
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), false);
+  f.commitStatus(issue.id, "41", "Held", entry1 + 1_000);
+  const entry2 = entry1 + 2_000;
+  f.commitStatus(issue.id, "42", "Done", entry2);
+  ageDecision(f, "flagged", issue.id);
+  const second = f.calls.length;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Done");
+  assert.equal(transitionPosts(f, issue.id, second).length, 0);
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), true);
+  assert.equal(f.sweepState().flagged[issue.id]?.enteredAt, entry2);
+  assert.equal(f.reviewComments(issue.id).length, 1);
+});
+
+test("M4: the sweep returns before any read under 2 s left and caps its slice at 20 s from started", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    const make = (
+      onRecord: () => void = () => {},
+      onIds: () => void = () => {},
+    ) => {
+      const reads: string[] = [];
+      const db = {
+        async getReleaseSweepRecord() {
+          reads.push("record");
+          onRecord();
+          return {
+            verifiedSince: new Date().toISOString(),
+            state: emptySweepState(),
+          };
+        },
+        async getSettings() {
+          reads.push("settings");
+          return undefined;
+        },
+        async putVerifiedSinceOnce() {
+          reads.push("verified");
+          return "";
+        },
+        async listReleaseSweepIds() {
+          reads.push("ids");
+          onIds();
+          return ["30001"];
+        },
+        async getContainment() {
+          reads.push("containment");
+          return undefined;
+        },
+        async putReleaseSweepState() {
+          reads.push("state");
+        },
+        async listCorrectionRows() {
+          reads.push("corrections");
+          return [];
+        },
+      };
+      const jira = {
+        async issue() {
+          reads.push("issue");
+          throw new Error("unexpected Jira read");
+        },
+        async previousStatusChange() {
+          reads.push("previous");
+          return undefined;
+        },
+        async findComment() {
+          reads.push("findComment");
+          return undefined;
+        },
+        async comment() {
+          reads.push("comment");
+          return "1";
+        },
+        async addLabel() {
+          reads.push("label");
+        },
+      } as unknown as ReleaseSweepJira;
+      return { db: db as never, jira, reads };
+    };
+    const early = make();
+    await sweepReleasedLots({
+      db: early.db,
+      jira: early.jira,
+      site: SITE,
+      started: Date.now() - 19_000,
+    });
+    assert.deepEqual(early.reads, [], "no read when 1 s remains");
+    const edge = make();
+    await sweepReleasedLots({
+      db: edge.db,
+      jira: edge.jira,
+      site: SITE,
+      started: Date.now() - 18_000,
+    });
+    assert.deepEqual(edge.reads, ["record", "ids", "settings"], "2 s left still reads");
+    const capped = make(
+      () => context.mock.timers.tick(4_000),
+      () => context.mock.timers.tick(2_500),
+    );
+    await sweepReleasedLots({
+      db: capped.db,
+      jira: capped.jira,
+      site: SITE,
+      started: Date.now() - 14_000,
+    });
+    assert.deepEqual(
+      capped.reads,
+      ["record", "ids"],
+      "the 20 s cap stops the run before examining a lot",
+    );
+  } finally {
+    context.mock.timers.reset();
+  }
+});
+
+test("M4: scheduled reconcile passes its start time to the sweep", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    let sweepReads = 0;
+    const reconcile = createReconcile({
+      appContext: () => ({}) as never,
+      db: {
+        async ensureSchema() {},
+        async getReleaseSweepRecord() {
+          sweepReads += 1;
+          return { state: emptySweepState() };
+        },
+      } as never,
+      prepareStorage: async () => {},
+      containment: { reconcileReleases: async () => {} },
+      jira: {} as never,
+      service: {
+        async reconcile() {
+          context.mock.timers.tick(19_000);
+        },
+      },
+      labPath: () => "/lab",
+    });
+    assert.deepEqual(
+      await reconcile({}, { cloudId: SITE }),
+      { statusCode: 204 },
+    );
+    assert.equal(sweepReads, 0, "the sweep skipped its read with 1 s left");
+  } finally {
+    context.mock.timers.reset();
+  }
 });
 
 test("H5: a bypass followed by a later evidence save is flagged for human review without moving the lot", async () => {

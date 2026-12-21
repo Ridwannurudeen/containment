@@ -1830,6 +1830,7 @@ export function createReconcile(dependencies: {
         db: dependencies.db,
         jira: dependencies.jira,
         site,
+        started,
       });
     } catch (error: unknown) {
       failures.push(error);
@@ -1842,7 +1843,7 @@ export function createReconcile(dependencies: {
       try {
         await dependencies.prepareStorage("cases");
       } catch (preparationError: unknown) {
-        if (preparationError instanceof StoragePendingError) throw preparationError;
+        if (!(preparationError instanceof StoragePendingError)) throw preparationError;
       }
     }
     return { statusCode: 204 };
