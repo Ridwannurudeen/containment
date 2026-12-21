@@ -853,7 +853,12 @@ type Notebook = Pick<
   Partial<
     Pick<
       Database,
-      "getSampleEvents" | "putSampleEvents" | "getContainment" | "putContainment"
+      | "getSampleEvents"
+      | "putSampleEvents"
+      | "getContainment"
+      | "putContainment"
+      | "reconcileProbe"
+      | "saveReconcileStamp"
     >
   >;
 
@@ -4201,6 +4206,17 @@ export class LabService {
     background = false,
     started = Date.now(),
   ): Promise<LookBackReport | undefined> {
+    return this.runWork(site, issueId, verifySnapshot, background, started);
+  }
+
+  private async runWork(
+    site: string,
+    issueId: string,
+    verifySnapshot: ((value: LabSnapshot) => Promise<void>) | undefined,
+    background: boolean,
+    started: number,
+    outcome?: { leaseBusy: boolean },
+  ): Promise<LookBackReport | undefined> {
     const owner = randomUUID();
     const waitMs = background ? 0 : userLeaseWaitMs(started, this.leaseWaitMs);
     // Background triggers take no lease and give up quietly; a later reconcile converges.
@@ -4225,7 +4241,10 @@ export class LabService {
         waitMs,
       ))
     ) {
-      if (background) return undefined;
+      if (background) {
+        if (outcome) outcome.leaseBusy = true;
+        return undefined;
+      }
       throw appError(APP_ERROR_CODE,
         "Lab setup or another look-back is running; retry shortly.",
       );
@@ -4413,7 +4432,8 @@ export class LabService {
           for (const duplicate of entries.slice(1))
             await this.jira.removeEvidenceComment(issueId, duplicate.id);
         commentId = preserveOriginals ? claim?.commentId ?? primary.id : primary.id;
-        await this.db.acknowledgeEvidencePost(site, issueId, hash, commentId);
+        if (!claim || claim.owner === "legacy" || claim.commentId !== commentId)
+          await this.db.acknowledgeEvidencePost(site, issueId, hash, commentId);
       } else {
         // Invisible acknowledged comments and unknown POSTs never permit a create.
         if (claim) {
@@ -4484,21 +4504,97 @@ export class LabService {
       (entry): entry is MappedRecord & { issueId: string } =>
         entry.record.kind === "calibration" && Boolean(entry.issueId),
     );
-    const offset =
-      calibrations.length === 0
-        ? 0
-        : Math.floor(started / RECONCILE_ROTATE_MS) % calibrations.length;
+    if (!calibrations.length) return;
+    const probe = this.db.reconcileProbe?.bind(this.db);
+    const saveStamp = this.db.saveReconcileStamp?.bind(this.db);
+    if (!probe || !saveStamp) {
+      await this.reconcileCalibrations(site, calibrations, started, false);
+      return;
+    }
+    if (Date.now() - started > RECONCILE_BUDGET_MS) return;
+    const issueIds = [
+      ...new Set(records.flatMap((entry) => (entry.issueId ? [entry.issueId] : []))),
+    ].sort();
+    const calibrationIssueIds = [
+      ...new Set(calibrations.map((entry) => entry.issueId)),
+    ].sort();
+    const state = await probe(site);
+    const stored = state.stamp;
+    if (
+      stored !== undefined &&
+      stored.length === 128 &&
+      stored.slice(0, 64) === state.fingerprint
+    ) {
+      const jira = await this.reconcileJiraStamp(
+        issueIds,
+        calibrationIssueIds,
+      );
+      if (jira !== undefined && stored.slice(64) === jira) return;
+    }
+    // Invalidate first so an interrupted or partial tick retries next time.
+    if (stored !== undefined) await saveStamp(site, null);
+    if (!(await this.reconcileCalibrations(site, calibrations, started, true))) return;
+    const after = await probe(site);
+    const jira = await this.reconcileJiraStamp(
+      after.issueIds,
+      after.calibrationIssueIds,
+    );
+    if (jira !== undefined) await saveStamp(site, after.fingerprint + jira);
+  }
+
+  /**
+   * Hash of every Jira value the calibration reconcile reads. Undefined when
+   * any read fails, so the caller falls back to the full reconcile.
+   */
+  private async reconcileJiraStamp(
+    issueIds: readonly string[],
+    calibrationIssueIds: readonly string[],
+  ): Promise<string | undefined> {
+    try {
+      const [issues, comments] = await Promise.all([
+        Promise.all(
+          issueIds.map(async (id) => [id, await this.jira.issue(id)] as const),
+        ),
+        Promise.all(
+          calibrationIssueIds.map(
+            async (id) => [id, await this.jira.evidenceComments(id)] as const,
+          ),
+        ),
+      ]);
+      return createHash("sha256")
+        .update(canonical({ issues, comments }))
+        .digest("hex");
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async reconcileCalibrations(
+    site: string,
+    calibrations: readonly (MappedRecord & { issueId: string })[],
+    started: number,
+    tracked: boolean,
+  ): Promise<boolean> {
+    const offset = Math.floor(started / RECONCILE_ROTATE_MS) % calibrations.length;
     const failures: unknown[] = [];
+    const outcome = tracked ? { leaseBusy: false } : undefined;
+    let complete = true;
     for (let index = 0; index < calibrations.length; index++) {
-      if (Date.now() - started > RECONCILE_BUDGET_MS) break;
+      if (Date.now() - started > RECONCILE_BUDGET_MS) {
+        complete = false;
+        break;
+      }
       const entry = calibrations[(offset + index) % calibrations.length];
       try {
-        await this.run(site, entry.issueId, undefined, true);
+        if (outcome)
+          await this.runWork(site, entry.issueId, undefined, true, Date.now(), outcome);
+        else await this.run(site, entry.issueId, undefined, true);
       } catch (error) {
         failures.push(error);
       }
     }
     if (failures.length) throw failures[0];
+    return complete && !outcome?.leaseBusy;
   }
 }
 

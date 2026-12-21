@@ -723,7 +723,7 @@ type Store = Pick<
   | "queueReleaseGuard"
   | "listReleaseGuards"
   | "completeReleaseGuard"
-> & Partial<Pick<Database, "getRun" | "getCaseReviewTarget" | "getImportedCase" | "hasNativeLot" | "hasCaseReviewHistory" | "hasUnresolvedCaseReview">>;
+> & Partial<Pick<Database, "getRun" | "getCaseReviewTarget" | "getImportedCase" | "hasNativeLot" | "hasCaseReviewHistory" | "hasUnresolvedCaseReview" | "reconcileReleaseWork">>;
 type Authorize = (
   issueId: string,
   action: "edit" | "transition" | "link",
@@ -2709,13 +2709,18 @@ export class ContainmentService {
     }, 300, 0);
   }
 
-  /** Re-runs every pending revert guard; the first failure is rethrown. */
+  /**
+   * Re-runs every pending revert guard; the first failure is rethrown.
+   * Returns whether another reconcile source (mapped calibrations) still has
+   * work when the store can answer in one probe, otherwise undefined.
+   */
   async reconcileReleases(
     site: string,
     labPath: (projectKey: string) => string,
-  ): Promise<void> {
+  ): Promise<boolean | undefined> {
+    const work = await this.db.reconcileReleaseWork?.(site);
     const failures: unknown[] = [];
-    for (const guard of await this.db.listReleaseGuards(site)) {
+    for (const guard of work?.guards ?? await this.db.listReleaseGuards(site)) {
       try {
         await this.revertRelease(
           site,
@@ -2731,6 +2736,7 @@ export class ContainmentService {
       }
     }
     if (failures.length) throw failures[0];
+    return work?.otherWork;
   }
 
   private async settleRelease(

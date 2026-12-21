@@ -78,11 +78,22 @@ export interface ReleaseGuard {
 // Non-numeric containment keys cannot collide with Jira lot issue IDs.
 const RELEASE_GUARD_PREFIX = "release-guard:";
 const FRESH_SPACE_CLAIM = "space-create:v1";
+const RECONCILE_STAMP = "reconcile-stamp:v1";
 
 function legacyReleaseGuardKey(issueId: string, changeId: string): string {
   return (
     RELEASE_GUARD_PREFIX +
     createHash("sha256").update(JSON.stringify([issueId, changeId])).digest("hex")
+  );
+}
+
+function validPrivacyAccount(account: string | undefined): account is string {
+  return (
+    !!account &&
+    account !== "unknown" &&
+    account !== "asfound-fixture-technician" &&
+    account !== "asfound-erased-holder" &&
+    /^[A-Za-z0-9:-]{1,128}$/.test(account)
   );
 }
 
@@ -844,6 +855,8 @@ export class Database {
     private readonly options: {
       deferSchema?: boolean;
       invocationId?: () => string;
+      /** The long-lived invocation database can trust the schema version row on warm invocations. */
+      fastSchema?: boolean;
     } = {},
   ) {}
 
@@ -910,6 +923,13 @@ export class Database {
   }
 
   private async requirePreparedSchema(feature: SchemaFeature): Promise<void> {
+    if (this.options.fastSchema) {
+      try {
+        if (await this.schemaVersionReady(feature)) return;
+      } catch (error: unknown) {
+        if (!missingTable(error)) throw error;
+      }
+    }
     let remaining = MIGRATIONS.length;
     try {
       const { rows } = await this.adapter.execute(
@@ -1625,6 +1645,189 @@ export class Database {
     }
   }
 
+  /**
+   * Pending release guards together with whether the calibration reconcile
+   * has any row to inspect, in one statement.
+   */
+  async reconcileReleaseWork(site: string): Promise<{
+    guards: ReleaseGuard[];
+    otherWork: boolean;
+  }> {
+    const rows = await this.rows<{
+      kind: number | string;
+      issue_id: string | null;
+      change_id: string | null;
+      from_status: string | null;
+    }>(
+      `SELECT 0 AS kind, issue_id, change_id, from_status FROM asfound_release_guards WHERE site_id = ?
+       UNION ALL
+       SELECT 1 AS kind, NULL AS issue_id, NULL AS change_id, state_json AS from_status FROM asfound_containment WHERE site_id = ? AND lot_issue_id LIKE ?
+       UNION ALL
+       SELECT 2 AS kind, NULL AS issue_id, NULL AS change_id, NULL AS from_status WHERE EXISTS (
+         SELECT 1 FROM asfound_records WHERE site_id = ? AND record_kind = 'calibration' AND issue_id IS NOT NULL AND issue_id <> ''
+       )`,
+      [site, site, `${RELEASE_GUARD_PREFIX}%`, site],
+    );
+    const guards: ReleaseGuard[] = [];
+    let otherWork = false;
+    for (const row of rows) {
+      const kind = Number(row.kind);
+      if (kind === 0)
+        guards.push({
+          issueId: String(row.issue_id),
+          changeId: String(row.change_id),
+          from: String(row.from_status),
+        });
+      else if (kind === 1) {
+        const guard = JSON.parse(String(row.from_status)) as ReleaseGuard;
+        if (
+          !guards.some(
+            ({ issueId, changeId }) =>
+              issueId === guard.issueId && changeId === guard.changeId,
+          )
+        )
+          guards.push(guard);
+      } else if (kind === 2) otherWork = true;
+    }
+    return {
+      guards: guards.sort(
+        (a, b) =>
+          a.issueId.localeCompare(b.issueId) || a.changeId.localeCompare(b.changeId),
+      ),
+      otherWork,
+    };
+  }
+
+  /**
+   * One statement reads the SQL inputs the calibration reconcile depends on
+   * plus the last converged stamp, and hashes them for change detection.
+   */
+  async reconcileProbe(site: string): Promise<{
+    fingerprint: string;
+    stamp: string | undefined;
+    issueIds: string[];
+    calibrationIssueIds: string[];
+  }> {
+    const rows = await this.rows<{
+      kind: unknown;
+      k1: unknown;
+      k2: unknown;
+      v1: unknown;
+      v2: unknown;
+      v3: unknown;
+      v4: unknown;
+      v5: unknown;
+    }>(
+      `SELECT 'stamp' AS kind, '' AS k1, '' AS k2, owner AS v1, '' AS v2, '' AS v3, '' AS v4, '' AS v5
+         FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND expires_at = 0
+       UNION ALL
+       SELECT 'settings', '', '', settings_json, CAST(resetting AS CHAR), CAST(sample_creating AS CHAR), sample_operation, sample_id
+         FROM asfound_settings WHERE site_id = ?
+       UNION ALL
+       SELECT 'record', record_kind, record_id, record_json, issue_id, issue_key, CAST(ready AS CHAR), ''
+         FROM asfound_records WHERE site_id = ?
+       UNION ALL
+       SELECT 'measurement', lot_issue_id, row_id, row_json, '', '', '', ''
+         FROM asfound_measurements WHERE site_id = ?
+       UNION ALL
+       SELECT 'check', row_id, '', row_json, '', '', '', ''
+         FROM asfound_checks WHERE site_id = ?
+       UNION ALL
+       SELECT 'containment', lot_issue_id, '', state_json, '', '', '', ''
+         FROM asfound_containment WHERE site_id = ?
+       UNION ALL
+       SELECT 'run', issue_id, run_hash, report_json, comment_id, posting_state, '', ''
+         FROM asfound_runs WHERE site_id = ?
+       UNION ALL
+       SELECT 'post', issue_id, run_hash, owner, comment_id, '', '', ''
+         FROM asfound_evidence_posts WHERE site_id = ?
+       UNION ALL
+       SELECT 'source', issue_id, run_hash, receipt, '', '', '', ''
+         FROM asfound_evidence_sources WHERE site_id = ?
+       UNION ALL
+       SELECT 'input', issue_id, run_hash, receipt, headline, evidence, '', ''
+         FROM asfound_evidence_inputs WHERE site_id = ?
+       UNION ALL
+       SELECT 'confirmer', issue_id, run_hash, account_id, '', '', '', ''
+         FROM asfound_evidence_confirmers WHERE site_id = ?
+       UNION ALL
+       SELECT 'conflict', issue_id, '', project_id, lot_id, jira_customer, sql_customer, observed_at
+         FROM asfound_lot_customer_conflicts WHERE site_id = ?
+       UNION ALL
+       SELECT 'privacy', account_id, '', updated_at, CAST(next_report_at AS CHAR), action, erase_cursor, ''
+         FROM asfound_privacy_accounts WHERE site_id = ?
+       UNION ALL
+       SELECT 'guard', issue_id, change_id, from_status, '', '', '', ''
+         FROM asfound_release_guards WHERE site_id = ?
+       UNION ALL
+       SELECT 'sync', project_id, '', revision, anchor_issue_id, generation, CAST(pending AS CHAR), ''
+         FROM asfound_notebook_sync WHERE site_id = ?
+       UNION ALL
+       SELECT 'schema', '', '', CAST(version AS CHAR), '', '', '', ''
+         FROM asfound_schema`,
+      [
+        site, RECONCILE_STAMP,
+        site, site, site, site, site, site, site, site, site, site, site, site, site, site,
+      ],
+    );
+    const norm = (value: unknown) =>
+      value === null || value === undefined ? null : String(value);
+    let stamp: string | undefined;
+    const parts: string[] = [];
+    const issueIds = new Set<string>();
+    const calibrationIssueIds = new Set<string>();
+    for (const row of rows) {
+      const kind = String(row.kind);
+      if (kind === "stamp") {
+        stamp = norm(row.v1) ?? undefined;
+        continue;
+      }
+      if (kind === "record") {
+        const issueId = norm(row.v2);
+        if (issueId) {
+          issueIds.add(issueId);
+          if (norm(row.k1) === "calibration") calibrationIssueIds.add(issueId);
+        }
+      }
+      parts.push(
+        JSON.stringify([
+          kind,
+          norm(row.k1),
+          norm(row.k2),
+          norm(row.v1),
+          norm(row.v2),
+          norm(row.v3),
+          norm(row.v4),
+          norm(row.v5),
+        ]),
+      );
+    }
+    parts.sort();
+    return {
+      fingerprint: createHash("sha256").update(parts.join("\n")).digest("hex"),
+      stamp,
+      issueIds: [...issueIds].sort(),
+      calibrationIssueIds: [...calibrationIssueIds].sort(),
+    };
+  }
+
+  /** Saves the converged reconcile stamp, or removes it when null. */
+  async saveReconcileStamp(site: string, stamp: string | null): Promise<void> {
+    await this.ensureSchema();
+    if (stamp === null) {
+      await this.adapter.execute(
+        "DELETE FROM asfound_leases WHERE site_id = ? AND lease_name = ? AND expires_at = 0",
+        [site, RECONCILE_STAMP],
+      );
+      return;
+    }
+    await this.adapter.execute(
+      `INSERT INTO asfound_leases (site_id, lease_name, owner, expires_at) VALUES (?, ?, ?, 0)
+       ON DUPLICATE KEY UPDATE owner = VALUES(owner), expires_at = 0`,
+      [site, RECONCILE_STAMP, stamp],
+    );
+  }
+
   async listReleaseGuards(site: string): Promise<ReleaseGuard[]> {
     const rows = await this.rows<{
       issue_id: string;
@@ -2159,7 +2362,9 @@ export class Database {
     retrievedAt = new Date(this.now()).toISOString(),
   ): Promise<void> {
     if (this.options.deferSchema) await this.ensureSchema("privacy");
-    const valid = [...new Set(accounts)].filter((account): account is string => !!account && account !== "unknown" && account !== "asfound-fixture-technician" && account !== "asfound-erased-holder" && /^[A-Za-z0-9:-]{1,128}$/.test(account));
+    const valid = [...new Set(accounts)].filter(
+      (account): account is string => validPrivacyAccount(account),
+    );
     for (let offset = 0; offset < valid.length; offset += 90) {
       const batch = valid.slice(offset, offset + 90);
       await this.adapter.execute(
@@ -2419,6 +2624,93 @@ export class Database {
       ...(row.action ? { action: row.action } : {}),
       ...(row.erase_cursor ? { eraseCursor: row.erase_cursor } : {}),
     }));
+  }
+
+  /**
+   * True when a privacy tick has a report, erasure, cleanup or account
+   * tracking candidate to act on. One statement returns the rows to inspect.
+   */
+  async privacyWorkPending(site: string, now: number): Promise<boolean> {
+    // The query returns the small set of rows the tick would inspect; account
+    // and issue sets stay in memory and no Jira call is made.
+    const rows = await this.rows<{
+      kind: string;
+      value: string | number | null;
+      flag: string | null;
+      num: number | string | null;
+    }>(
+      `SELECT 'account' AS kind, account_id AS value, action AS flag, next_report_at AS num
+         FROM asfound_privacy_accounts WHERE site_id = ?
+       UNION ALL
+       SELECT 'candidate', issue_id, NULL, NULL FROM asfound_records WHERE site_id = ? AND issue_id IS NOT NULL
+       UNION ALL
+       SELECT 'candidate', anchor_issue_id, NULL, NULL FROM asfound_notebook_sync WHERE site_id = ? AND anchor_issue_id IS NOT NULL
+       UNION ALL
+       SELECT 'containment', lot_issue_id, state_json, NULL FROM asfound_containment WHERE site_id = ? AND lot_issue_id NOT LIKE ?
+       UNION ALL
+       SELECT 'candidate', issue_id, NULL, NULL FROM asfound_evidence_inputs WHERE site_id = ?
+       UNION ALL
+       SELECT 'candidate', issue_id, NULL, NULL FROM asfound_runs WHERE site_id = ?
+       UNION ALL
+       SELECT 'candidate', issue_id, NULL, NULL FROM asfound_privacy_reset_targets WHERE site_id = ?
+       UNION ALL
+       SELECT 'completed', issue_id, NULL, NULL FROM asfound_property_cleanup WHERE site_id = ?
+       UNION ALL
+       SELECT 'confirmer', account_id, NULL, NULL FROM asfound_evidence_confirmers WHERE site_id = ?`,
+      [
+        site,
+        site,
+        site,
+        site,
+        `${RELEASE_GUARD_PREFIX}%`,
+        site,
+        site,
+        site,
+        site,
+        site,
+      ],
+      "privacy",
+    );
+    const accounts = new Set<string>();
+    const candidates = new Set<string>();
+    const completed = new Set<string>();
+    const actors: (string | undefined)[] = [];
+    let due = false;
+    let pendingErase = false;
+    const addCandidate = (value: unknown) => {
+      if (typeof value === "string" && /^\d+$/.test(value)) candidates.add(value);
+    };
+    for (const row of rows) {
+      if (row.kind === "account") {
+        if (row.value !== null) accounts.add(String(row.value));
+        if (row.flag !== null) pendingErase = true;
+        else if (Number(row.num) <= now) due = true;
+      } else if (row.kind === "candidate") {
+        addCandidate(row.value === null ? null : String(row.value));
+      } else if (row.kind === "completed") {
+        if (row.value !== null) completed.add(String(row.value));
+      } else if (row.kind === "confirmer") {
+        actors.push(row.value === null ? undefined : String(row.value));
+      } else if (row.kind === "containment") {
+        addCandidate(row.value);
+        let state: ContainmentRecord;
+        try {
+          state = JSON.parse(String(row.flag)) as ContainmentRecord;
+        } catch {
+          return true;
+        }
+        if (!state || typeof state !== "object") return true;
+        addCandidate(state.notice?.issueId);
+        addCandidate(state.notice?.supersedes?.issueId);
+        for (const withdrawal of state.withdrawals ?? []) addCandidate(withdrawal.issueId);
+        actors.push(...containmentAccounts(state));
+      }
+    }
+    if (due || pendingErase) return true;
+    for (const issueId of candidates) if (!completed.has(issueId)) return true;
+    for (const account of actors)
+      if (validPrivacyAccount(account) && !accounts.has(account)) return true;
+    return false;
   }
 
   async duePrivacyAccounts(site: string, now: number): Promise<{ accountId: string; updatedAt: string }[]> {

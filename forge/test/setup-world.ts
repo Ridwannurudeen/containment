@@ -48,6 +48,7 @@ class MemorySql implements SqlAdapter {
   now = 1_800_000_000;
   claim?: () => Promise<boolean>;
   private claimed = false;
+  statements = 0;
 
   constructor() {
     this.db.function("UNIX_TIMESTAMP", () => this.now);
@@ -57,6 +58,7 @@ class MemorySql implements SqlAdapter {
     migrations: readonly SqlMigration[],
     proceed: () => boolean,
   ): Promise<number> {
+    this.statements += 1;
     if (!this.claimed && this.claim) {
       this.claimed = true;
       if (!(await this.claim())) return migrations.length;
@@ -89,6 +91,7 @@ class MemorySql implements SqlAdapter {
     statement: string,
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }> {
+    this.statements += 1;
     if (statement === "SELECT name FROM __migrations")
       return { rows: [...this.migrations].map((name) => ({ name })) };
     const table = /(?:FROM|INTO) (asfound_schema|asfound_release_guards|asfound_settings)\b/.exec(
@@ -1083,6 +1086,8 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
     projectKey,
     startStatus,
     db,
+    sql,
+    appJira,
     state,
     reconcile,
     loseNextNoticeAck: () => {

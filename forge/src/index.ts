@@ -1373,7 +1373,7 @@ export function createLabResolver(dependencies: LabDependencies) {
 }
 
 const invocationId = () => runtimeContext().invocationId;
-const db = new Database(undefined, undefined, { deferSchema: true, invocationId });
+const db = new Database(undefined, undefined, { deferSchema: true, invocationId, fastSchema: true });
 const storagePreparation = new Database(undefined, undefined, { invocationId });
 const jira = new Jira(
   (path, options) => sdkCall(() => api.asApp().requestJira(assumeTrustedRoute(path), options)),
@@ -1805,10 +1805,12 @@ export function createReconcile(dependencies: {
         throw preparationError;
       }
     }
+    let moreWork = true;
     try {
-      await dependencies.containment.reconcileReleases(site, dependencies.labPath);
+      moreWork =
+        (await dependencies.containment.reconcileReleases(site, dependencies.labPath)) !== false;
     } finally {
-      await dependencies.service.reconcile(site, started);
+      if (moreWork) await dependencies.service.reconcile(site, started);
     }
     try {
       await dependencies.db.ensureSchema("cases");
