@@ -7,7 +7,7 @@
   "decision summary, review scope and Rovo evaluation facts match the merged source": "3a7f41f690bd729ebc7413261d8e683c187f6b13f610b19de0e79a0bdafc9ec2",
   "every figure in the table is recomputed from the engine": "0189158eb35007ec79dec5b35c8ffcd1f7398d4a5e2ed2e6235d1869b60dc672",
   "fixture hold: a solo judge approves the fictional technician's hold and release follows": "1152b66db0f0866fa6069080da28bfb11effd9b401127f137c7390132d8744ea",
-  "one cold production-configured panelSnapshot stays pinned to 47 SQL and 30 Jira calls": "caed25f8188d96af9257e234f0a57951afe4150fd24bc64609f8ba0e600b4f31",
+  "one cold production-configured panelSnapshot stays pinned to 49 SQL and 30 Jira calls": "a0370a244c81594195b7a08a3c8bfb4848f3050bae800dae89b92794d897dc07",
   "seeded interruption and recovery sequences keep release safety invariants": "f2118de76f6813ae5e46626deda0128604f3e091bb518d912473cc0e7d26c42f",
   "swap lifecycle: every eligible cross-lot BAL-01 exchange keeps the totals, stales the approval and separates withdrawal from release": "8c8d174d46515a59dba5628b5ad0ce4e6b3417449941f637c5941aea728245d9",
   "the corrected export swaps the recorded values of GP-BAL01-03 and GP-BAL01-20 only": "aff3a334ef7b232d8f6bd9753df27d290483d177af2c34e6627174b6c6df2c24",

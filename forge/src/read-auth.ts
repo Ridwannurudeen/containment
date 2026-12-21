@@ -10,7 +10,7 @@ export {
   sanitizeReply,
 } from "./reply-sanitizer.ts";
 import type { AppContext } from "@forge/api";
-import type { Database, MappedRecord } from "./database.ts";
+import type { Database } from "./database.ts";
 import { JiraError, type Jira, type JiraIssue } from "./jira.ts";
 import type { OnsetCalibration, SiteSettings } from "./records.ts";
 import type { LabSnapshot } from "./service.ts";
@@ -178,20 +178,35 @@ export async function authorizeLabRead(
   calibration = false,
   resetItemRetired?: (id: string) => Promise<boolean>,
   allowLotProjection = false,
-  onRecords?: (records: Promise<MappedRecord[]>) => void,
 ) {
   const issues = new Map<string, JiraIssue>();
+  let activeReads = 0;
+  const readWaiters: Array<() => void> = [];
+  const acquireRead = () => {
+    if (activeReads < ISSUE_READ_CONCURRENCY) {
+      activeReads++;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => readWaiters.push(resolve));
+  };
+  const releaseRead = () => {
+    const next = readWaiters.shift();
+    if (next) next();
+    else activeReads--;
+  };
   const read = async (id: string) => {
-    const issue = await readEvidenceIssue(user, settings.projectId, id);
-    issues.set(id, issue);
-    return issue;
+    await acquireRead();
+    try {
+      const issue = await readEvidenceIssue(user, settings.projectId, id);
+      issues.set(id, issue);
+      return issue;
+    } finally {
+      releaseRead();
+    }
   };
   await requireEvidenceBrowse(user, settings.projectId);
-  const mappedRecordsPending = database.listRecords(site);
-  mappedRecordsPending.catch(() => {});
-  onRecords?.(mappedRecordsPending);
   if (issueId) await read(issueId);
-  const mappedRecords = await mappedRecordsPending;
+  const mappedRecords = await database.listRecords(site);
   if (
     issueId &&
     !mappedRecords.some(

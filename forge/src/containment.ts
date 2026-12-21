@@ -2987,27 +2987,18 @@ export class ContainmentService {
           onset.applied.date !== proposal.date ||
           proposal.baseRevision !== snapshot.revision) return undefined;
     } else {
-      const read = (id: string) => access ? access.readIssue(id) : this.jira.issue(id);
-      const fetchSource = () => this.lab.onsetSource?.(
+      if (proposal.by === FIXTURE_HOLDER &&
+          !(await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
+        return undefined;
+      const source = await this.lab.onsetSource?.(
         site,
         calibrationIssueId,
         proposal.issueKey,
-        read,
+        (id) => access ? access.readIssue(id) : this.jira.issue(id),
         undefined,
         snapshot,
         proposal.issueId,
       );
-      const fixture = proposal.by === FIXTURE_HOLDER;
-      // The fixture proposer check reads the calibration; the dated source scan
-      // reads the instrument and its links. Neither needs the other result.
-      const sourcePending =
-        fixture && this.lab.onsetSource && matchesFixtureEvidence(snapshot, calibrationIssueId)
-          ? fetchSource()
-          : undefined;
-      sourcePending?.catch(() => {});
-      if (fixture && !(await this.eligibleFixtureOnset(snapshot, calibrationIssueId, access)))
-        return undefined;
-      const source = sourcePending ? await sourcePending : await fetchSource();
       if (!source || source.date !== proposal.date || source.summary !== proposal.summary)
         return undefined;
     }

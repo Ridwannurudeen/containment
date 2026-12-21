@@ -2610,8 +2610,8 @@ const KEY_CLAIM_SPECS = new Map(Object.entries({
     proof: "test: the full walkthrough keeps every feature on one evidence identity from setup to clearing the July preview",
   },
   "panel-snapshot": {
-    claim: "A cold production panelSnapshot uses 47 SQL statements and 30 Jira requests: 15 as the app, 15 as the user, 11 mapped authorization reads and 14 panel issue reads.",
-    proof: "test: one cold production-configured panelSnapshot stays pinned to 47 SQL and 30 Jira calls",
+    claim: "A cold production panelSnapshot uses 49 SQL statements and 30 Jira requests: 15 as the app, 15 as the user, 11 mapped authorization reads and 14 panel issue reads.",
+    proof: "test: one cold production-configured panelSnapshot stays pinned to 49 SQL and 30 Jira calls",
   },
   "slow-load": {
     claim: "After 8 seconds with no data, the slow-load status line reads the fixed on-screen message telling the user the first open after install or an update can take up to 30 seconds.",

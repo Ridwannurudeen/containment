@@ -55,7 +55,6 @@ import {
   WRITE_LEASE_SECONDS,
   type FullEvidence,
   type GraphRelation,
-  type LabSnapshotPreload,
 } from "./service.ts";
 
 import {
@@ -640,8 +639,7 @@ interface LabDependencies {
     | "saveRecord"
     | "saveMeasurements"
     | "acceptCheckProposal"
-  > &
-    Partial<Pick<LabService, "prefetchSnapshot">>;
+  >;
   appContext(): InstallationContext;
   containment: Pick<
     ContainmentService,
@@ -776,14 +774,6 @@ export function createLabResolver(dependencies: LabDependencies) {
           contextId(extension.project) !== settings.projectId
         )
           throw new EvidenceUnavailable();
-        let preload: LabSnapshotPreload | undefined;
-        const prefetch =
-          (name === "labSnapshot" ||
-            (name === "panelSnapshot" &&
-              !(payload != null && payloadObject(payload).evidenceCursor !== undefined))) &&
-          dependencies.service.prefetchSnapshot
-            ? dependencies.service.prefetchSnapshot
-            : undefined;
         const access = await authorizeLabRead(
           database,
           dependencies.user,
@@ -793,11 +783,6 @@ export function createLabResolver(dependencies: LabDependencies) {
           !lotSource && (investigation || isContainment || isOnset || name === "storedEvidence"),
           undefined,
           name === "panelSnapshot",
-          prefetch
-            ? (records) => {
-                preload = prefetch.call(dependencies.service, site, settings, records);
-              }
-            : undefined,
         );
         const { records, readIssue, verifySnapshot } = access;
         const panelApproverReason = async (approvable: boolean) => {
@@ -813,7 +798,7 @@ export function createLabResolver(dependencies: LabDependencies) {
           if (payload != null && payloadObject(payload).evidenceCursor !== undefined)
             throw new EvidenceUnavailable();
           const value = await dependencies.service
-            .panel(site, panelIssueId!, undefined, undefined, { readIssue, actor }, false, preload)
+            .panel(site, panelIssueId!, undefined, undefined, { readIssue, actor })
             .catch((error: unknown) => {
               if (error instanceof JiraError && error.status === 429) throw error;
               throw new EvidenceUnavailable(error);
@@ -1213,8 +1198,8 @@ export function createLabResolver(dependencies: LabDependencies) {
           }
           const value =
             name === "labSnapshot"
-              ? await dependencies.service.snapshot(site, access, true, true, preload)
-              : await dependencies.service.panel(site, panelIssueId!, evidence, undefined, undefined, true, preload);
+              ? await dependencies.service.snapshot(site, access, true, true)
+              : await dependencies.service.panel(site, panelIssueId!, evidence, undefined, undefined, true);
           await verifySnapshot(value);
           const protection = name === "panelSnapshot" && "report" in value &&
             (value.report || ("lotContext" in value && value.lotContext))
