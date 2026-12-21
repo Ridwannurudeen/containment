@@ -1,6 +1,6 @@
 # Key claims and their proof
 
-Curated judge-facing claims. Each row names the test that proves it, or a dated staging receipt measured on staging. Run `node scripts/check-claims.mjs` to verify the table against the fixtures, test titles and receipts at run time. Approved claim wording, proof and key ids live in `KEY_CLAIM_SPECS` in `scripts/check-claims.mjs`; guarded claim sentences live in `scripts/claim-guard-sentences.json`.
+Curated judge-facing claims. Each row names the test that proves it, or a dated staging receipt measured on staging. Run `node scripts/check-claims.mjs` after `cd forge && npm ci` to verify the table against the fixtures, test titles and receipts at run time. Approved claim wording, proof and key ids live in `KEY_CLAIM_SPECS` in `scripts/check-claims.mjs`; guarded claim sentences live in `scripts/claim-guard-sentences.json`.
 
 | Key | Key claim | Proof |
 | --- | --- | --- |

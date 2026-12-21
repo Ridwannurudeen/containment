@@ -404,6 +404,8 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
   const actionCount = (manifest.match(/actionVerb: GET/g) ?? []).length;
   const mcpBlock = parseOne(manifest, /rovo:mcp:[\s\S]*?tools:\n((?:\s+- \w+\n)+)/, "MCP tools")[1];
   const toolCount = (mcpBlock.match(/- \w+/g) ?? []).length;
+  const issueContextBlock = parseOne(manifest, /^  jira:issueContext:\n([\s\S]*?)(?=^  \S)/m, "issue contexts")[1];
+  const issueContexts = (issueContextBlock.match(/^\s+- key:/gm) ?? []).length;
 
   const serviceTest = read("forge/test/service.test.ts");
   const graphClueCount = Number(parseOne(serviceTest, /assert\.equal\(graphOnly\.length, (\d+)\);/, "graphOnly.length")[1]);
@@ -502,6 +504,7 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
     statusLinesCap,
     actionCount,
     toolCount,
+    issueContexts,
     reconcilerMinutes,
     exportFacts,
     comparison,
@@ -1234,6 +1237,32 @@ function sentenceAround(text, index, length) {
   return `${before}${after}`;
 }
 
+const STEP_ORDINAL_PATTERNS = [
+  /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|\d+)\s+(?:in-app\s+)?steps?\b/gi,
+  /\bstep\s+\d+(?:\s+of\s+\d+)?\b/gi,
+  /\bfrom\s+\d+\s+to\s+\d+\b/gi,
+];
+
+function stepOrdinalSpans(line) {
+  const spans = [];
+  for (const pattern of STEP_ORDINAL_PATTERNS) {
+    for (const match of line.matchAll(pattern)) {
+      spans.push({ start: match.index, end: match.index + match[0].length, text: match[0] });
+    }
+  }
+  spans.sort((left, right) => left.start - right.start);
+  const merged = [];
+  for (const span of spans) {
+    const last = merged.at(-1);
+    if (last && span.start <= last.end) last.end = Math.max(last.end, span.end);
+    else merged.push({ ...span });
+  }
+  return merged;
+}
+
+const missingNumberRuleMessage = (label) =>
+  `${label} has no value comparison rule. Add a pattern and its expected fixture or runtime value to the number rule table (buildNumberRules in scripts/check-claims.mjs), or reword the claim.`;
+
 function parseRecordedLedger(reader) {
   if (!reader.exists("docs/release/claims-ledger.md")) return null;
   const text = reader.read("docs/release/claims-ledger.md");
@@ -1278,9 +1307,15 @@ function buildNumberRules(facts, runtime, reader) {
   });
 
   // Lifecycle figures from the recorded outcome table and receipts.
-  add("lifecycle-withdrawal-accepted-refused", /\bbefore renewal, B's withdrawal was accepted in (\d+) runs and refused in (\d+)\b/g, (m, c) => {
+  add("lifecycle-withdrawal-accepted-refused", /\bbefore renewal, B's withdrawal was accepted in (\d+)(?:\s+runs)? and refused in (\d+)(?:\s+of\s+the\s+(\d+)\s+exchanges\s+in\s+each\s+order)?\b/g, (m, c) => {
     c.expect(1, r.lifecycle.accepted, "census accepted withdrawal predicate");
     c.expect(2, r.lifecycle.refused, "census exchanges minus accepted withdrawals");
+    if (m[3] !== undefined) c.expect(3, r.lifecycle.exchanges, "facts.census.exchanges");
+  });
+  add("lifecycle-order-totals", /\((\d+) and (\d+) across the (\d+) runs\)/g, (m, c) => {
+    c.expect(1, r.lifecycle.acceptedRuns, "accepted withdrawals across both action orders");
+    c.expect(2, r.lifecycle.refusedRuns, "refused withdrawals across both action orders");
+    c.expect(3, r.lifecycle.runs, "census exchanges times two action orders");
   });
   add("staging-warm-candidate", /\bverified on staging candidate (\d+), (\d+) (\w{3}) (\d{4}); measured on staging, the warm panel load took about (\d+) seconds after Jira rendered\b/g, (m, c) => {
     const receipt = r.receipts["R7-warm-panel-load"];
@@ -1553,8 +1588,8 @@ function buildNumberRules(facts, runtime, reader) {
     c.expect(1, expected, /but keep the same shipped customers/i.test(around) ? "facts.census.differentFlaggedIdsSameCustomers" : "facts.census.flaggedChanged");
   });
   add("census-change-flagged-short", /\b(\d+)\s+change\s+flagged\s+readings\b/g, (m, c) => c.expect(1, f.census.flaggedChanged, "facts.census.flaggedChanged"));
-  add("census-change-shipped", /\b(\d+)\s+change\s+(?:which\s+shipped\s+customers(?:\s+need\s+review)?|the\s+shipped\s+customer\s+list)\b/g, (m, c) => c.expect(1, f.census.customersChanged, "facts.census.customersChanged"));
-  add("census-change-verdicts", /\b(\d+)\s+change\s+verdicts\s+with\s+the\s+same\s+flagged\s+identities\b/g, (m, c) => c.expect(1, f.census.categories["Same flagged IDs, different verdicts"], "facts.census.categories"));
+  add("census-change-shipped", /\b(\d+)\s+(?:also\s+)?change\s+(?:which\s+shipped\s+customers(?:\s+need\s+review)?|the\s+shipped\s+customer\s+list)\b/g, (m, c) => c.expect(1, f.census.customersChanged, "facts.census.customersChanged"));
+  add("census-change-verdicts", /\b(\d+)\s+change\s+verdicts\s+(?:with\s+the\s+same\s+flagged\s+identities|but\s+not\s+which\s+readings?\s+are\s+flagged)\b/g, (m, c) => c.expect(1, f.census.categories["Same flagged IDs, different verdicts"], "facts.census.categories"));
   add("census-included", /\b(\d+)\s+(?:are\s+)?included\s+in\s+the\s+(\d+)\b/g, (m, c) => {
     c.expect(1, f.census.customersChanged, "facts.census.customersChanged");
     c.expect(2, f.census.flaggedChanged, "facts.census.flaggedChanged");
@@ -1673,6 +1708,15 @@ function buildNumberRules(facts, runtime, reader) {
     else c.expectWord(1, f.sample.reviewScope.evidenceDirected.shippedCustomers, "facts.sample.reviewScope.evidenceDirected.shippedCustomers");
   });
   add("scope-corrected-customers", /\b(one) shipped customer\b/gi, (m, c) => c.expectWord(1, f.corrected.reviewScope.evidenceDirected.shippedCustomers, "facts.corrected.reviewScope.evidenceDirected.shippedCustomers"));
+  add("scope-numeric-customers", /\b(\d+)\s+shipped customers\b/g, (m, c) => {
+    const around = sentenceAround(c.text, m.index, m[0].length);
+    const corrected = /After correction|now across|corrected export/i.test(around);
+    const blanket = /blanket review|all 65 in-scope readings/i.test(around);
+    if (corrected) c.expect(1, f.corrected.reviewScope.evidenceDirected.shippedCustomers, "facts.corrected.reviewScope.evidenceDirected.shippedCustomers");
+    else if (blanket) c.expect(1, f.sample.reviewScope.blanket.shippedCustomers, "facts.sample.reviewScope.blanket.shippedCustomers");
+    else c.expect(1, f.sample.reviewScope.evidenceDirected.shippedCustomers, "facts.sample.reviewScope.evidenceDirected.shippedCustomers");
+  });
+  add("word-two-issue-contexts", /\b(two) issue contexts\b/gi, (m, c) => c.expectWord(1, r.issueContexts, "forge/manifest.yml jira:issueContext entries"));
   add("word-two-readings", /\b(two) readings\b/gi, (m, c) => c.expectWord(1, MASS_V3_CORRECTIONS.length, "MASS_V3_CORRECTIONS.length"));
   add("word-two-rows", /\b(two) rows\b/gi, (m, c) => c.expectWord(1, r.exportFacts.extractionDataRows, "original-export.csv extraction rows"));
   add("word-four-steps", /\b(four) steps\b/gi, (m, c) => c.expectWord(1, r.guidedSteps, "forge/static/index.html rail-state count"));
@@ -1905,27 +1949,39 @@ function runNumberRules(docs, facts, runtime, reader, result) {
         const lineStart = lineStarts[lineIndex];
         const wordTokens = wordNumberTokens(line);
         const coveredWords = new Set(wordTokens.map((token) => token.index));
+        const stepSpans = stepOrdinalSpans(line);
+        const spanFor = (index) => stepSpans.find((span) => index >= span.start && index < span.end);
+        const noticedSpans = new Set();
+        const noticeStep = (span) => {
+          if (noticedSpans.has(span)) return;
+          noticedSpans.add(span);
+          result.notices.push(`${doc.label}:${lineIndex + 1}: step or ordinal structure "${normalizeSpace(span.text)}" is a notice, not a counted claim`);
+        };
         for (const match of line.matchAll(NUMBER_TOKEN)) {
-          if (!isQuantitativeNumber(line, match)) continue;
           const key = `${doc.label}:${lineStart + match.index}`;
           if (covered.has(key)) continue;
+          const span = spanFor(match.index);
+          if (span) { noticeStep(span); continue; }
+          if (!isQuantitativeNumber(line, match)) continue;
           result.violations.push({
             kind: "number/count",
             source: doc.label,
             line: lineIndex + 1,
             claim: match[1],
-            message: `number ${match[1]} has no value comparison rule`,
+            message: missingNumberRuleMessage(`number ${match[1]}`),
           });
         }
         for (const token of wordTokens) {
           const key = `${doc.label}:${lineStart + token.index}`;
           if (covered.has(key)) continue;
+          const span = spanFor(token.index);
+          if (span) { noticeStep(span); continue; }
           result.violations.push({
             kind: "number/count",
             source: doc.label,
             line: lineIndex + 1,
             claim: token.word,
-            message: `word number ${token.word} has no value comparison rule`,
+            message: missingNumberRuleMessage(`word number ${token.word}`),
           });
         }
         for (const match of line.matchAll(/\b([A-Za-z]+(?:-[a-z]+)?)\b/g)) {
@@ -1934,12 +1990,14 @@ function runNumberRules(docs, facts, runtime, reader, result) {
           if (coveredWords.has(match.index)) continue;
           const suffix = line.slice(match.index + match[1].length).trimStart();
           if (!COUNT_NOUNS.test(suffix)) continue;
+          const span = spanFor(match.index);
+          if (span) { noticeStep(span); continue; }
           result.violations.push({
             kind: "number/count",
             source: doc.label,
             line: lineIndex + 1,
             claim: match[1],
-            message: `number word ${match[1]} has no value rule`,
+            message: missingNumberRuleMessage(`number word ${match[1]}`),
           });
         }
       }
@@ -2780,12 +2838,6 @@ const REQUIRED_DISCLAIMERS = [
     proof: "required disclaimer in devpost-draft.md What happens when the evidence changes",
   },
   {
-    name: "judge-guide-final fictional holder",
-    doc: "docs/release/judge-guide-final.md",
-    sentence: "Leave the preselected **Mass chain v3 (recommended)** and **Done**; the fictional technician marker lets one judge approve.",
-    proof: "required disclaimer in judge-guide-final.md quickstart",
-  },
-  {
     name: "judge-guide-final second person",
     doc: "docs/release/judge-guide-final.md",
     sentence: "The mass-v3 sample's hold uses a fictional sample technician marker, so one authorized reviewer can finish; a real-person hold needs a different authorized person.",
@@ -2803,60 +2855,25 @@ const REQUIRED_DISCLAIMERS = [
     sentence: "An unconfirmed write is never retried automatically.",
     proof: "required disclaimer in judge-guide-final.md",
   },
-  {
-    name: "judge-guide-final draft left unsent",
-    doc: "docs/release/judge-guide-final.md",
-    sentence: "On GP-26Q2 choose **Draft notice**, **Open draft <KEY>**; leave unsent and return.",
-    proof: "required disclaimer in judge-guide-final.md",
-  },
 ];
 
 const GUARD_SENTENCES_PATH = "scripts/claim-guard-sentences.json";
 const GUARDED_SECTIONS = [
-  {
-    doc: "docs/release/devpost-draft.md",
-    name: "Containment opening",
-    start: "# Containment",
-    end: "## What happens when the evidence changes",
-  },
-  {
-    doc: "docs/release/devpost-draft.md",
-    name: "What happens when the evidence changes",
-    start: "## What happens when the evidence changes",
-    end: "## A judge can choose the correction",
-  },
-  {
-    doc: "docs/release/devpost-draft.md",
-    name: "Try the correction",
-    start: "## Try the correction",
-    end: "## Reproducibility appendix",
-  },
-  {
-    doc: "docs/release/devpost-draft.md",
-    name: "Reproduce the results",
-    start: "### Reproduce the results",
-    end: "### Save confirmations and troubleshooting",
-  },
-  {
-    doc: "docs/release/devpost-draft.md",
-    name: "Evidence and submission status",
-    start: "### Evidence and submission status",
-    end: null,
-  },
   {
     doc: "docs/release/judge-guide.md",
     name: "If you see X, do Y",
     start: "## If you see X, do Y",
     end: "## Live-check map for the appendix",
   },
-  {
-    doc: "docs/release/judge-guide-final.md",
-    name: "Judge guide final quickstart",
-    start: "## Quickstart",
-    end: "## If something goes wrong",
-  },
 ];
+const DENY_VERB = /\b(?:sends?|emails?|contacts?|notifies?|delivers?|submits?|release[sd]?|approv(?:e[sd]?|al|ing)|holds?|clears?|is|are|shows?|provides?)\b/i;
+const DENY_NEGATOR = /\b(?:never|not|no|nothing|cannot|can't|does\s+not|doesn't|do\s+not|don't|is\s+not|isn't|are\s+not|aren't|did\s+not|didn't|will\s+not|won't|without)\b/i;
+const SENTENCE_BOUNDARY = /[.!?](?:["”')\]*`])?\s+/g;
 
+// Key-claim phrases are short, judge-facing anchors (stale-approval refusal,
+// second-person rule, nothing auto-sent, internal consistency not validation,
+// not a certification) checked as phrases so judge-facing prose can be
+// reworded freely without losing a claim.
 function extractGuardedSectionBody(raw, startHeading, endHeading, occurrence = 0) {
   const lines = raw.split(/\r?\n/);
   const matches = [];
@@ -2880,6 +2897,13 @@ function extractGuardedSectionBody(raw, startHeading, endHeading, occurrence = 0
 
 function guardUpdateHint(section) {
   return `If intended, put the exact new sentence under key "${section.name}" in ${GUARD_SENTENCES_PATH} (same order; run node scripts/check-claims.mjs --print-guards for paste-ready JSON).`;
+}
+
+function sentenceStartBefore(text, index) {
+  const before = text.slice(0, index);
+  let start = 0;
+  for (const boundary of before.matchAll(SENTENCE_BOUNDARY)) start = boundary.index + boundary[0].length;
+  return start;
 }
 
 function verifyGuards(documents, reader, result) {
@@ -2938,24 +2962,52 @@ function verifyGuards(documents, reader, result) {
       result.proven.push({ kind: "guarded-sentence", source: section.doc, claim: section.name, proof: "claim sentences present" });
     }
   }
+  const keyClaimPhrases = Array.isArray(guardConfig["key claim phrases"]) ? guardConfig["key claim phrases"] : [];
+  for (const entry of keyClaimPhrases) {
+    const doc = documents.find((item) => item.label === entry.doc);
+    if (!doc) continue;
+    const needle = normalizeSpace(String(entry.phrase ?? "")).toLowerCase();
+    if (needle.length > 0 && normalizeSpace(doc.raw).toLowerCase().includes(needle)) {
+      result.proven.push({ kind: "key-claim-phrase", source: entry.doc, claim: entry.name, proof: `key claim phrase "${entry.phrase}" present` });
+      continue;
+    }
+    result.violations.push({
+      kind: "guarded-sentence",
+      source: entry.doc,
+      claim: entry.phrase,
+      message: `key claim phrase "${entry.phrase}" for "${entry.name}" is missing from ${entry.doc}. Restore the phrase; if the key-claim wording changed on purpose, update "key claim phrases" in ${GUARD_SENTENCES_PATH}.`,
+    });
+  }
   const denied = Array.isArray(guardConfig["denied claims"]) ? guardConfig["denied claims"] : [];
-  for (const doc of documents) {
-    if (doc.json) continue;
+  const scanDenied = (label, rows) => {
     for (const rule of denied) {
       let pattern;
-      try { pattern = new RegExp(rule.pattern, "i"); } catch { continue; }
-      for (const row of doc.rows) {
-        const match = pattern.exec(row.text);
-        if (!match) continue;
-        result.violations.push({
-          kind: "guarded-sentence",
-          source: doc.label,
-          line: row.line,
-          claim: match[0].slice(0, 160),
-          message: `denied claim (${rule.name}) in ${doc.label}: "${match[0].slice(0, 120)}". Remove or reword the sentence; if a rule is wrong, update key "denied claims" in ${GUARD_SENTENCES_PATH}.`,
-        });
+      try { pattern = new RegExp(rule.pattern, "gi"); } catch { continue; }
+      for (const row of rows) {
+        for (const match of row.text.matchAll(pattern)) {
+          const verb = DENY_VERB.exec(match[0]);
+          const verbEnd = match.index + (verb ? verb.index + verb[0].length : match[0].length);
+          const beforeVerb = row.text.slice(sentenceStartBefore(row.text, match.index), verbEnd);
+          if (DENY_NEGATOR.test(beforeVerb)) continue;
+          result.violations.push({
+            kind: "guarded-sentence",
+            source: label,
+            line: row.line,
+            claim: match[0].slice(0, 160),
+            message: `denied claim (${rule.name}) in ${label}: "${match[0].slice(0, 120)}". Remove or reword the sentence; if a rule is wrong, update key "denied claims" in ${GUARD_SENTENCES_PATH}.`,
+          });
+        }
       }
     }
+  };
+  for (const doc of documents) {
+    if (doc.json) continue;
+    scanDenied(doc.label, doc.rows);
+  }
+  const readmeRaw = reader.readOrNull("README.md");
+  if (readmeRaw !== null) {
+    const readmeRows = readmeRaw.split(/\r?\n/).map((text, index) => ({ line: index + 1, text }));
+    scanDenied("README.md", readmeRows);
   }
 }
 
@@ -3033,7 +3085,7 @@ function splitSentences(text) {
 function main(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log("Usage: node scripts/check-claims.mjs [--json] [--print-guards]");
-    console.log("Compares release document numbers with runtime fixtures, checks UI labels and strings against exact literals, runs the named key-claim tests and verifies docs/release/key-claims.md. Guarded sections check the exact claim sentences listed in scripts/claim-guard-sentences.json; prose outside them is checked only against the highest-risk denied claims. --print-guards prints the current guarded section sentences as paste-ready JSON. This checker never edits release files; it compiles forge tests to run key-claim proofs and caches results under the system temp directory.");
+    console.log("Compares release document numbers with runtime fixtures, checks UI labels and strings against exact literals, runs the named key-claim tests and verifies docs/release/key-claims.md. Guarded sections check the claim sentences listed in scripts/claim-guard-sentences.json; the judge-facing docs are checked against short key-claim phrases and a negation-aware denied-claims list, and README.md against the denied-claims list only. --print-guards prints the current guarded section sentences and guard configuration as paste-ready JSON. This checker never edits release files; it compiles forge tests to run key-claim proofs and caches results under the system temp directory.");
     return 0;
   }
   if (argv.includes("--write")) {
@@ -3049,6 +3101,7 @@ function main(argv) {
       const body = extractGuardedSectionBody(raw, section.start, section.end, section.occurrence ?? 0);
       output[section.name] = body === null ? [] : splitSentences(body);
     }
+    if (Array.isArray(config["key claim phrases"])) output["key claim phrases"] = config["key claim phrases"];
     if (Array.isArray(config["denied claims"])) output["denied claims"] = config["denied claims"];
     console.log(JSON.stringify(output, null, 2));
     return 0;

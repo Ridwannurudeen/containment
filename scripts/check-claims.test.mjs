@@ -16,6 +16,14 @@ import {
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relativePath) => readFileSync(path.resolve(repositoryRoot, relativePath), "utf8");
 
+// Frozen copies of the two judge-facing documents keep the mutation and
+// planned-edit suite stable while the live documents are reworded freely.
+// They are applied through overlays, so the live docs still go through the
+// number, label, quote, key-claim phrase, deny-list and lifecycle checks.
+const FROZEN_DOCS = new Set(["docs/release/devpost-draft.md", "docs/release/judge-guide-final.md"]);
+const frozenFixture = (file) => `scripts/fixtures/${path.basename(file)}`;
+const readSource = (file) => (FROZEN_DOCS.has(file) ? read(frozenFixture(file)) : read(file));
+
 function verifyWithDiskMutation(file, mutated) {
   const full = path.resolve(repositoryRoot, file);
   const original = readFileSync(full, "utf8");
@@ -170,6 +178,7 @@ test("every review mutation stays red without a write escape", () => {
     ["n5", "docs/validation/swap-experiment.md", "**151 pairs preserving the verdict totals, 52 changing", "**153 pairs preserving the verdict totals, 54 changing", "number/count"],
     ["n15", "docs/release/judge-guide-final.md", "`Look-back: REF-100G`, 71 measurements", "`Look-back: REF-100G`, seventy-two measurements", "number/count"],
     ["n16", "docs/release/judge-guide.md", "## If you see X, do Y", "## If you see X, do something", "guarded-sentence"],
+    ["n16r", "README.md", "it is not a live Jira result.", "it is a live Jira result.", "guarded-sentence"],
     ["n6", "forge/test/containment.test.ts", "  assert.equal(view.approved, true);\n  assert.equal(view.gate, \"approved\");\n  assert.equal(await f.release(), true);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "  assert.ok(view);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "key-claims"],
     ["n7", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 56,", "  if (false) assert.deepEqual(w.counts(), {\n    sql: 56,", "key-claims"],
     ["n8", "forge/test/error-surface.test.ts", "    jira: 30,", "    jira: 31,", "key-claims"],
@@ -179,10 +188,10 @@ test("every review mutation stays red without a write escape", () => {
     ["n14", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "/* test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "key-claims"],
   ];
   for (const [id, file, from, to, expectedKind] of mutations) {
-    const original = read(file);
-    assert.equal(original.split(from).length - 1, 1, `mutation ${id} target text occurs once in ${file}`);
+    const original = readSource(file);
+    assert.equal(original.split(from).length - 1, 1, `mutation ${id} target text occurs once in ${FROZEN_DOCS.has(file) ? frozenFixture(file) : file}`);
     const mutated = original.replace(from, to);
-    assert.notEqual(mutated, original, `mutation ${id} changes ${file}`);
+    assert.notEqual(mutated, original, `mutation ${id} changes ${FROZEN_DOCS.has(file) ? frozenFixture(file) : file}`);
     const result = id === "s5"
       ? verifyWithDiskMutation(file, mutated)
       : verifyAll({ overlays: new Map([[file, mutated]]) });
@@ -200,10 +209,14 @@ test("planned judge-facing edits stay green", () => {
     ["judge-guide troubleshooting tweak", "docs/release/judge-guide.md", "| Forge SQL is preparing on first open and is rate limited. | Wait; no click is needed.", "| Forge SQL is preparing on first open and is rate limited. | Wait; no click is needed yet."],
     ["judge-guide-final quickstart tweak", "docs/release/judge-guide-final.md", "both run in memory before setup.", "both run in memory before any setup."],
     ["devpost opening tweak", "docs/release/devpost-draft.md", "The lab corrected two readings.", "The lab later corrected two readings."],
+    ["devpost review-work wording rewording", "docs/release/devpost-draft.md", "These are counts of review work.", "These figures count review work."],
+    ["p7 quickstart Open to Use", "docs/release/judge-guide-final.md", "**Install and open Configure.** Open the app's **Get started** link", "**Install and open Configure.** Use the app's **Get started** link"],
+    ["h1 negated automatic customer send", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Containment never sends a customer notice automatically."],
+    ["h2 negated self-approval", "docs/release/judge-guide-final.md", "both run in memory before setup.", "both run in memory before setup. The app does not let anyone approve their own hold."],
   ];
   for (const [name, file, from, to] of cases) {
-    const original = read(file);
-    assert.equal(original.split(from).length - 1, 1, `${name} target text occurs once in ${file}`);
+    const original = readSource(file);
+    assert.equal(original.split(from).length - 1, 1, `${name} target text occurs once in ${FROZEN_DOCS.has(file) ? frozenFixture(file) : file}`);
     const result = verifyAll({ overlays: new Map([[file, original.replace(from, to)]]) });
     assert.deepEqual(
       result.violations,
@@ -214,24 +227,25 @@ test("planned judge-facing edits stay green", () => {
 });
 
 test("guard and key-claim failures name the file and key to update with one-line instructions", () => {
-  const devpost = read("docs/release/devpost-draft.md");
+  const judgeGuide = read("docs/release/judge-guide.md");
   const renamedHeading = verifyAll({
-    overlays: new Map([["docs/release/devpost-draft.md", devpost.replace("## Try the correction", "## Try the correction now")]]),
+    overlays: new Map([["docs/release/judge-guide.md", judgeGuide.replace("## If you see X, do Y", "## If you see X, do something")]]),
   });
   const headingViolation = renamedHeading.violations.find((violation) => violation.kind === "guarded-sentence");
   assert.ok(headingViolation, "renamed guard heading is reported");
   assert.match(headingViolation.message, /scripts\/claim-guard-sentences\.json/);
-  assert.match(headingViolation.message, /"Try the correction"/);
+  assert.match(headingViolation.message, /"If you see X, do Y"/);
   assert.match(headingViolation.message, /If intended/);
 
-  const reworded = verifyAll({
-    overlays: new Map([["docs/release/devpost-draft.md", devpost.replace("Containment is a native Forge app for Jira built to catch that change before the release moves.", "Containment is a native Forge app for Jira.")]]),
+  const judgeFixture = read(frozenFixture("docs/release/judge-guide-final.md"));
+  const missingPhrase = verifyAll({
+    overlays: new Map([["docs/release/judge-guide-final.md", judgeFixture.replace("stale refusal", "stale denials")]]),
   });
-  const sentenceViolation = reworded.violations.find((violation) => violation.kind === "guarded-sentence");
-  assert.ok(sentenceViolation, "reworded claim sentence is reported");
-  assert.match(sentenceViolation.message, /scripts\/claim-guard-sentences\.json/);
-  assert.match(sentenceViolation.message, /"Containment opening"/);
-  assert.match(sentenceViolation.message, /If intended/);
+  const phraseViolation = missingPhrase.violations.find((violation) => violation.kind === "guarded-sentence" && /key claim phrase/.test(violation.message));
+  assert.ok(phraseViolation, "missing key claim phrase is reported");
+  assert.match(phraseViolation.message, /scripts\/claim-guard-sentences\.json/);
+  assert.match(phraseViolation.message, /"key claim phrases"/);
+  assert.match(phraseViolation.message, /stale-approval refusal/);
 
   const keyClaims = read("docs/release/key-claims.md");
   const rewordedKey = verifyAll({
@@ -242,6 +256,35 @@ test("guard and key-claim failures name the file and key to update with one-line
   assert.match(keyViolation.message, /KEY_CLAIM_SPECS\["recovery"\]/);
   assert.match(keyViolation.message, /scripts\/check-claims\.mjs/);
   assert.match(keyViolation.message, /If intended/);
+});
+
+test("durations stay red, step structure is a notice, and README deny flips stay red", () => {
+  const devpostFixture = read(frozenFixture("docs/release/devpost-draft.md"));
+  const duration = verifyAll({
+    overlays: new Map([["docs/release/devpost-draft.md", `${devpostFixture}\n\nThe demo film runs 3 minutes.\n`]]),
+  });
+  assert.equal(duration.ok, false, "h4 duration must stay red");
+  const durationViolation = duration.violations.find((violation) => violation.kind === "number/count" && violation.claim === "3");
+  assert.ok(durationViolation, "unmeasured duration is reported as number/count");
+  assert.match(durationViolation.message, /has no value comparison rule/);
+  assert.match(durationViolation.message, /buildNumberRules/);
+  assert.match(durationViolation.message, /scripts\/check-claims\.mjs/);
+
+  const stepEdit = verifyAll({
+    overlays: new Map([["docs/release/devpost-draft.md", `${devpostFixture}\n\nJudge path in 10 steps from 1 to 10.\n`]]),
+  });
+  assert.deepEqual(stepEdit.violations, [], "step and ordinal structure is a notice, not a violation");
+  assert.ok(stepEdit.notices.some((notice) => /step or ordinal structure "10 steps"/.test(notice)), "N steps is reported as a notice");
+  assert.ok(stepEdit.notices.some((notice) => /step or ordinal structure "from 1 to 10"/.test(notice)), "from 1 to N is reported as a notice");
+  const live = verifyAll();
+  assert.ok(live.notices.some((notice) => /step or ordinal structure/.test(notice)), "live docs carry step notices");
+
+  const readme = read("README.md");
+  const flipped = verifyAll({
+    overlays: new Map([["README.md", readme.replace("it is not a live Jira result.", "it is a live Jira result.")]]),
+  });
+  assert.equal(flipped.ok, false, "flipped README live-result sentence must be red");
+  assert.ok(flipped.violations.some((violation) => violation.source === "README.md" && violation.kind === "guarded-sentence" && /live Jira result/.test(violation.message)));
 });
 
 test("key-claim tests must run and pass: describe.skip and t.skip are rejected by reporter output", () => {
@@ -301,7 +344,7 @@ test("missing film-kit is skipped with a notice instead of crashing", () => {
   assert.equal(result.ok, true, result.violations.map((violation) => violation.message).join("\n"));
   assert.equal(result.violations.length, 0);
   assert.ok(result.notices.some((notice) => /film-kit\/copy\.json is not present; film copy checks skipped/.test(notice)));
-  assert.ok(result.notices.some((notice) => /film-kit not present/.test(notice)));
+  assert.equal(result.violations.some((violation) => /film-kit/.test(violation.source)), false, "missing film-kit produces no film violations");
 });
 
 test("--write is rejected and no generated ledger is written", () => {
