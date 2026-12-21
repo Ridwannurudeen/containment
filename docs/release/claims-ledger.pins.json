@@ -1,5 +1,5 @@
 {
-  "pin": "9dcfaa2",
+  "pin": "7e3fedb",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|417": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -21,7 +21,7 @@
     "Best Marketplace published app|docs/release/bonus-writeups.md|31,143-156": "0920d51ac9767977566bcc73d2a1e9b111a546752d5e76e3d78cc8ab62d8e47b",
     "Build reference matched.|forge/static/admin.ts|1114": "30ed60b20fd6e1630f401b73fee2984f4c8f73503ee02227c6b89004126a8bd3",
     "CORRECTION_NOTICE|forge/static/admin.ts|1157-1158": "4fb4aef6135eb2070bf23607831e639ee0967bd1985f5e95df8123ce8aee1232",
-    "CSV import|forge/ui/src/Lab.tsx|24,939,948,976,1006": "b66a6d73aa90bc2a5128ddb1b87a9a580d760a0f7cdde8091d757760f297e10e",
+    "CSV import|forge/ui/src/Lab.tsx|24,945,954,982,1012": "b66a6d73aa90bc2a5128ddb1b87a9a580d760a0f7cdde8091d757760f297e10e",
     "Check Self-test's optional|docs/release/checklist.md|48,113": "9b6bba2670ed55214d2ca416be55087127c1115a4c029012c08be2198008ff9e",
     "Clear preview|forge/ui/src/WhatIf.tsx|560": "88e6addd48ace71cef81437dbc01a7d43111f30ca7cc1fb7fd3c6eb293f85f51",
     "Comparison with the application|docs/validation/comparison.md|1-20": "2c0da385cf9d6126d8febf64f59417eb3182db4413d5c9b6b0e1508c70e22ab6",
