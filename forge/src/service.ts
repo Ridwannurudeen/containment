@@ -45,6 +45,7 @@ import {
   normalizeJiraGroupName,
   type EventSetup,
   type JiraIssue,
+  type SampleStep,
 } from "./jira.ts";
 import {
   calculationUpgradeReason,
@@ -866,6 +867,16 @@ function targets(record: LabRecord): string[] {
   return [];
 }
 
+/** Names the sample setup step on a Jira refusal, so the admin reply says where Create stopped. */
+async function sampleStep<T>(step: SampleStep, run: Promise<T>): Promise<T> {
+  try {
+    return await run;
+  } catch (error: unknown) {
+    if (error instanceof JiraError) error.step ??= step;
+    throw error;
+  }
+}
+
 function pendingMirror(entry: MappedRecord, settings: SiteSettings): boolean {
   return (
     settings.recordsMode === "forge-storage" &&
@@ -1106,7 +1117,7 @@ export class LabService {
         );
       }
       if (existing.length === 0) {
-        const earlierRefusal = await this.earlierSampleRefusal(settings);
+        const earlierRefusal = await sampleStep("earlier-sample check", this.earlierSampleRefusal(settings));
         if (earlierRefusal) throw appError(APP_ERROR_CODE, earlierRefusal);
       }
       const operationId = activeOperation ?? owner;
@@ -1148,7 +1159,7 @@ export class LabService {
           issueKey = recovered.issueKey;
         }
         if (mirror && !issueId) {
-          const found = await this.findSampleItem(settings, next);
+          const found = await sampleStep("sample search", this.findSampleItem(settings, next));
           if (found) {
             issueId = found.id;
             issueKey = found.key;
@@ -1196,12 +1207,12 @@ export class LabService {
             }
             let created: { id: string; key: string };
             try {
-              created = await this.jira.create(
+              created = await sampleStep("work-item create", this.jira.create(
                 settings.projectId,
                 settings.issueTypeId,
                 next,
                 identityLabel(next),
-              );
+              ));
             } catch (error: unknown) {
               if (
                 error instanceof JiraError &&
@@ -1216,7 +1227,7 @@ export class LabService {
           await this.db.putRecord(site, next, issueId, issueKey);
         }
         if (issueId && settings.recordsMode === "jira") {
-          const issue = await this.jira.issue(issueId);
+          const issue = await sampleStep("work-item read", this.jira.issue(issueId));
           for (const target of targets(next)) {
             const mapped = existing.find(
               (entry) =>
@@ -1227,7 +1238,7 @@ export class LabService {
               throw appError(APP_ERROR_CODE,
                 `Create the instrument ${target} before its calibration or lot.`,
               );
-            await this.jira.link(issue, mapped.issueId, settings.linkTypeId);
+            await sampleStep("work-item link", this.jira.link(issue, mapped.issueId, settings.linkTypeId));
           }
         }
         await this.db.putRecord(
@@ -1256,14 +1267,14 @@ export class LabService {
           throw appError(APP_ERROR_CODE,
             "The event standard has no work item. Retry sample setup.",
           );
-        const event = await this.jira.seedEvents(
+        const event = await sampleStep("sample events", this.jira.seedEvents(
           standard.issueId,
           settings.projectId,
           settings.issueTypeId,
           settings.linkTypeId,
           sample.events.filter((event) => event.instrumentId === instrumentId),
           this.eventStore(site),
-        );
+        ));
         if (event)
           return {
             done: false,
