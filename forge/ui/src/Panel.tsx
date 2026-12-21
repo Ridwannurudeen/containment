@@ -239,6 +239,7 @@ function OnsetReason({
 }
 
 function markerKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const target = event.target as HTMLButtonElement;
   const key = event.key;
   const step =
@@ -252,6 +253,7 @@ function markerKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
   const next = step
     ? buttons[(buttons.indexOf(target) + step + buttons.length) % buttons.length]
     : target;
+  if (step && next === target) return;
   event.preventDefault();
   next.focus();
   next.click();
@@ -260,19 +262,22 @@ function markerKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
 /** After a containment action settles, move focus to its confirmation status. */
 function useConfirmationFocus(busy: boolean, blocked: boolean) {
   const state = useRef(0);
+  const origin = useRef<Element | null>(null);
   useEffect(() => {
     if (!state.current) return;
     if (busy) state.current = 2;
     else {
       const settled = state.current === 2;
       state.current = 0;
-      if (!settled || blocked) return;
-      const status = document.querySelector<HTMLElement>(".status");
-      if (status?.textContent) status.focus();
+      const focused = document.activeElement;
+      if (!settled || blocked || (focused !== origin.current && focused !== document.body)) return;
+      const status = document.querySelector<HTMLElement>(".notebook-feedback .status");
+      if (status?.textContent) status.focus({ preventScroll: true });
     }
   }, [busy, blocked]);
   return () => {
     state.current = 1;
+    origin.current = document.activeElement;
   };
 }
 
@@ -522,6 +527,7 @@ function Timeline({
                       tabIndex={index === tabStop ? 0 : -1}
                       data-verdict={verdict}
                       onClick={() => onSelect(row.measurementId)}
+                      title={`${row.measurementId}: ${verdict}`}
                     >
                       <i aria-hidden="true" className={`dot ${verdict}`} />
                     </button>
@@ -609,6 +615,10 @@ function ControlCharts({ report }: { report: LookBackReport }) {
               <path className="chart-axis" d="M20 20V160H580" />
               {chart.points.map((point) => (
                 <g key={point.id}>
+                  <title>
+                    {point.id}: {point.at}, {number(point.value)} ±{" "}
+                    {number(point.U)} {chart.unit}
+                  </title>
                   <path
                     className="chart-limit"
                     d={`M${x(point.at) - 12} ${y(point.lower)}h24 M${x(point.at) - 12} ${y(point.upper)}h24`}

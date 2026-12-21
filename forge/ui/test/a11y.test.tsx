@@ -40,7 +40,7 @@ Object.defineProperties(globalThis, {
   FormData: { value: dom.window.FormData, configurable: true },
   ResizeObserver: { value: TestResizeObserver, configurable: true },
 });
-const { cleanup, fireEvent, render, waitFor, within } =
+const { act, cleanup, fireEvent, render, waitFor, within } =
   await import("@testing-library/react");
 afterEach(cleanup);
 
@@ -622,6 +622,25 @@ test("timeline markers select on Enter and move with arrow keys like a click", a
   assert.equal(pinTwo.tabIndex, 0);
 });
 
+test("Alt+ArrowRight leaves timeline marker focus and selection unchanged", async () => {
+  const app = fixture();
+  const view = render(<App mode="panel" client={clientFor(app.data)} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const arithmetic = () =>
+    view.container.querySelector("section.arithmetic h2")?.textContent;
+  const dotTrack = [...view.container.querySelectorAll<HTMLElement>(".timeline-instrument")]
+    .find((entry) => entry.querySelectorAll(".measurement-dot").length >= 3)!;
+  const dots = [...dotTrack.querySelectorAll<HTMLButtonElement>(".measurement-dot")];
+  fireEvent.click(dots[0]);
+  dots[0].focus();
+  const selected = arithmetic();
+  fireEvent.keyDown(dots[0], { key: "ArrowRight", altKey: true });
+  assert.ok(document.activeElement === dots[0], "Alt+ArrowRight keeps focus on the marker");
+  assert.equal(arithmetic(), selected, "Alt+ArrowRight leaves the selection unchanged");
+  assert.equal(dots[0].getAttribute("aria-pressed"), "true");
+  assert.equal(dots[1].getAttribute("aria-pressed"), "false");
+});
+
 test("every shipped SVG is a named image or hidden behind a text equivalent", () => {
   const app = fixture();
   const view = render(<Panel data={app.data} openIssue={() => {}} />);
@@ -819,6 +838,115 @@ test("focus lands on the confirmation after Hold, Repair hold and Approve releas
   fireEvent.click(approve);
   await waitFor(() => assert.ok(document.activeElement === status, "focus lands on the confirmation status"));
   assert.match(status.textContent!, /Second-person approval recorded for this source\./);
+});
+
+test("confirmation focus uses preventScroll so the acted row stays in view", async () => {
+  const app = fixture();
+  const data = app.data;
+  const hold = data.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!;
+  Object.assign(hold, { held: false, approved: false, maySign: false, gate: "no-hold" });
+  const view = render(<App mode="panel" client={actionClient(data)} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const status = view.container.querySelector<HTMLElement>(".notebook-feedback .status")!;
+  const row = view.container.querySelector<HTMLElement>('tr[data-lot-id="GP-26Q4"]')!;
+  const holdButton = within(row).getByRole("button", { name: "Hold lot GP-26Q4" });
+  holdButton.focus();
+  const calls: Array<{ target: Element; options?: FocusOptions }> = [];
+  const original = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+    calls.push({ target: this, options });
+    return original.call(this, options);
+  };
+  try {
+    fireEvent.click(holdButton);
+    await waitFor(() => assert.ok(document.activeElement === status, "focus lands on the confirmation status"));
+  } finally {
+    HTMLElement.prototype.focus = original;
+  }
+  const move = calls.find(({ target }) => target === status);
+  assert.ok(move, "the confirmation status was focused through focus()");
+  assert.equal(move.options?.preventScroll, true, "the confirmation focus does not scroll the page");
+});
+
+test("a confirmation leaves focus the user moved while the action was busy", async () => {
+  const app = fixture();
+  const data = app.data;
+  const hold = data.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!;
+  Object.assign(hold, { held: false, approved: false, maySign: false, gate: "no-hold" });
+  const base = actionClient(data);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const client: Client = {
+    ...base,
+    async request<T>(name: string, payload?: Record<string, unknown>) {
+      if (name === "holdLot") await pending;
+      return base.request<T>(name, payload);
+    },
+  };
+  const view = render(<App mode="panel" client={client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const status = view.container.querySelector<HTMLElement>(".notebook-feedback .status")!;
+  const row = view.container.querySelector<HTMLElement>('tr[data-lot-id="GP-26Q4"]')!;
+  const holdButton = within(row).getByRole("button", { name: "Hold lot GP-26Q4" });
+  const picker = view.container.querySelector<HTMLSelectElement>(".measurement-picker select")!;
+  holdButton.focus();
+  fireEvent.click(holdButton);
+  picker.focus();
+  assert.ok(document.activeElement === picker, "the user moved focus to the inspection picker");
+  await act(async () => {
+    release();
+    await pending;
+  });
+  await waitFor(() => assert.match(status.textContent!, /Lot held/));
+  assert.ok(document.activeElement === picker, "focus the user moved during the action stays on the picker");
+  assert.ok(document.activeElement !== status, "the settled confirmation does not take focus back");
+});
+
+test("a Hold clicked while rejected containment feedback shows does not steal focus after Refresh", async () => {
+  const app = fixture();
+  let holds = 0;
+  let refreshes = 0;
+  const host = (busy: boolean, shown: boolean) => (
+    <div>
+      <div className="notebook-feedback">
+        <p className="status" tabIndex={-1}>Refreshing Look-back…</p>
+      </div>
+      <button type="button" onClick={() => { refreshes += 1; }}>Refresh Look-back</button>
+      <Panel
+        data={app.data}
+        openIssue={() => {}}
+        busy={busy}
+        onContainment={() => { holds += 1; }}
+        containmentFeedback={shown ? {
+          lotId: "GP-26Q3",
+          content: <p role="alert">The lot evidence changed. Refresh to check the lot. Try Hold again if needed.</p>,
+        } : undefined}
+      />
+    </div>
+  );
+  const view = render(host(false, true));
+  const status = view.container.querySelector<HTMLElement>(".notebook-feedback .status")!;
+  const row = (lotId: string) =>
+    view.container.querySelector<HTMLElement>(`tr[data-lot-id="${lotId}"]`)!;
+
+  // A rejected action's feedback is shown; the Hold click is wrapped but the unresolved action guard ignores it.
+  const second = within(row("GP-26Q1")).getByRole("button", { name: "Hold lot GP-26Q1" });
+  second.focus();
+  fireEvent.click(second);
+  assert.equal(holds, 1, "the Hold click reached the wrapped action");
+  assert.ok(within(row("GP-26Q3")).queryByRole("alert"), "the rejected action feedback remains");
+
+  // The user refreshes from the feedback button; the refresh settles, clears the feedback and lands on its section.
+  const refresh = view.getByRole("button", { name: "Refresh Look-back" });
+  refresh.focus();
+  fireEvent.click(refresh);
+  assert.equal(refreshes, 1);
+  view.rerender(host(true, true));
+  view.rerender(host(false, false));
+  assert.ok(document.activeElement !== status, "the stale Hold arm does not redirect focus to the status");
+  assert.ok(document.activeElement === refresh, "Refresh keeps focus on its own control");
 });
 
 test("verdict text meets 4.5:1 contrast on every surface token in both themes", () => {

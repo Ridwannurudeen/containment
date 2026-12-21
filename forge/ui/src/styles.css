@@ -980,8 +980,7 @@ footer {
   .lots-table tbody,
   .lots-table tr,
   .lots-table th,
-  .lots-table td,
-  .lots-table tr {
+  .lots-table td {
     display: block;
   }
   .lots-table tr {
