@@ -79,8 +79,18 @@ export const client: Client = {
   },
   openIssue: (issueKey) =>
     router.open({ target: "issue", issueKey }).catch(fixed(PLATFORM_WRITE_ERROR)),
-  openLab: () =>
-    router.navigate({ target: "module", moduleKey: "asfound-lab" }).catch(fixed(PLATFORM_WRITE_ERROR)),
+  async openLab() {
+    const context = await view.getContext().catch(fixed(PLATFORM_READ_ERROR));
+    const projectKey =
+      context && typeof context === "object"
+        ? (context as { extension?: { project?: { key?: unknown } } }).extension?.project?.key
+        : undefined;
+    if (typeof projectKey !== "string" || !projectKey)
+      throw new Error("The Lab page could not be opened: this view has no Jira space.");
+    await router
+      .navigate({ target: "module", moduleKey: "asfound-lab", projectKey })
+      .catch(fixed(PLATFORM_WRITE_ERROR));
+  },
   graph: {
     async cloudId() {
       const context = await view.getContext().catch(fixed(PLATFORM_READ_ERROR));
