@@ -1,53 +1,58 @@
 :root {
   color-scheme: light;
   --page: #ffffff;
-  --text: #172b4d;
-  --subtle: #44546f;
-  --border: #758195;
-  --surface: #f7f8f9;
-  --hover: #dcdfe4;
-  --blue: #0052cc;
-  --blue-hover: #0747a6;
+  --text: #292a2e;
+  --subtle: #505258;
+  --border: #7d818a;
+  --surface: #f0f1f2;
+  --hover: #dddedd;
+  --blue: #1868db;
+  --blue-hover: #1558bc;
   --inverse: #ffffff;
   --danger: #ae2e24;
-  --focus: #0c66e4;
-  --error-surface: #fff0ee;
+  --danger-hover: #5d1f1a;
+  --danger-hover-surface: #ffd5d2;
+  --danger-hover-pressed: #ffb8b2;
+  --focus: #4688ec;
+  --error-surface: #ffeceb;
 }
 
 html[data-color-mode="dark"] {
   color-scheme: dark;
-  --page: #1d2125;
-  --text: #dee4ea;
-  --subtle: #b6c2cf;
-  --border: #8590a2;
-  --surface: #22272b;
-  --hover: #454f59;
-  --blue: #85b8ff;
-  --blue-hover: #b3d4ff;
-  --inverse: #092957;
-  --danger: #ff9c8f;
-  --danger-hover: #ffd5cf;
-  --danger-hover-surface: #2c333a;
-  --focus: #85b8ff;
+  --page: #1f1f21;
+  --text: #cecfd2;
+  --subtle: #a9abaf;
+  --border: #7e8188;
+  --surface: #2b2b2e;
+  --hover: #37373a;
+  --blue: #669df1;
+  --blue-hover: #8fb8f6;
+  --inverse: #1f1f21;
+  --danger: #fd9891;
+  --danger-hover: #ffd5d2;
+  --danger-hover-surface: #5d1f1a;
+  --danger-hover-pressed: #872821;
+  --focus: #8fb8f6;
   --error-surface: #42221f;
 }
 
 @media (prefers-color-scheme: dark) {
   html:not([data-color-mode]) {
     color-scheme: dark;
-    --page: #1d2125;
-    --text: #dee4ea;
-    --subtle: #b6c2cf;
-    --border: #8590a2;
-    --surface: #22272b;
-    --hover: #454f59;
-    --blue: #85b8ff;
-    --blue-hover: #b3d4ff;
-    --inverse: #092957;
-    --danger: #ff9c8f;
-    --danger-hover: #ffd5cf;
-    --danger-hover-surface: #2c333a;
-    --focus: #85b8ff;
+    --page: #1f1f21;
+    --text: #cecfd2;
+    --subtle: #a9abaf;
+    --border: #7e8188;
+    --surface: #2b2b2e;
+    --hover: #37373a;
+    --blue: #669df1;
+    --blue-hover: #8fb8f6;
+    --inverse: #1f1f21;
+    --danger: #fd9891;
+    --danger-hover: #ffd5d2;
+    --danger-hover-surface: #5d1f1a;
+    --danger-hover-pressed: #872821;
+    --focus: #8fb8f6;
     --error-surface: #42221f;
   }
 }
@@ -151,13 +156,13 @@ button.primary:hover {
 button.danger {
   color: var(--ds-text-danger, var(--danger));
 }
-button.danger:hover,
+button.danger:hover {
+  background: var(--ds-background-danger-hovered, var(--danger-hover-surface));
+  color: var(--ds-text-danger-bolder, var(--danger-hover));
+}
 button.danger:active {
-  background: var(
-    --danger-hover-surface,
-    var(--ds-background-neutral-hovered, var(--hover))
-  );
-  color: var(--danger-hover, var(--ds-text-danger, var(--danger)));
+  background: var(--ds-background-danger-pressed, var(--danger-hover-pressed));
+  color: var(--ds-text-danger-bolder, var(--danger-hover));
 }
 button.link:not(.primary) {
   padding-inline: 0;
@@ -291,8 +296,8 @@ details[open] summary {
 .preview-notice {
   margin-bottom: 16px;
   padding: 12px;
-  border-left: 4px solid var(--ds-border-accent, var(--blue));
-  background: var(--ds-background-accent-subtle, var(--surface));
+  border-left: 4px solid var(--ds-border-accent-blue, var(--blue));
+  background: var(--ds-background-selected, var(--surface));
   font-weight: 600;
 }
 #preview-report h3 {
@@ -380,14 +385,14 @@ details[open] summary {
   color: var(--ds-text-danger, var(--danger));
 }
 .comparison-table tr.changed {
-  background: var(--ds-background-accent-subtle, var(--surface));
+  background: var(--ds-background-selected, var(--surface));
 }
 .comparison-table tr.changed th,
 .comparison-table tr.changed td {
   font-weight: 600;
 }
 .change-marker {
-  color: var(--ds-text-accent, var(--blue));
+  color: var(--ds-text-accent-blue, var(--blue));
   font-weight: 600;
   white-space: nowrap;
 }
@@ -442,5 +447,10 @@ details[open] summary {
   .comparison-table td {
     padding-inline: 4px;
     overflow-wrap: anywhere;
+  }
+}
+@media (forced-colors: active) {
+  #preview-correction-toggle[aria-pressed="true"] {
+    border-bottom: 3px solid Highlight;
   }
 }

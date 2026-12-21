@@ -2437,7 +2437,7 @@ test("setup rail Retry after an attempted verification only reloads setup", asyn
   assert.ok(f.document.activeElement !== r.openFailure);
 });
 
-test("dark-mode Reset hover and press keep danger text at 7:1 or better", async () => {
+test("dark-mode Reset hover stays above 7:1, press stays above AA, and both use separate rules", async () => {
   const css = await readFile("static/admin.css", "utf8");
   const luminance = (hex: string) => {
     const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
@@ -2455,9 +2455,13 @@ test("dark-mode Reset hover and press keep danger text at 7:1 or better", async 
   for (const block of blocks) {
     const text = block.match(/--danger-hover: (#[0-9a-f]{6});/)![1];
     const surface = block.match(/--danger-hover-surface: (#[0-9a-f]{6});/)![1];
+    const pressed = block.match(/--danger-hover-pressed: (#[0-9a-f]{6});/)![1];
     assert.ok(ratio(text, surface) >= 7, `${text} on ${surface}`);
+    assert.ok(ratio(text, pressed) >= 4.5, `${text} on ${pressed}`);
   }
-  assert.match(css, /button\.danger:hover,\s*button\.danger:active \{\s*background: var\(\s*--danger-hover-surface,[\s\S]*?color: var\(--danger-hover,/);
+  assert.match(css, /button\.danger:hover \{\s*background: var\(--ds-background-danger-hovered, var\(--danger-hover-surface\)\);\s*color: var\(--ds-text-danger-bolder, var\(--danger-hover\)\);\s*\}/);
+  assert.match(css, /button\.danger:active \{\s*background: var\(--ds-background-danger-pressed, var\(--danger-hover-pressed\)\);\s*color: var\(--ds-text-danger-bolder, var\(--danger-hover\)\);\s*\}/);
+  assert.doesNotMatch(css, /button\.danger:hover,\s*button\.danger:active/);
 });
 
 test("Configure disclosure toggles meet the 24 px target above 480 px and preview tables stay in the scroll wrapper", async () => {
