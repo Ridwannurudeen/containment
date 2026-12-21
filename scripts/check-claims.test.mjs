@@ -651,3 +651,23 @@ test("judged-build receipts must match the single judged build key and not mix b
     );
   }
 });
+
+test("word rules catch stale four action and four tool counts after the fifth tool", () => {
+  const doc = "docs/release/bonus-writeups.md";
+  const source = read(doc);
+  for (const [from, to] of [
+    ["five actions", "four actions"],
+    ["five tools", "four tools"],
+  ]) {
+    const mutated = source.replace(from, to);
+    assert.notEqual(mutated, source, `the ${from} phrase can be mutated`);
+    const result = verifyAll({ overlays: new Map([[doc, mutated]]) });
+    assert.equal(result.ok, false, `four must fail the ${from} rule`);
+    assert.ok(
+      result.violations.some((violation) =>
+        violation.message.includes("document word four means 4, runtime value is 5")
+      ),
+      `four must be compared with the runtime count of 5 for ${from}`,
+    );
+  }
+});

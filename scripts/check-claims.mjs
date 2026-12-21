@@ -1842,8 +1842,8 @@ function buildNumberRules(facts, runtime, reader) {
   add("word-two-readings", /\b(two) readings\b/gi, (m, c) => c.expectWord(1, MASS_V3_CORRECTIONS.length, "MASS_V3_CORRECTIONS.length"));
   add("word-two-rows", /\b(two) rows\b/gi, (m, c) => c.expectWord(1, r.exportFacts.extractionDataRows, "original-export.csv extraction rows"));
   add("word-four-steps", /\b(four) steps\b/gi, (m, c) => c.expectWord(1, r.guidedSteps, "forge/static/index.html rail-state count"));
-  add("word-four-actions", /\b(four) actions\b/gi, (m, c) => c.expectWord(1, r.actionCount, "forge/manifest.yml action count"));
-  add("word-four-tools", /\b(four) (?:GET )?tools\b/gi, (m, c) => c.expectWord(1, r.toolCount, "forge/manifest.yml MCP tool count"));
+  add("word-five-actions", /\b(four|five) actions\b/gi, (m, c) => c.expectWord(1, r.actionCount, "forge/manifest.yml action count"));
+  add("word-five-tools", /\b(four|five) (?:GET )?tools\b/gi, (m, c) => c.expectWord(1, r.toolCount, "forge/manifest.yml MCP tool count"));
   add("word-three-tries", /\b(three) tries\b/gi, (m, c) => c.expectWord(1, r.adminWaits.unchangedTries, "forge/static/admin.ts unchanged === 3"));
   add("word-ten-waits", /\b(ten) cooldown waits\b/gi, (m, c) => c.expectWord(1, r.adminWaits.cooldownWaits, "forge/static/admin.ts cooldownWaits > 10"));
   add("word-three-attempts", /\b(three) attempts\b/gi, (m, c) => c.expectWord(1, r.retries.errorAttempts, "PANEL_RETRY_DELAYS error attempts"));
@@ -2748,8 +2748,8 @@ const KEY_CLAIM_SPECS = new Map(Object.entries({
     proof: "test: R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds",
   },
   "rovo-tools": {
-    claim: "The native agent has 4 actions and MCP exposes the same 4 GET tools.",
-    proof: "test: the native agent and MCP server share four GET tools and keep the app identity",
+    claim: "The native agent has 5 actions and MCP exposes the same 5 GET tools.",
+    proof: "test: the native agent and MCP server share five GET tools and keep the app identity",
   },
   "rovo-questions": {
     claim: "The Rovo evaluation holds 34 judge questions.",

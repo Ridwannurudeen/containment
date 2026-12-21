@@ -155,7 +155,7 @@ export function trustedSite(
 const ISSUE_READ_CONCURRENCY = 6;
 
 /** Runs each read with at most six in flight; the first failure stops new reads. */
-async function pooled(ids: string[], read: (id: string) => Promise<unknown>) {
+export async function pooled(ids: string[], read: (id: string) => Promise<unknown>) {
   let next = 0;
   let failed = false;
   await Promise.all(

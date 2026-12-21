@@ -30,6 +30,7 @@ const TOOLS: AgentTool[] = [
   "list_suspect_results",
   "explain_verdict",
 ];
+const ALL_TOOLS: string[] = [...TOOLS, "list_open_investigations"];
 const SITE = "fictional-site";
 const CONTEXT = {
   installContext: `ari:cloud:jira::site/${SITE}`,
@@ -59,11 +60,11 @@ function resourcePath(reference: string) {
   return `${resource.path}/${match[2]}`;
 }
 
-test("w2-a native agent is declared once, over exactly the four existing GET actions", () => {
+test("w2-a native agent is declared once, over exactly the five GET actions", () => {
   assert.equal(manifest.modules["rovo:agent"].length, 1);
   assert.equal(agent.key, "asfound-agent");
   assert(agent.name.length > 0 && agent.name.length <= 30);
-  assert.deepEqual(agent.actions, TOOLS);
+  assert.deepEqual(agent.actions, ALL_TOOLS);
   assert.deepEqual(agent.skills, [skill.key]);
   assert(agent.conversationStarters.length >= 3);
   for (const key of agent.actions) {
@@ -73,12 +74,12 @@ test("w2-a native agent is declared once, over exactly the four existing GET act
     assert(action, `${key} is not an action module`);
     assert.equal(action.actionVerb, "GET");
   }
-  assert.equal(manifest.modules.action.length, 4);
+  assert.equal(manifest.modules.action.length, 5);
 });
 
-test("w2-a skill sits over the same four actions and its directory is valid", () => {
+test("w2-a skill sits over the same five actions and its directory is valid", () => {
   assert.equal(manifest.modules["rovo:skill"].length, 1);
-  assert.deepEqual(skill.dependencies.tools, TOOLS);
+  assert.deepEqual(skill.dependencies.tools, ALL_TOOLS);
   const directory = skill.source.dir as string;
   assert(!directory.startsWith("/") && !directory.includes(".."));
   const file = `${directory}/SKILL.md`;
@@ -92,12 +93,12 @@ test("w2-a skill sits over the same four actions and its directory is valid", ()
   assert(fields.name.length <= 55);
   assert(fields.description.length >= 50 && fields.description.length <= 1024);
   const allowed = String(fields["allowed-tools"]).split(" ");
-  assert.deepEqual([...allowed].sort(), [...TOOLS].sort());
+  assert.deepEqual([...allowed].sort(), [...ALL_TOOLS].sort());
   assert(
     text.split("\n").length <= 500,
     "SKILL.md body must stay under 500 lines",
   );
-  for (const tool of TOOLS) assert(text.includes(`\`${tool}\``), tool);
+  for (const tool of ALL_TOOLS) assert(text.includes(`\`${tool}\``), tool);
 });
 
 test("w2-a prompt is a declared resource file", () => {
@@ -123,7 +124,7 @@ test("the native release retains only Jira, Graph and privacy scopes", () => {
     "read:graph:issue:jira",
     "report:personal-data",
   ]);
-  assert.deepEqual(manifest.modules["rovo:mcp"][0].tools, TOOLS);
+  assert.deepEqual(manifest.modules["rovo:mcp"][0].tools, ALL_TOOLS);
 });
 
 test("the native skill and MCP tools have documented Rovo discovery metadata", () => {
@@ -152,7 +153,7 @@ test("w2-a prompt carries the required refusals and scope limits", () => {
   ];
   for (const [name, pattern] of required)
     assert(pattern.test(prompt), `Prompt is missing: ${name}`);
-  for (const tool of TOOLS) assert(prompt.includes(tool), tool);
+  for (const tool of ALL_TOOLS) assert(prompt.includes(tool), tool);
   assert(!claimsReadingReachesJira(prompt), "Prompt must not claim readings reach Jira");
   for (const word of [/omit/i, /null/, /64-character/])
     assert(word.test(prompt), `Prompt must tell the model about: ${word}`);
@@ -250,6 +251,69 @@ test("w2-r playbooks pass the continuation hash to the declared follow-up input"
 
 test("w2-a the containment starter names a failed calibration", () => {
   assert(agent.conversationStarters.some((s) => /failed calibration/i.test(s) && /lot/i.test(s)));
+});
+
+test("rovodisc a cold chat question with no key routes to list_open_investigations before asking", () => {
+  const prompt = read(resourcePath(agent.prompt)).replace(/\s+/g, " ");
+  const skillText = read(`${skill.source.dir}/SKILL.md`).replace(/\s+/g, " ");
+  for (const [name, text] of [["prompt.md", prompt], ["SKILL.md", skillText]] as const) {
+    assert.match(
+      text,
+      /(?:no key|without a key|supply no key|supplies no key)/i,
+      `${name} must cover a missing key`,
+    );
+    assert.match(text, /list_open_investigations/, name);
+    assert.match(
+      text,
+      /list_open_investigations[^.]*(?:exactly one|one result)[^.]*(?:proceed|use|continue)|(?:exactly one|one (?:result|item))[^.]*list_open_investigations/i,
+      `${name} must proceed with one result`,
+    );
+    assert.match(
+      text,
+      /(?:otherwise|more than one|several)[^.]*(?:list|ask which)|(?:list (?:them|the results|the items)[^.]*ask which)/i,
+      `${name} must list and ask when there are several results`,
+    );
+  }
+  assert(
+    agent.conversationStarters.every((starter) => !/\b(this|that|the) failed calibration\b/i.test(starter)),
+    "starters must not assume a failed Calibration is already in context",
+  );
+  const listAction = manifest.modules.action.find(
+    (entry: { key: string }) => entry.key === "list_open_investigations",
+  );
+  assert(listAction, "list_open_investigations action module is missing");
+  assert.equal(listAction.actionVerb, "GET");
+  assert.equal(Object.keys(listAction.inputs ?? {}).length, 0);
+});
+
+test("rovodisc the list tool reports flagged lots and recorded hold state, and the playbooks cover truncation", () => {
+  const prompt = read(resourcePath(agent.prompt)).replace(/\s+/g, " ");
+  const skillText = read(`${skill.source.dir}/SKILL.md`).replace(/\s+/g, " ");
+  for (const [name, text] of [["prompt.md", prompt], ["SKILL.md", skillText]] as const) {
+    assert.match(text, /flaggedLots/, `${name} must name flaggedLots`);
+    assert.match(text, /unshipped lots flagged for review/i, `${name} must define flagged lots`);
+    assert.match(text, /none[^.]*no recorded hold/i, `${name} must explain none as no recorded hold`);
+    assert.doesNotMatch(text, /heldLots|held lots/i, `${name} must not call flagged lots held`);
+  }
+  assert.match(
+    prompt,
+    /If truncated is true, say only the first 20 are shown and ask for the Jira key if theirs is not listed\./,
+    "prompt.md must cover truncated results",
+  );
+  const listAction = manifest.modules.action.find(
+    (entry: { key: string }) => entry.key === "list_open_investigations",
+  );
+  assert(listAction, "list_open_investigations action module is missing");
+  assert.match(listAction.description, /flagged lots/i);
+  assert.doesNotMatch(listAction.description, /held lots/i);
+  assert.match(listAction.description, /recorded hold state/i);
+});
+
+test("rovodisc starter 3 can be answered from a cold chat by naming an instrument", () => {
+  assert.equal(
+    agent.conversationStarters[2],
+    "Is an instrument I name fit to use, or does it have recorded refusal conditions?",
+  );
 });
 
 function fixture() {
@@ -617,11 +681,13 @@ test("w2-a an agent call with no verified principal or Jira site reads nothing",
 });
 
 test("w2-a the agent's actions accept no onset, policy or write input, so a hypothetical cannot be saved or requested", () => {
-  for (const key of TOOLS) {
+  for (const key of ALL_TOOLS) {
     const action = manifest.modules.action.find(
       (entry: { key: string }) => entry.key === key,
     );
-    const names = Object.keys(action.inputs);
+    const names = Object.keys(
+      key === "list_open_investigations" ? action.inputs ?? {} : action.inputs,
+    );
     assert(
       !names.some((name) => /onset|policy|save|write|hold|approve|release/i.test(name)),
       `${key}: ${names.join(", ")}`,

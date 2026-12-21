@@ -34,6 +34,7 @@ export function createAgentHandler(
       )
         throw appError(APP_ERROR_CODE, "Agent tools require a verified Jira installation.");
       const site = trustedSite(runtime, readAppContext(appContext));
+      if (payload == null && tool === "list_open_investigations") payload = {};
       if (!payload || typeof payload !== "object" || Array.isArray(payload))
         throw appError(APP_ERROR_CODE, "Invalid tool inputs.");
       const input = { ...payload } as Record<string, unknown>;

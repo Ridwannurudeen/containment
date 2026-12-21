@@ -25,8 +25,8 @@ MCP's proof needs an external OAuth client plus the live enforcement test, and M
 
 | Bonus | Qualifying text (rules) | What the app has today | Supported now? |
 | --- | --- | --- | --- |
-| Best Agents | `rovo:agent`, `rovo:agentConnector`, or reusable `rovo:skill` and `rovo:action` modules other agents can invoke as tools [R1] | `rovo:agent`, `rovo:skill` and four actions [1][2] | Modules present; **gate blocked on the owner enabling Rovo**: no Rovo entry point on staging candidate 4, 19 Dec 2026 [27]; live invocation `[VERIFY LIVE]` (checklist row 27) |
-| Best app with Atlassian MCP | Exposes tools through the Atlassian MCP server with `rovo:mcp`; may add open-source skill.md files [R1] | `rovo:mcp` with the same four tools [3] | **Not yet supported**: live MCP test open [6] |
+| Best Agents | `rovo:agent`, `rovo:agentConnector`, or reusable `rovo:skill` and `rovo:action` modules other agents can invoke as tools [R1] | `rovo:agent`, `rovo:skill` and five actions [1][2] | Modules present; **gate blocked on the owner enabling Rovo**: no Rovo entry point on staging candidate 4, 19 Dec 2026 [27]; live invocation `[VERIFY LIVE]` (checklist row 27) |
+| Best app with Atlassian MCP | Exposes tools through the Atlassian MCP server with `rovo:mcp`; may add open-source skill.md files [R1] | `rovo:mcp` with the same five tools [3] | **Not yet supported**: live MCP test open [6] |
 | Best Teamwork Graph integration | Connects data into the graph and/or consumes data from the Teamwork Graph API [R1] | Consumes Teamwork Graph as the current user: linked items, parent and siblings, and items two links away, each source-labelled; one Graph-only clue in the fictional sample [4][8][23] | Staging candidate 3 found one Graph-only clue [26]. Judged-build proof is pending the owner live check. |
 | Best Marketplace published app | Published to the Marketplace, or submitted for listing, with the listing or review-ticket link [R1] | Nothing listed or submitted | **Not yet supported**: no review ticket |
 
@@ -40,14 +40,14 @@ The owner live check is pending. Staging candidate 4 had no Rovo entry point on 
 
 ### Draft write-up if proven live
 
-Containment defines a native Rovo agent, **Containment look-back**, with one Rovo skill and four Rovo actions [1][2]. They answer the questions a quality team asks right after a calibration fails, from the evidence the person asking is allowed to see:
+Containment defines a native Rovo agent, **Containment look-back**, with one Rovo skill and five Rovo actions [1][2]. They answer the questions a quality team asks right after a calibration fails, from the evidence the person asking is allowed to see:
 
 - `run_lookback`: compute the current look-back for a failed Calibration, by Jira key, under the saved onset policy. It returns the evidence revision and a hash for follow-up questions.
 - `list_suspect_results`: page through the failed and indeterminate results.
 - `explain_verdict`: explain one measurement or one lot, including the lot's recorded approval state, kept separate from the evidence revision.
 - `check_fit_for_use`: read an instrument's recorded refusal conditions, such as failed or suspect calibration ancestry.
 
-The skill, `asfound-lookback-review`, depends only on those four tools [2], so it is built to be reused by other agents. [VERIFY LIVE: confirm reuse on the judged build before claiming it.] (checklist row 27)
+The skill, `asfound-lookback-review`, depends only on those five tools [2], so it is built to be reused by other agents. [VERIFY LIVE: confirm reuse on the judged build before claiming it.] (checklist row 27)
 
 Every action is read-only (`actionVerb: GET`) [2]. The agent can explain the recorded approval evidence for GP-26Q4 and the next required action. Authorized people make containment decisions in the Forge panel. The workflow validator checks current approval, and Jira establishes actual work-item status [5][9].
 
@@ -80,7 +80,7 @@ An offline evaluation suite puts 34 judge-style questions to the agent's real ha
 
 ### Draft write-up
 
-Containment exposes the same four read-only tools through Atlassian MCP with the `rovo:mcp` module [3]. An administrator turns the tools on under Connected apps, and an authorized MCP client can ask Containment for a look-back, the suspect results, a verdict explanation or an instrument's refusal conditions before it acts on a measurement [17].
+Containment exposes the same five read-only tools through Atlassian MCP with the `rovo:mcp` module [3]. An administrator turns the tools on under Connected apps, and an authorized MCP client can ask Containment for the open investigations, a look-back, the suspect results, a verdict explanation or an instrument's refusal conditions before it acts on a measurement [17].
 
 The strongest version of this entry is not the tool list. It is the refusal: an external agent using Atlassian's separate Jira MCP server tries to release held lot GP-26Q4, and Jira refuses because the Containment validator finds no current second-person approval [6]. The MCP tools tell the agent why. [VERIFY LIVE] (checklist row 27)
 
@@ -162,9 +162,9 @@ Nothing for this bonus exists at `f2139f2`.
 
 App repository, at commit `f2139f2`:
 
-1. `forge/manifest.yml:22-37`: `rovo:agent` "Containment look-back" with four actions and the skill.
-2. `forge/manifest.yml:38-122`: `rovo:skill` `asfound-lookback-review` depending on the four tools; the four `action` modules, each `actionVerb: GET`.
-3. `forge/manifest.yml:14-21`: `rovo:mcp` exposing the four tools.
+1. `forge/manifest.yml:22-37`: `rovo:agent` "Containment look-back" with five actions and the skill.
+2. `forge/manifest.yml:38-122`: `rovo:skill` `asfound-lookback-review` depending on the five tools; the five `action` modules, each `actionVerb: GET`.
+3. `forge/manifest.yml:14-21`: `rovo:mcp` exposing the five tools.
 4. `forge/manifest.yml:250`: `read:graph:issue:jira` scope.
 5. `forge/manifest.yml:123-130`: `jira:workflowValidator` requiring current second-person approval before release of a held lot.
 6. `docs/release/checklist.md:31`: G4 MCP proof, including `transitionJiraIssue` refusal, denied access, and gating the bonus on the observed result.
