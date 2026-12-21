@@ -1,5 +1,5 @@
 {
-  "pin": "1762807",
+  "pin": "de278ac",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|342": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -306,7 +306,7 @@
     "release copy matches the merged source and every synced judge document|forge/test/submission-truth.test.ts|644-678": "980b3795c7164c54148761a39b904942ea4c7ade1253cc27ece6df0226e87ea6",
     "release lease handoff|forge/test/judge-integration.test.ts|1159-1290": "f20d154e020c986d1c8de03ac50c63245460d23481441a20a2be36d4a15dd86b",
     "releaseLeaseAndCheckOwner|forge/src/containment.ts|2620": "610144c63e4c41ac9c49f6b70ba45e3b6ebef5916ef47d683a547707bec1e2b4",
-    "releaseLeaseAndCheckOwner|forge/src/database.ts|2582-2605": "785ad678b598177974d74792810dc7aabc35c0685328620b1852ced7ac6d5e71",
+    "releaseLeaseAndCheckOwner|forge/src/database.ts|2580-2603": "785ad678b598177974d74792810dc7aabc35c0685328620b1852ced7ac6d5e71",
     "releasedEscalation|forge/src/actions.ts|224-225": "b0550512478479dba017374d197136473eb3d12b1e622d1829746e770d183ec8",
     "report:personal-data|forge/manifest.yml|252": "733419c2dc4c7eced4232efe6fc807685470c42d1e19117e2583fe54d790e004",
     "report:personal-data|forge/scripts/check-manifest.mjs|38-42": "97f09e3114d34cc426736ecf2c16ef6c7d605d0ca637a0360772d75f5468b3a2",
