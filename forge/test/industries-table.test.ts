@@ -8,6 +8,7 @@ import { DEFAULT_SAMPLE_ID, SAMPLES } from "../../shared/sample-lab.ts";
 import { convert } from "../../shared/units.ts";
 import { evaluateImportedCase, parseCase, type CaseDocument } from "../src/case-import.ts";
 import { reportForCalibration } from "../src/core.ts";
+import { CASE_MAX_BYTES } from "../src/records.ts";
 import { sampleRecords } from "../src/service.ts";
 import { RELEASE_ESCALATION } from "../ui/src/escalation.ts";
 
@@ -47,7 +48,7 @@ const ILLUSTRATIONS: Record<string, string> = {
   "pressure.json": "Aerospace and medical-device seal pressure testing",
   "pressure-reversal.json":
     "Aerospace and medical-device seal pressure testing (customer review)",
-  "torque.json": "Automotive IATF 16949 torque-tool verification",
+  "torque.json": "Automotive torque-tool verification",
   "compound.json": "Valve actuator pressure and torque verification",
 };
 
@@ -235,7 +236,7 @@ function sampleRow(id: (typeof SAMPLE_IDS)[number]): string[] {
     reviewText(report.results.filter(flagged).length, report),
     singleLotsText(report),
     SAMPLE_GATE,
-    `Configure > Sample: ${picker} > Create sample lab > Open failed calibration <KEY> > Look-back panel (Look-back: ${report.failure.instrumentId})`,
+    `Configure > Save settings > Sample: ${picker} > Create sample lab > Open failed calibration <KEY> > Look-back panel (Look-back: ${report.failure.instrumentId})`,
   ];
 }
 
@@ -327,13 +328,13 @@ function caseRow(
       reproduce = `Lab > Import case > Load pressure example > Import ${document.title} > Create Jira review`;
       break;
     case "pressure-reversal.json":
-      reproduce = `Lab > Import case > Load pressure reversal example > Import ${document.title} > Preview 001 ↔ 003 exchange (read-only preview) > Create Jira review`;
+      reproduce = `Lab > Import case > Load pressure reversal example > Preview 001 ↔ 003 exchange (read-only preview) > Import ${document.title} > Create Jira review`;
       break;
     case "torque.json":
       reproduce = `Lab > Import case > Load torque example > Import ${document.title} > Create Jira review`;
       break;
     case "compound.json":
-      reproduce = `Lab > Import case > Case file (${relative}) > Preview case > Import ${document.title} > Case failed calibration: ${failures
+      reproduce = `Lab > Import case > Case file (choose ${relative} from a repository checkout) > Preview case > Import ${document.title} > Case failed calibration: ${failures
         .map(({ id }) => id)
         .join(" or ")} > Create Jira review`;
       break;
@@ -404,7 +405,7 @@ test("the pressure-reversal exchange note recomputes from the engine", () => {
     !afterFlagged.some(({ measurementId }) => measurementId === first.id),
   );
   const sentence =
-    `On the saved \`pressure-reversal.json\` case, **Preview 001 ↔ 003 exchange** swaps ${first.id} and ${third.id} without saving: ` +
+    `On the unsaved \`pressure-reversal.json\` example preview, before Import, **Preview 001 ↔ 003 exchange** swaps ${first.id} and ${third.id} without saving: ` +
     `the flagged count stays ${afterFlagged.length} (still conforms ${afterReport.counts["still conforms"]}, now fails ${afterReport.counts["now fails"]}, indeterminate ${afterReport.counts.indeterminate}), ` +
     `and the shipped customer requiring review moves from ${beforeCustomers} to ${afterCustomers}. ` +
     "**Import** saves the original readings.";
@@ -482,17 +483,27 @@ test("the Scope by design section answers the three limits from the repository",
   )?.[1];
   assert.ok(csvHeader && scope.includes(csvHeader), "CSV header");
   assert.ok(scope.includes("bench-bridge"));
-  assert.match(scope, /simulated port/);
+  assert.match(scope, /fake port \(`bench-bridge\/serial\.test\.ts`\)/);
+  assert.match(scope, /`COM1` to `COM255`/);
   assert.match(scope, /physical hardware/);
   assert.ok(scope.includes("asfound-notice-withdrawn"));
   assert.ok(scope.includes("owner to verify"));
   assert.ok(scope.includes(RELEASE_ESCALATION), "shared escalation wording");
+  assert.ok(read("forge/src/actions.ts").includes(RELEASE_ESCALATION));
   assert.ok(scope.includes("pending merge of lane sweep"));
   assert.ok(scope.includes("reconcileReleases"));
+  assert.ok(scope.includes(`${CASE_MAX_BYTES / 1024} KiB`));
+  const maxFailures = /const MAX_FAILURES = (\d+);/.exec(read("forge/src/case-import.ts"))?.[1];
+  assert.ok(maxFailures && scope.includes(`up to ${maxFailures} failed calibrations`));
+  assert.match(
+    read("forge/manifest.yml"),
+    /key: asfound-calibration-reconcile\n\s+function: lab-reconcile\n\s+interval: fiveMinute/,
+  );
+  assert.ok(scope.includes(`${csvHeader.split(",").length}-column CSV`));
   assert.doesNotMatch(
-    scope,
+    doc,
     /\b(?:FDA|ISO(?:\/IEC)?|IATF|21 CFR|ILAC|HIPAA|GDPR|GMP|CFR)\b/i,
-    "Scope by design must not cite a regulation",
+    "The document must not cite a regulation",
   );
 });
 
@@ -517,7 +528,8 @@ test("control labels in the reproduction column exist in the UI source", () => {
     assert.ok(caseImport.includes(label), `CaseImport.tsx has ${label}`);
   const html = read("forge/static/index.html");
   for (const label of [
-    "Sample",
+    ">Sample<",
+    "Save settings",
     "Create sample lab",
     "Open investigation",
     "Open failed calibration",
@@ -531,6 +543,10 @@ test("control labels in the reproduction column exist in the UI source", () => {
     assert.ok(admin.includes(label), `admin.ts has ${label}`);
   const panel = read("forge/ui/src/Panel.tsx");
   assert.ok(panel.includes("Look-back: {report.failure.instrumentId}"));
+  assert.ok(panel.includes("Withdraw draft"));
+  const manifest = read("forge/manifest.yml");
+  assert.match(manifest, /^\s+title: Lab$/m);
+  assert.match(manifest, /^\s+title: Look-back$/m);
 });
 
 test("the document matches scripts/industries-table.mjs byte for byte", () => {
