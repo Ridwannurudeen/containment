@@ -69,6 +69,7 @@ import {
   lotCauseReports,
   flaggedLots,
   noticeReviewResolved,
+  recordEvidenceRevision,
   type ContainmentRecord,
 } from "./containment.ts";
 import {
@@ -1310,6 +1311,17 @@ export class LabService {
         const snapshot = await this.readSnapshot(site);
         await verifySnapshot?.(snapshot);
         await this.db.finishSampleCreation(site);
+        const store = this.containmentStore();
+        if (store) {
+          try {
+            await recordEvidenceRevision(store, site, snapshot.revision);
+          } catch (error: unknown) {
+            console.error(
+              "Evidence revision time mark failed; the sample is ready:",
+              errorSummary(error),
+            );
+          }
+        }
         return {
           done: true,
           message: "Investigation ready. Open it now or finish the optional sample setup.",
@@ -1318,6 +1330,18 @@ export class LabService {
       const message = await this.advanceSampleFixtures(site, settings, existing, sample);
       if (message) return { done: false, message, operation: operationId };
       await this.db.finishSampleCreation(site);
+      const store = this.containmentStore();
+      if (store) {
+        try {
+          const snapshot = await this.readSnapshot(site);
+          await recordEvidenceRevision(store, site, snapshot.revision);
+        } catch (error: unknown) {
+          console.error(
+            "Evidence revision time mark failed; the sample is ready:",
+            errorSummary(error),
+          );
+        }
+      }
       return {
         done: true,
         message: `${records.length} records and ${lab.measurements.length} measurements ready. The failed calibration is ready for look-back.`,
@@ -3492,6 +3516,16 @@ export class LabService {
         throw new NotebookConflictError(
           "The lab changed. Reload before saving your edit.",
         );
+      if (store) {
+        try {
+          await recordEvidenceRevision(store, site, confirmed.revision);
+        } catch (error: unknown) {
+          console.error(
+            "Evidence revision time mark failed; the save continues:",
+            errorSummary(error),
+          );
+        }
+      }
       if (confirmation && correctionBatch && store) {
         let jobs = correctionJobs;
         if (

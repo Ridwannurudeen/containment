@@ -34,3 +34,13 @@ const CORRECTION_OUTBOX_KEY = "asfound-staged-corrections";
  * never lose the record and the correction row is written only on confirm.
  */
 export const correctionOutboxKey = () => CORRECTION_OUTBOX_KEY;
+
+const EVIDENCE_REVISION_KEY = "asfound-evidence-revision";
+
+/**
+ * One containment row records the latest evidence revision and the time it
+ * was saved. The release sweep compares that time with Jira's changelog time
+ * for a transition into a release status, so it needs no schema change and a
+ * sample reset removes it with every other decision.
+ */
+export const evidenceRevisionKey = () => EVIDENCE_REVISION_KEY;

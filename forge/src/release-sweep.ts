@@ -27,13 +27,21 @@ export type ReleaseSweepStore = Pick<
 
 export type ReleaseSweepContainment = Pick<
   ContainmentService,
-  "queueReleaseGuard" | "revertRelease"
+  "queueReleaseGuard" | "revertRelease" | "releaseEntryLegitimate"
 >;
 
-export type ReleaseSweepJira = Pick<Jira, "issue" | "previousStatusId">;
+export type ReleaseSweepJira = Pick<Jira, "issue" | "previousStatusChange">;
 
-function tracked(state: ContainmentRecord | undefined): boolean {
-  return !!state && (!!state.hold || !!state.additionalHolds?.length);
+/**
+ * A containment row for a lot work item is tracked even without a hold row:
+ * a flagged lot whose hold was never recorded (or was cleared) still reaches
+ * the guard, which decides from the current evidence and marker.
+ */
+function tracked(
+  state: ContainmentRecord | undefined,
+  id: string,
+): boolean {
+  return !!state && state.lotIssueId === id;
 }
 
 function rateLimited(error: unknown): boolean {
@@ -45,8 +53,12 @@ function rateLimited(error: unknown): boolean {
  * issue-updated event. Each lot is re-checked by the same guard recovery as
  * the event path: the guard's own validator decision leaves an approved lot
  * untouched and otherwise moves it back to its previous status, or labels it
- * `asfound-release-unapproved` with a comment. The sweep never takes a write
- * for a lot it cannot read or verify beyond what the event path takes.
+ * `asfound-release-unapproved` with a comment. The sweep acts only on
+ * releases that bypassed or raced the gate: a lot whose verified release
+ * covers the current evidence, or whose entry predates the current evidence
+ * revision, is left in its release status for post-release escalation. The
+ * sweep never takes a write for a lot it cannot read or verify beyond what
+ * the event path takes.
  */
 export async function sweepReleasedLots(dependencies: {
   db: ReleaseSweepStore;
@@ -77,7 +89,7 @@ export async function sweepReleasedLots(dependencies: {
     }
     try {
       const state = await db.getContainment(site, id);
-      if (tracked(state)) {
+      if (tracked(state, id)) {
         const issue: JiraIssue = await jira.issue(id);
         if (
           issue.id === id &&
@@ -88,8 +100,12 @@ export async function sweepReleasedLots(dependencies: {
             issue.fields.status.id,
           )
         ) {
-          const from = (await jira.previousStatusId(id)) ?? "";
-          if (await containment.queueReleaseGuard(site, id, { from }))
+          const entry = await jira.previousStatusChange(id);
+          const from = entry?.from ?? "";
+          if (
+            !(await containment.releaseEntryLegitimate(site, id, entry?.at)) &&
+            (await containment.queueReleaseGuard(site, id, { from }))
+          )
             await containment.revertRelease(site, id, { from }, labPath);
         }
       }

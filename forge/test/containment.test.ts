@@ -3541,9 +3541,9 @@ test("legacy calculation approvals go stale and require a new approval", async (
   const issueId = f.lot.issueId!;
   assert.equal(await f.place(), true);
   await f.service.sign(SITE, f.failure.issueId, f.lot.id, f.report.hash, JUDGE);
+  assert.equal(await f.release(), true);
   const state = f.states.get(issueId)!;
   const hold = state.hold!;
-  assert.equal(await f.release(), true);
 
   // Model a persisted, signed hold and Jira mirror from before the upgrade.
   const legacyGeneration = hold.generation;

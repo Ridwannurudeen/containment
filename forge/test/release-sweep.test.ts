@@ -110,11 +110,16 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
       },
     ]),
   );
+  // Evidence revision time marks: the release sweep compares the Jira
+  // transition time into a release status with the time the current evidence
+  // revision existed. History times run 60 s ahead of the test clock so a
+  // validator pass recorded with the real clock precedes the transition.
+  const REVISION_KEY = "asfound-evidence-revision";
+  let historyMs = Date.now() + 60_000;
   const histories = new Map<
     string,
     { created: string; items: HistoryItem[] }[]
   >();
-  let historyTick = 0;
   const recordHistory = (
     issue: JiraIssue,
     fromId: string,
@@ -124,7 +129,7 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
   ) => {
     const entries = histories.get(issue.id) ?? [];
     entries.push({
-      created: new Date(Date.UTC(2026, 11, 21, 10, 0, historyTick++)).toISOString(),
+      created: new Date(historyMs).toISOString(),
       items: [
         {
           field: "status",
@@ -136,9 +141,19 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
         },
       ],
     });
+    historyMs += 1000;
     histories.set(issue.id, entries);
   };
   const states = new Map<string, ContainmentRecord>();
+  states.set(REVISION_KEY, {
+    version: 1,
+    lotId: "evidence-revision",
+    lotIssueId: REVISION_KEY,
+    evidenceRevision: {
+      revision: panel.revision,
+      at: new Date().toISOString(),
+    },
+  } as never);
   const leases = new Map<string, string>();
   const guards = new Map<
     string,
@@ -234,6 +249,7 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
   >();
   const faults = {
     unready: false,
+    hideHistoryTimes: false,
     failIssueRead: new Set<string>(),
   };
   const back: { id: string; name: string; to: { id: string; name: string } }[] =
@@ -290,7 +306,11 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
           key: issue.key,
           fields: issue.fields,
           properties: issue.properties,
-          changelog: { histories: histories.get(issue.id) ?? [] },
+          changelog: {
+            histories: faults.hideHistoryTimes
+              ? (histories.get(issue.id) ?? []).map(({ created: _created, ...entry }) => entry)
+              : histories.get(issue.id) ?? [],
+          },
         });
       }
       if (options.method === "PUT") {
@@ -420,6 +440,59 @@ function fixture(sample: Sample = SAMPLES["mass-v2"]) {
     cursor: () => cursorStore.get(SITE),
     cursorWrites: () => cursorWrites,
     recordHistory,
+    historyClock: () => historyMs,
+    revisionMark: () =>
+      (
+        states.get(REVISION_KEY) as
+          | { evidenceRevision?: { revision: string; at: string } }
+          | undefined
+      )?.evidenceRevision,
+    async setRevision(revision: string, atMs: number) {
+      panel.revision = revision;
+      states.set(REVISION_KEY, {
+        version: 1,
+        lotId: "evidence-revision",
+        lotIssueId: REVISION_KEY,
+        evidenceRevision: {
+          revision,
+          at: new Date(atMs).toISOString(),
+        },
+      } as never);
+    },
+    clearRevisionMark() {
+      states.delete(REVISION_KEY);
+    },
+    async recordCorrection(recordedAtMs: number, revision = panel.revision) {
+      const key = `asfound-correction:${failure.issueId}`;
+      const existing = states.get(key) as
+        | (ContainmentRecord & { corrections?: unknown[] })
+        | undefined;
+      const counts = {
+        "still conforms": 0,
+        "not made worse": 0,
+        "not accepted at release": 0,
+        indeterminate: 0,
+        "now fails": 0,
+      };
+      const side = { hash: report.hash, revision, counts, needingReview: 0, customers: [], held: [], lots: [] };
+      states.set(key, {
+        ...(existing ?? { version: 1, lotId: "correction", lotIssueId: key }),
+        corrections: [
+          ...(existing?.corrections ?? []),
+          {
+            id: `correction-${recordedAtMs}`,
+            recordedAt: new Date(recordedAtMs).toISOString(),
+            calibrationId: failure.record.data.id,
+            calibrationIssueId: failure.issueId,
+            policy: "step",
+            changes: [],
+            before: { ...side, revision: "a".repeat(64) },
+            after: side,
+            staleApprovals: [],
+          },
+        ],
+      } as never);
+    },
     commitStatus(issueId: string, id: string, name: string) {
       const issue = issues.get(issueId)!;
       const previous = issue.fields.status;
@@ -463,7 +536,7 @@ const eventFor = (issue: JiraIssue) => ({
 
 async function heldInDone(
   f: ReturnType<typeof fixture>,
-  options: { approve?: boolean; back?: boolean } = {},
+  options: { approve?: boolean; back?: boolean; stale?: boolean } = {},
 ) {
   await f.service.hold(
     SITE,
@@ -480,11 +553,36 @@ async function heldInDone(
       f.report.hash,
       SIGNER,
     );
+  if (options.stale)
+    await f.setRevision("b".repeat(64), f.historyClock() - 1000);
   const issue = f.issues.get(f.lot.issueId!)!;
   if (options.back !== false)
     f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
   f.commitStatus(issue.id, "42", "Done");
   return issue;
+}
+
+function verifiedReleaseOf(
+  f: ReturnType<typeof fixture>,
+  issueId: string,
+): { hash: string; revision: string; at: string } | undefined {
+  return (
+    f.states.get(issueId) as
+      | { verifiedRelease?: { hash: string; revision: string; at: string } }
+      | undefined
+  )?.verifiedRelease;
+}
+
+function flaggedLotSeed(f: ReturnType<typeof fixture>) {
+  const result = f.report.results.find(
+    (row) => row.overall === "now fails" || row.overall === "indeterminate",
+  );
+  assert.ok(result, "the fixture report flags at least one reading");
+  const entry = f.panel.records.find(
+    ({ record }) => record.kind === "lot" && record.data.id === result.lot,
+  );
+  assert.ok(entry?.issueId, "the flagged lot is a mapped lot");
+  return { lotId: result.lot, issueId: entry.issueId };
 }
 
 function writesSince(f: ReturnType<typeof fixture>, from: number) {
@@ -525,8 +623,10 @@ test("a correction committed after the validator's final read, the lot reaching 
   const readOwner = f.db.releaseLeaseAndCheckOwner.bind(f.db);
   f.db.releaseLeaseAndCheckOwner = async (site, name, owner) => {
     const owns = await readOwner(site, name, owner);
-    // The correction commits just after the validator's final SQL read.
+    // The correction commits just after the validator's final SQL read and
+    // records when its new evidence revision was written.
     f.panel.revision = "b".repeat(64);
+    await f.recordCorrection(Date.now(), "b".repeat(64));
     return owns;
   };
   assert.equal(
@@ -557,10 +657,204 @@ test("a correction committed after the validator's final read, the lot reaching 
   assert.match(f.guardComments(issue.id)[0], /moved back to Held/);
 });
 
+test("a legitimate release that passes the validator records verifiedRelease on the containment state", async () => {
+  const f = fixture();
+  await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  await f.service.sign(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    SIGNER,
+  );
+  const issue = f.issues.get(f.lot.issueId!)!;
+  assert.equal(
+    await f.service.validateRelease(SITE, issue.id, "Done", undefined, "42"),
+    true,
+  );
+  const verified = verifiedReleaseOf(f, issue.id);
+  assert.ok(verified, "the validator recorded the verified release");
+  assert.equal(verified.hash, f.report.hash);
+  assert.equal(verified.revision, "a".repeat(64));
+  assert.ok(
+    Date.parse(verified.at) <= Date.now() &&
+      Date.parse(verified.at) > Date.now() - 60_000,
+    "the verified release carries its recorded time",
+  );
+});
+
+test("a legitimately released lot corrected after release is left in its release status with zero Jira writes", async () => {
+  const f = fixture();
+  await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  await f.service.sign(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    SIGNER,
+  );
+  const issue = f.issues.get(f.lot.issueId!)!;
+  assert.equal(
+    await f.service.validateRelease(SITE, issue.id, "Done", undefined, "42"),
+    true,
+  );
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  f.commitStatus(issue.id, "42", "Done");
+  // Hours later a correction produces a newer evidence revision.
+  await f.setRevision("b".repeat(64), f.historyClock() + 3_600_000);
+  const before = f.calls.length;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Done");
+  assert.deepEqual(writesSince(f, before), []);
+  assert.equal(transitionPosts(f, issue.id, before).length, 0);
+  assert.equal(f.guardComments(issue.id).length, 0);
+  assert.equal(f.guards.size, 0);
+  // A second run is equally untouched.
+  const afterFirst = f.calls.length;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Done");
+  assert.deepEqual(writesSince(f, afterFirst), []);
+  assert.equal(f.guardComments(issue.id).length, 0);
+});
+
+test("a pre-upgrade released lot with no verifiedRelease is untouched unless the changelog proves a race", async () => {
+  // A release before this version shipped: no verifiedRelease record. The
+  // newer evidence revision was written after the transition, so untouched.
+  const untouched = fixture();
+  const issue = await heldInDone(untouched, { approve: true });
+  assert.equal(verifiedReleaseOf(untouched, issue.id), undefined);
+  await untouched.setRevision("b".repeat(64), untouched.historyClock() + 3_600_000);
+  const before = untouched.calls.length;
+  await untouched.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Done");
+  assert.deepEqual(writesSince(untouched, before), []);
+  assert.equal(untouched.guardComments(issue.id).length, 0);
+
+  // No record and no evidence revision time: the changelog cannot prove a
+  // race, so the lot is left in place.
+  const unknown = fixture();
+  const unknownIssue = await heldInDone(unknown, { approve: true });
+  unknown.clearRevisionMark();
+  unknown.panel.revision = "b".repeat(64);
+  const unknownBefore = unknown.calls.length;
+  await unknown.reconcile({}, { cloudId: SITE });
+  assert.equal(unknownIssue.fields.status.name, "Done");
+  assert.deepEqual(writesSince(unknown, unknownBefore), []);
+
+  // The changelog proves a race: the current evidence revision was recorded
+  // before the entry, here from the stored correction record alone.
+  const raced = fixture();
+  await raced.service.hold(
+    SITE,
+    raced.failure.issueId,
+    raced.lot.id,
+    raced.report.hash,
+    HOLDER,
+  );
+  await raced.service.sign(
+    SITE,
+    raced.failure.issueId,
+    raced.lot.id,
+    raced.report.hash,
+    SIGNER,
+  );
+  await raced.setRevision("b".repeat(64), raced.historyClock() - 2000);
+  raced.clearRevisionMark();
+  await raced.recordCorrection(raced.historyClock() - 1000, "b".repeat(64));
+  const racedIssue = raced.issues.get(raced.lot.issueId!)!;
+  raced.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  raced.commitStatus(racedIssue.id, "42", "Done");
+  await raced.reconcile({}, { cloudId: SITE });
+  assert.equal(racedIssue.fields.status.name, "Held");
+  assert.equal(raced.guardComments(racedIssue.id).length, 1);
+});
+
+test("a release that bypassed the validator is recovered", async () => {
+  const f = fixture();
+  const issue = await heldInDone(f, { back: true });
+  assert.equal(verifiedReleaseOf(f, issue.id), undefined);
+  const before = f.calls.length;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Held");
+  assert.equal(transitionPosts(f, issue.id, before).length, 1);
+  assert.equal(f.guardComments(issue.id).length, 1);
+});
+
+test("an entry time that cannot be established fails closed to the same guard recovery as the event path", async () => {
+  const f = fixture();
+  await f.service.hold(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    HOLDER,
+  );
+  await f.service.sign(
+    SITE,
+    f.failure.issueId,
+    f.lot.id,
+    f.report.hash,
+    SIGNER,
+  );
+  const issue = f.issues.get(f.lot.issueId!)!;
+  assert.equal(
+    await f.service.validateRelease(SITE, issue.id, "Done", undefined, "42"),
+    true,
+  );
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  f.commitStatus(issue.id, "42", "Done");
+  await f.setRevision("b".repeat(64), f.historyClock() + 3_600_000);
+  f.faults.hideHistoryTimes = true;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Held");
+  assert.equal(f.guardComments(issue.id).length, 1);
+  assert.equal(f.guards.size, 0);
+});
+
+test("a tracked lot flagged without a hold row is swept and recovered through the guard", async () => {
+  const f = fixture();
+  const { lotId, issueId } = flaggedLotSeed(f);
+  const issue: JiraIssue = {
+    id: issueId,
+    key: `LAB-${issueId}`,
+    fields: {
+      project: { id: "10000" },
+      status: { id: "42", name: "Done" },
+      labels: [SAMPLE_LABEL],
+      issuelinks: [],
+    },
+    properties: {},
+  };
+  f.issues.set(issueId, issue);
+  f.recordHistory(issue, "41", "Held", "42", "Done");
+  f.states.set(issueId, {
+    version: 1,
+    lotId,
+    lotIssueId: issueId,
+  });
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  const before = f.calls.length;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Held");
+  assert.equal(transitionPosts(f, issueId, before).length, 1);
+  assert.equal(f.guardComments(issueId).length, 1);
+});
+
 test("the sweep applies the same guard recovery wording as the event path", async () => {
   const swept = fixture();
-  const sweptIssue = await heldInDone(swept, { approve: true });
-  swept.panel.revision = "b".repeat(64);
+  const sweptIssue = await heldInDone(swept, { approve: true, stale: true });
   await swept.reconcile({}, { cloudId: SITE });
 
   const evented = fixture();
@@ -592,8 +886,7 @@ test("a lot in Done whose approval covers current evidence is left untouched wit
 
 test("idempotence: two consecutive scheduled runs recover a stale approval once", async () => {
   const f = fixture();
-  const issue = await heldInDone(f, { approve: true });
-  f.panel.revision = "b".repeat(64);
+  const issue = await heldInDone(f, { approve: true, stale: true });
   const before = f.calls.length;
   await f.reconcile({}, { cloudId: SITE });
   assert.equal(issue.fields.status.name, "Held");
@@ -653,8 +946,7 @@ test("a lease held by a user action leaves a pending guard that the next schedul
 
 test("a concurrent issue-updated event and sweep recover the lot once", async () => {
   const f = fixture();
-  const issue = await heldInDone(f, { approve: true });
-  f.panel.revision = "b".repeat(64);
+  const issue = await heldInDone(f, { approve: true, stale: true });
   const before = f.calls.length;
   await Promise.allSettled([
     f.reconcile({}, { cloudId: SITE }),
@@ -740,7 +1032,8 @@ test("a stale approval, an unsigned hold, a repaired hold and another-source hol
       );
     const issue = f.issues.get(f.lot.issueId!)!;
     const state = f.states.get(issue.id)!;
-    if (reason === "stale") f.panel.revision = "b".repeat(64);
+    if (reason === "stale")
+      await f.setRevision("b".repeat(64), f.historyClock() - 1000);
     if (reason === "repaired") state.hold!.ready = false;
     if (reason === "other-source")
       state.additionalHolds = [

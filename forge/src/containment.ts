@@ -23,7 +23,7 @@ import {
   type JiraIssue,
 } from "./jira.ts";
 import { jiraEvidenceAssumptions, reportForCalibration } from "./core.ts";
-import { correctionKey, correctionOutboxKey, onsetKey } from "./onset-key.ts";
+import { correctionKey, correctionOutboxKey, evidenceRevisionKey, onsetKey } from "./onset-key.ts";
 import {
   addCorrectionRecords,
   type CorrectionActorKind,
@@ -358,6 +358,37 @@ export interface ContainmentRecord {
   correctionsTruncated?: number;
   /** Present only on the outbox row keyed by `correctionOutboxKey`: staged corrections waiting to be confirmed. */
   pendingCorrections?: PendingCorrection[];
+  /**
+   * The release the validator allowed for this lot: the look-back hash and
+   * evidence revision it read, and when it allowed the release. The scheduled
+   * sweep uses it to leave a legitimately released lot in its release status.
+   */
+  verifiedRelease?: { hash: string; revision: string; at: string };
+  /** Present only on the row keyed by `evidenceRevisionKey`: when the latest evidence revision was saved. */
+  evidenceRevision?: { revision: string; at: string };
+}
+
+/**
+ * Records when an evidence revision was saved, on the containment row keyed
+ * by `evidenceRevisionKey`. The scheduled release sweep compares this time
+ * with the Jira changelog time of a transition into a release status.
+ */
+export async function recordEvidenceRevision(
+  db: Pick<Store, "getContainment" | "putContainment">,
+  site: string,
+  revision: string,
+  at = new Date().toISOString(),
+): Promise<void> {
+  if (!revision) return;
+  const key = evidenceRevisionKey();
+  const current = await db.getContainment(site, key);
+  if (current?.evidenceRevision?.revision === revision) return;
+  await db.putContainment(site, {
+    version: 1,
+    lotId: "evidence-revision",
+    lotIssueId: key,
+    evidenceRevision: { revision, at },
+  });
 }
 
 export function holdForSource(state: ContainmentRecord | undefined, source: string) {
@@ -2607,8 +2638,22 @@ export class ContainmentService {
         "Lab setup or another operation is running; retry shortly.",
       );
     let allowed = false;
+    let verified: { hash: string; revision: string } | undefined;
     try {
-      allowed = await this.releaseAllowed(site, lotIssueId, targetStatus, { onStale, statusId: targetStatusId });
+      allowed = await this.releaseAllowed(site, lotIssueId, targetStatus, {
+        onStale,
+        statusId: targetStatusId,
+        onVerified: (evidence) => {
+          verified = evidence;
+        },
+      });
+      // Record the verified release while the sample lease is held and before
+      // the final SQL owner check, so that fence stays the last read.
+      if (allowed && verified)
+        await this.recordVerifiedRelease(site, lotIssueId, verified);
+    } catch (error: unknown) {
+      allowed = false;
+      throw error;
     } finally {
       if (!allowed) await this.db.releaseLease(site, "sample", owner);
     }
@@ -2642,6 +2687,97 @@ export class ContainmentService {
     const context = decision === "stale" ? "review-stale" : "review-unavailable";
     onStale?.(CASE_REVIEW_REFUSALS[context], context);
     return false;
+  }
+
+  private async recordVerifiedRelease(
+    site: string,
+    lotIssueId: string,
+    evidence: { hash: string; revision: string },
+  ): Promise<void> {
+    const state = await this.db.getContainment(site, lotIssueId);
+    if (!state) return;
+    state.verifiedRelease = {
+      hash: evidence.hash,
+      revision: evidence.revision,
+      at: new Date().toISOString(),
+    };
+    await this.db.putContainment(site, state);
+  }
+
+  /**
+   * Whether the lot's entry into a release status at `enteredAt` was either
+   * let through by the validator on the current evidence or happened before
+   * the current evidence revision existed, as recorded by the sweep's
+   * evidence revision mark or a stored correction. False when the entry time
+   * or the evidence cannot be established, so the sweep fails closed to the
+   * same guard recovery as the event path. When the entry time is known but
+   * the newer revision time is not, the lot is left for post-release
+   * escalation: the sweep never reverts on a missing record alone.
+   */
+  async releaseEntryLegitimate(
+    site: string,
+    lotIssueId: string,
+    enteredAt: number | undefined,
+  ): Promise<boolean> {
+    if (enteredAt === undefined || !Number.isFinite(enteredAt)) return false;
+    try {
+      const state = await this.db.getContainment(site, lotIssueId);
+      if (!state?.hold) return false;
+      const current = await this.current(
+        site,
+        state.hold.calibrationIssueId,
+        state.lotId,
+        undefined,
+        true,
+      );
+      const revision = current.snapshot.revision;
+      const hash = current.snapshot.report?.hash ?? "";
+      const verified = state.verifiedRelease;
+      if (
+        verified &&
+        verified.revision === revision &&
+        verified.hash === hash &&
+        Date.parse(verified.at) <= enteredAt
+      )
+        return true;
+      const revisionAt = await this.evidenceRevisionTime(site, revision, hash);
+      // The changelog cannot prove a race without the revision time, so the
+      // lot stays for post-release escalation (never revert on a missing record).
+      if (revisionAt === undefined) return true;
+      return enteredAt < revisionAt;
+    } catch {
+      // Unverifiable evidence goes to the guard, which fails closed like the
+      // event path (labels and comments when approval cannot be verified).
+      return false;
+    }
+  }
+
+  /** Earliest recorded time the given evidence revision existed, when stored. */
+  private async evidenceRevisionTime(
+    site: string,
+    revision: string,
+    hash: string,
+  ): Promise<number | undefined> {
+    const times: number[] = [];
+    const add = (at: unknown) => {
+      if (typeof at !== "string") return;
+      const parsed = Date.parse(at);
+      if (Number.isFinite(parsed)) times.push(parsed);
+    };
+    const mark = await this.db.getContainment(site, evidenceRevisionKey());
+    if (mark?.evidenceRevision?.revision === revision)
+      add(mark.evidenceRevision.at);
+    const records = await this.db.listRecords(site);
+    const sources = new Set<string>();
+    for (const { record, issueId } of records)
+      if (record.kind === "calibration" && issueId) sources.add(issueId);
+    for (const source of sources) {
+      const saved = await this.db.getContainment(site, correctionKey(source));
+      for (const entry of saved?.corrections ?? [])
+        if (entry.after.revision === revision && entry.after.hash === hash)
+          add(entry.recordedAt);
+    }
+    return times.length ? Math.min(...times) : undefined;
   }
 
   /**
@@ -2822,10 +2958,12 @@ export class ContainmentService {
     {
       onStale,
       onCalculationUpgrade,
+      onVerified,
       statusId,
     }: {
       onStale?: (reason: string) => void;
       onCalculationUpgrade?: (reason: string) => void;
+      onVerified?: (evidence: { hash: string; revision: string }) => void;
       statusId?: string;
     } = {},
   ): Promise<boolean> {
@@ -2837,12 +2975,21 @@ export class ContainmentService {
       const issue = await this.jira.issue(lotIssueId);
       if (hasLotHoldMarker(issue)) return false;
       // No hold, so no approval: a lot flagged in the saved report is refused.
-      if (await this.flaggedWithoutHold(site, lotIssueId)) {
+      let panelRevision: string | undefined;
+      if (
+        await this.flaggedWithoutHold(site, lotIssueId, (panel) => {
+          panelRevision = panel.revision;
+        })
+      ) {
         onStale?.(unapprovedFlagged);
         return false;
       }
       const confirmed = await this.db.getContainment(site, lotIssueId);
-      return !confirmed?.hold && !confirmed?.additionalHolds?.length;
+      const allowed =
+        !confirmed?.hold && !confirmed?.additionalHolds?.length;
+      if (allowed && panelRevision !== undefined)
+        onVerified?.({ hash: "", revision: panelRevision });
+      return allowed;
     }
     const hold = state.hold;
     if (!holdApprovalRecorded(hold)) return false;
@@ -2913,8 +3060,12 @@ export class ContainmentService {
       }
     }
     const confirmed = await this.db.getContainment(site, lotIssueId);
-    return canonical(confirmed?.hold) === canonical(hold) &&
+    const allowed =
+      canonical(confirmed?.hold) === canonical(hold) &&
       canonical(confirmed?.additionalHolds ?? []) === canonical(state.additionalHolds ?? []);
+    if (allowed)
+      onVerified?.({ hash: snapshot.report?.hash ?? "", revision: snapshot.revision });
+    return allowed;
   }
 
   /**
@@ -3229,6 +3380,24 @@ export class ContainmentService {
           approval: { generation, baseRevision: snapshot.revision, phase: "complete" },
         };
         await this.db.putContainment(site, state);
+        await recordEvidenceRevision(
+          this.db,
+          site,
+          snapshotRevision({
+            settings: snapshot.settings,
+            lab: {
+              ...snapshot.lab,
+              calibrations: snapshot.lab.calibrations.map((entry) => {
+                if (entry.id !== found.failure.id) return entry;
+                const { savedOnset: _saved, onsetRevision: _old, ...base } =
+                  entry as OnsetCalibration;
+                return { ...base, onsetRevision: generation };
+              }),
+            },
+            records: snapshot.records,
+            failures: snapshot.failures,
+          }),
+        );
         return {};
       }
       // The approver must read the same ticket, and it must still say the same.
@@ -3287,6 +3456,24 @@ export class ContainmentService {
       // This row commits the authorized onset and the work still to do.
       // Failures after this write resume without reverting saved evidence.
       await this.db.putContainment(site, state);
+      await recordEvidenceRevision(
+        this.db,
+        site,
+        snapshotRevision({
+          settings: snapshot.settings,
+          lab: {
+            ...snapshot.lab,
+            calibrations: snapshot.lab.calibrations.map((entry) => {
+              if (entry.id !== found.failure.id) return entry;
+              const { savedOnset: _saved, onsetRevision: _old, ...base } =
+                entry as OnsetCalibration;
+              return { ...base, savedOnset: applied, onsetRevision: generation };
+            }),
+          },
+          records: snapshot.records,
+          failures: snapshot.failures,
+        }),
+      );
       return phase === "complete" ? {} : { pending: true };
     }, 30, userLeaseWaitMs(started, this.leaseWaitMs));
   }
@@ -3360,12 +3547,14 @@ export class ContainmentService {
   private async flaggedWithoutHold(
     site: string,
     lotIssueId: string,
+    onPanel?: (panel: PanelSnapshot) => void,
   ): Promise<boolean> {
     const mapped = (await this.db.listRecords(site)).find(
       (entry) => entry.issueId === lotIssueId && entry.record.kind === "lot",
     );
     if (!mapped) return false;
     const base = await this.lab.panelUnderLease(site, lotIssueId);
+    onPanel?.(base);
     if ((await unavailableOnsets(base, (id) => this.jira.issue(id))).length)
       throw new EvidenceUnavailable();
     return (

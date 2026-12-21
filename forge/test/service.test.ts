@@ -7681,7 +7681,12 @@ test("measurement import never places a fixture hold, and a sample without GP-26
   const panel = await service.panel(SITE, issueId);
   const rows = panel.lab.measurements.slice(0, 1);
   await service.saveMeasurements(SITE, panel.revision, rows);
-  assert.equal(db.containment.size, 0);
+  assert.equal(
+    [...db.containment.values()].filter(
+      (state) => !!state.hold || !!state.additionalHolds?.length,
+    ).length,
+    0,
+  );
 
   const thermalDb = new MemoryNotebook();
   const thermalFake = new FakeJira();
@@ -7692,7 +7697,11 @@ test("measurement import never places a fixture hold, and a sample without GP-26
   );
   await untilDone(() => thermal.createSample(SITE));
   assert.equal(
-    [...thermalDb.containment.keys()].filter((key) => key.startsWith(`${SITE}:`)).length,
+    [...thermalDb.containment.keys()].filter(
+      (key) =>
+        key.startsWith(`${SITE}:`) &&
+        !key.endsWith(":asfound-evidence-revision"),
+    ).length,
     0,
   );
 });

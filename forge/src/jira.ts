@@ -775,11 +775,14 @@ export class Jira {
   }
 
   /**
-   * The status id the work item moved from into its current status, read from
-   * Jira's changelog. Used by the scheduled release sweep when the
-   * issue-updated event was not delivered.
+   * The status transition Jira's changelog records into the work item's
+   * current status: the status id it moved from and, when Jira recorded one,
+   * the transition time in epoch milliseconds. Used by the scheduled release
+   * sweep when the issue-updated event was not delivered.
    */
-  async previousStatusId(issueId: string): Promise<string | undefined> {
+  async previousStatusChange(
+    issueId: string,
+  ): Promise<{ from: string; at?: number } | undefined> {
     const read = jiraReader("issue history", "Reload the work item and retry.");
     const raw = read.object(
       await this.json<unknown>(
@@ -862,7 +865,16 @@ export class Jira {
         return right.created - left.created;
       return right.order - left.order;
     });
-    return (ordered.find((entry) => entry.current) ?? ordered[0]).from;
+    const chosen = ordered.find((entry) => entry.current) ?? ordered[0];
+    return {
+      from: chosen.from,
+      ...(chosen.created === undefined ? {} : { at: chosen.created }),
+    };
+  }
+
+  /** The status id the work item moved from into its current status. */
+  async previousStatusId(issueId: string): Promise<string | undefined> {
+    return (await this.previousStatusChange(issueId))?.from;
   }
 
   async findSample(
