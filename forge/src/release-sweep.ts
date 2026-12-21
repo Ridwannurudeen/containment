@@ -1,127 +1,280 @@
-import type { ContainmentRecord, ContainmentService } from "./containment.ts";
-import type { Database } from "./database.ts";
+import type { Database, ReleaseSweepState } from "./database.ts";
 import { JiraError, type Jira, type JiraIssue } from "./jira.ts";
+import { evidenceRevisionKey } from "./onset-key.ts";
 import { isReleaseStatus, type SiteSettings } from "./records.ts";
 
 /**
- * At most this many tracked lots are examined per five-minute reconcile run.
- * A Forge invocation ends within 25 s (see WRITE_LEASE_SECONDS in service.ts)
- * and the reconciler stops starting new calibration work after 12 s
- * (RECONCILE_BUDGET_MS), leaving about 13 s; five tracked lots with their
- * Jira reads and guard recovery fit in that window. The stored cursor
- * resumes at the next lot, so a site with many lots never exceeds the limit.
+ * At most this many candidate lots are examined per five-minute reconcile
+ * run. A candidate is any tracked or mapped lot not yet flagged and not yet
+ * confirmed for its current release entry.
  */
 export const RELEASE_SWEEP_LIMIT = 5;
 
-/** Same reconcile budget as RECONCILE_BUDGET_MS in service.ts: no new work after 12 s. */
-const RELEASE_SWEEP_BUDGET_MS = 12_000;
+/** The sweep stops starting new lot checks after this own slice (8 s). */
+export const RELEASE_SWEEP_BUDGET_MS = 8_000;
+
+/** Lot ids listed per scan page; skipped decisions do not count as examined lots. */
+const RELEASE_SWEEP_SCAN_LIMIT = 100;
+
+/**
+ * Stated clock and commit skew allowance. A verifiedRelease matches a Jira
+ * changelog entry when its stored transition time (enteredAt when a guard
+ * stored one, otherwise its own recorded time) is within this window of the
+ * entry. A revision mark or correction whose pre-write time is within this
+ * window of the verified time and the entry is treated as raced with the
+ * transition (the tie rule).
+ */
+export const RELEASE_ENTRY_SKEW_MS = 120_000;
+
+/** Confirmed release entries are rechecked at most this often, never every pass. */
+export const CONFIRMED_RECHECK_MS = 60 * 60 * 1000;
+
+/**
+ * The label and comment that raise one visible, reversible review flag for a
+ * release Containment could not confirm was checked. This is not the guard's
+ * unapproved label and never states that the release was wrong.
+ */
+export const RELEASE_REVIEW_LABEL = "asfound-release-review";
+
+export function releaseReviewComment(issueKey: string, statusName: string): string {
+  return `Lot ${issueKey} is in the release status ${statusName}, but Containment could not confirm that this release was checked. A person should review this release and its approval. The lot was not moved and its status was not changed. Label ${RELEASE_REVIEW_LABEL} added for review; remove it after review.`;
+}
 
 export type ReleaseSweepStore = Pick<
   Database,
   | "getSettings"
   | "getContainment"
   | "listReleaseSweepIds"
-  | "getReleaseSweepCursor"
-  | "putReleaseSweepCursor"
+  | "getReleaseSweepRecord"
+  | "putVerifiedSinceOnce"
+  | "putReleaseSweepState"
+  | "listCorrectionRows"
 >;
 
-export type ReleaseSweepContainment = Pick<
-  ContainmentService,
-  "queueReleaseGuard" | "revertRelease" | "releaseEntryLegitimate"
+export type ReleaseSweepJira = Pick<
+  Jira,
+  "issue" | "previousStatusChange" | "findComment" | "comment" | "addLabel"
 >;
-
-export type ReleaseSweepJira = Pick<Jira, "issue" | "previousStatusChange">;
-
-/**
- * A containment row for a lot work item is tracked even without a hold row:
- * a flagged lot whose hold was never recorded (or was cleared) still reaches
- * the guard, which decides from the current evidence and marker.
- */
-function tracked(
-  state: ContainmentRecord | undefined,
-  id: string,
-): boolean {
-  return !!state && state.lotIssueId === id;
-}
 
 function rateLimited(error: unknown): boolean {
   return error instanceof JiraError && error.status === 429;
 }
 
 /**
- * Reconciles tracked lots left in a configured release status without their
- * issue-updated event. Each lot is re-checked by the same guard recovery as
- * the event path: the guard's own validator decision leaves an approved lot
- * untouched and otherwise moves it back to its previous status, or labels it
- * `asfound-release-unapproved` with a comment. The sweep acts only on
- * releases that bypassed or raced the gate: a lot whose verified release
- * covers the current evidence, or whose entry predates the current evidence
- * revision, is left in its release status for post-release escalation. The
- * sweep never takes a write for a lot it cannot read or verify beyond what
- * the event path takes.
+ * Reconciles mapped and tracked lots left in a configured release status
+ * without an issue-updated event. The sweep only detects: it never writes a
+ * status transition and never moves a lot back. When it finds a release it
+ * cannot confirm was checked by Containment, it raises one visible,
+ * reversible review flag (label RELEASE_REVIEW_LABEL plus one comment) and
+ * leaves the decision to a person.
+ *
+ * An entry before asfound-verified-since is never flagged automatically. An
+ * entry at or after it is confirmed only by a bound verifiedRelease record;
+ * otherwise it is flagged for review. A read error, SQL error or other throw
+ * skips that lot for this run without any Jira write, and the failure is
+ * rethrown after the run's state is saved. Flagged and confirmed lots are not
+ * re-read every pass: confirmed entries are rechecked hourly at most, and a
+ * real status change into a release status clears the lot's decision.
  */
 export async function sweepReleasedLots(dependencies: {
   db: ReleaseSweepStore;
   jira: ReleaseSweepJira;
-  containment: ReleaseSweepContainment;
   site: string;
-  labPath: (projectKey: string) => string;
-  started?: number;
+  now?: () => number;
 }): Promise<void> {
-  const { db, jira, containment, site, labPath } = dependencies;
-  const started = dependencies.started ?? Date.now();
-  if (Date.now() - started > RELEASE_SWEEP_BUDGET_MS) return;
-  const settings: SiteSettings | undefined = await db.getSettings(site);
-  if (!settings) return;
-  const after = await db.getReleaseSweepCursor(site);
-  const ids = await db.listReleaseSweepIds(site, after, RELEASE_SWEEP_LIMIT);
-  if (!ids.length) {
-    if (after !== "") await db.putReleaseSweepCursor(site, "");
-    return;
+  const { db, jira, site } = dependencies;
+  const now = dependencies.now ?? Date.now;
+  const deadline = now() + RELEASE_SWEEP_BUDGET_MS;
+  const record = await db.getReleaseSweepRecord(site);
+  let verifiedSince = record.verifiedSince;
+  let settings: SiteSettings | undefined;
+  if (verifiedSince === undefined) {
+    settings = await db.getSettings(site);
+    if (!settings) return;
+    verifiedSince = await db.putVerifiedSinceOnce(
+      site,
+      new Date(now()).toISOString(),
+    );
   }
-  let lastCompleted = after;
-  let completedPage = true;
+  const verifiedSinceMs = Number.isFinite(Date.parse(verifiedSince))
+    ? Date.parse(verifiedSince)
+    : now();
+  const state: ReleaseSweepState = record.state;
+  const initialCursor = state.cursor;
+  let decisionsChanged = false;
+  let examined = 0;
+  let stop = false;
   const failures: unknown[] = [];
-  for (const id of ids) {
-    if (Date.now() - started > RELEASE_SWEEP_BUDGET_MS) {
-      completedPage = false;
-      break;
+
+  const raiseReviewFlag = async (
+    issue: JiraIssue,
+    enteredAt: number,
+  ): Promise<void> => {
+    const id = issue.id;
+    const text = releaseReviewComment(
+      issue.key || id,
+      issue.fields.status.name,
+    );
+    if (!(await jira.findComment(id, text))) await jira.comment(id, text);
+    if (!issue.fields.labels.includes(RELEASE_REVIEW_LABEL))
+      await jira.addLabel(id, RELEASE_REVIEW_LABEL);
+    state.flagged[id] = { enteredAt, decidedAt: now() };
+    decisionsChanged = true;
+  };
+
+  const examineLot = async (id: string): Promise<void> => {
+    const issue = await jira.issue(id);
+    if (
+      issue.id !== id ||
+      issue.fields.project.id !== settings!.projectId ||
+      !isReleaseStatus(
+        settings!,
+        issue.fields.status.name,
+        issue.fields.status.id,
+      )
+    )
+      return;
+    const entry = await jira.previousStatusChange(id);
+    const enteredAt = entry?.at;
+    if (typeof enteredAt !== "number" || !Number.isFinite(enteredAt)) {
+      await raiseReviewFlag(issue, now());
+      return;
     }
-    try {
-      const state = await db.getContainment(site, id);
-      if (tracked(state, id)) {
-        const issue: JiraIssue = await jira.issue(id);
-        if (
-          issue.id === id &&
-          issue.fields.project.id === settings.projectId &&
-          isReleaseStatus(
-            settings,
-            issue.fields.status.name,
-            issue.fields.status.id,
-          )
-        ) {
-          const entry = await jira.previousStatusChange(id);
-          const from = entry?.from ?? "";
+    if (enteredAt < verifiedSinceMs) {
+      state.confirmed[id] = { enteredAt, decidedAt: now() };
+      decisionsChanged = true;
+      return;
+    }
+    const lotState = await db.getContainment(site, id);
+    const candidate = lotState?.verifiedRelease;
+    const preliminary =
+      !!candidate &&
+      candidate.generation === (lotState?.hold?.generation ?? "") &&
+      Math.abs(
+        (typeof candidate.enteredAt === "number" &&
+        Number.isFinite(candidate.enteredAt)
+          ? candidate.enteredAt
+          : Date.parse(candidate.at)) - enteredAt,
+      ) <= RELEASE_ENTRY_SKEW_MS &&
+      Number.isFinite(Date.parse(candidate.at));
+    if (preliminary) {
+      const markRow = await db.getContainment(site, evidenceRevisionKey());
+      const revisions =
+        markRow?.evidenceRevisions?.length
+          ? markRow.evidenceRevisions
+          : markRow?.evidenceRevision
+            ? [markRow.evidenceRevision]
+            : [];
+      const entryBound = typeof candidate!.enteredAt === "number";
+      let bound = true;
+      if (!entryBound) {
+        const recordedAt = Date.parse(candidate!.at);
+        const from = recordedAt - RELEASE_ENTRY_SKEW_MS;
+        const to = enteredAt + RELEASE_ENTRY_SKEW_MS;
+        for (const mark of revisions) {
           if (
-            !(await containment.releaseEntryLegitimate(site, id, entry?.at)) &&
-            (await containment.queueReleaseGuard(site, id, { from }))
+            !mark ||
+            typeof mark.revision !== "string" ||
+            typeof mark.at !== "string" ||
+            mark.revision === candidate!.revision
           )
-            await containment.revertRelease(site, id, { from }, labPath);
+            continue;
+          const at = Date.parse(mark.at);
+          if (Number.isFinite(at) && at >= from && at <= to) {
+            bound = false;
+            break;
+          }
+        }
+        if (bound) {
+          const corrections = await db.listCorrectionRows(site);
+          for (const correction of corrections) {
+            if (
+              correction.beforeRevision !== candidate!.revision ||
+              correction.afterRevision === candidate!.revision
+            )
+              continue;
+            const at = Date.parse(correction.recordedAt);
+            if (Number.isFinite(at) && at >= from && at <= to) {
+              bound = false;
+              break;
+            }
+          }
         }
       }
-      lastCompleted = id;
-    } catch (error: unknown) {
-      if (rateLimited(error)) {
-        completedPage = false;
-        failures.push(error);
+      if (bound) {
+        state.confirmed[id] = { enteredAt, decidedAt: now() };
+        decisionsChanged = true;
+        return;
+      }
+    }
+    await raiseReviewFlag(issue, enteredAt);
+  };
+
+  try {
+    outer: while (examined < RELEASE_SWEEP_LIMIT && !stop) {
+      if (now() >= deadline) break;
+      const ids = await db.listReleaseSweepIds(
+        site,
+        state.cursor,
+        RELEASE_SWEEP_SCAN_LIMIT,
+      );
+      if (!ids.length) {
+        state.cursor = "";
         break;
       }
-      failures.push(error);
-      lastCompleted = id;
+      let consumedAll = true;
+      for (const id of ids) {
+        if (now() >= deadline) {
+          stop = true;
+          consumedAll = false;
+          break outer;
+        }
+        const confirmed = state.confirmed[id];
+        if (
+          state.flagged[id] ||
+          (confirmed && now() - confirmed.decidedAt < CONFIRMED_RECHECK_MS)
+        ) {
+          state.cursor = id;
+          continue;
+        }
+        examined++;
+        if (!settings) {
+          settings = await db.getSettings(site);
+          if (!settings) return;
+        }
+        try {
+          await examineLot(id);
+        } catch (error: unknown) {
+          if (rateLimited(error)) {
+            failures.push(error);
+            consumedAll = false;
+            stop = true;
+            break outer;
+          }
+          failures.push(error);
+        }
+        state.cursor = id;
+        if (examined >= RELEASE_SWEEP_LIMIT) {
+          if (
+            ids.indexOf(id) === ids.length - 1 &&
+            ids.length < RELEASE_SWEEP_SCAN_LIMIT
+          ) {
+            state.cursor = "";
+          } else {
+            consumedAll = false;
+          }
+          break;
+        }
+      }
+      if (consumedAll && ids.length < RELEASE_SWEEP_SCAN_LIMIT) {
+        state.cursor = "";
+        break;
+      }
+      if (!consumedAll && !stop) break;
     }
+  } finally {
+    if (decisionsChanged || state.cursor !== initialCursor)
+      await db.putReleaseSweepState(site, state);
   }
-  const nextCursor =
-    completedPage && ids.length < RELEASE_SWEEP_LIMIT ? "" : lastCompleted;
-  if (nextCursor !== after) await db.putReleaseSweepCursor(site, nextCursor);
   if (failures.length) throw failures[0];
 }

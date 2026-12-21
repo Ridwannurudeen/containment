@@ -47,6 +47,10 @@ import {
   type JiraResponse,
   type JiraTransport,
 } from "../src/jira.ts";
+import {
+  RELEASE_REVIEW_LABEL,
+  sweepReleasedLots,
+} from "../src/release-sweep.ts";
 import { onsetKey } from "../src/onset-key.ts";
 import {
   LEGACY_RELEASE_STATUS,
@@ -314,6 +318,17 @@ interface FakeComment {
 interface FakeIssue extends JiraIssue {
   _comments: FakeComment[];
   _props: Map<string, unknown>;
+  _changelog?: {
+    created: string;
+    items: {
+      field: string;
+      fieldId: string;
+      from: string;
+      fromString: string;
+      to: string;
+      toString: string;
+    }[];
+  }[];
 }
 
 interface FakeTransition {
@@ -596,6 +611,10 @@ function coreTransport(state: WorldState, asApp: boolean): JiraTransport {
           key: issue.key,
           fields: structuredClone(issue.fields),
           properties: structuredClone(Object.fromEntries(issue._props)),
+          changelog: {
+            total: issue._changelog?.length ?? 0,
+            histories: structuredClone(issue._changelog ?? []),
+          },
         });
       }
       if (method === "PUT") {
@@ -998,21 +1017,24 @@ function buildWorld(
     });
   };
 
+  const sweep = async (): Promise<void> => {
+    await sweepReleasedLots({ db: rawDb, jira: appJira, site: SITE });
+  };
   const reconcile = async (): Promise<void> => {
     let failure: unknown;
     let failed = false;
-    try {
-      await containment.reconcileReleases(SITE, (key) => `/lab/${key}`);
-    } catch (error: unknown) {
-      failure = error;
-      failed = true;
-    }
-    try {
-      await service.reconcile(SITE);
-    } catch (error: unknown) {
-      if (!failed) {
-        failure = error;
-        failed = true;
+    for (const step of [
+      () => service.reconcile(SITE),
+      () => containment.reconcileReleases(SITE, (key) => `/lab/${key}`),
+      () => sweep(),
+    ]) {
+      try {
+        await step();
+      } catch (error: unknown) {
+        if (!failed) {
+          failure = error;
+          failed = true;
+        }
       }
     }
     if (failed) throw failure;
@@ -1029,6 +1051,7 @@ function buildWorld(
     invokeLab,
     releaseVerdict,
     reconcile,
+    sweep,
     advance(seconds: number) {
       sql.now += seconds;
     },
@@ -1055,6 +1078,7 @@ interface World {
     targetStatusId: string,
   ) => Promise<{ result: boolean; errorMessage?: string }>;
   reconcile: () => Promise<void>;
+  sweep: () => Promise<void>;
   advance: (seconds: number) => void;
 }
 
@@ -2013,6 +2037,30 @@ async function runReconcileOp(ctx: OpContext) {
   }
 }
 
+async function runSweepOp(ctx: OpContext) {
+  ctx.trace.push("  sweep");
+  const before = new Map<string, string>();
+  for (const [id, issue] of ctx.world.state.issues)
+    before.set(id, issue.fields.status?.name ?? "");
+  try {
+    await ctx.world.sweep();
+    ctx.trace.push("    -> ok");
+  } catch (error: unknown) {
+    ctx.trace.push(
+      `    -> interrupted: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  for (const [id, status] of before) {
+    if (status !== "Done") continue;
+    const issue = ctx.world.state.issues.get(id);
+    assert.equal(
+      issue?.fields.status?.name,
+      "Done",
+      `sweep moved released lot ${id} back from Done`,
+    );
+  }
+}
+
 type OpName =
   | "import"
   | "edit"
@@ -2028,7 +2076,8 @@ type OpName =
   | "runLookBack"
   | "savePolicy"
   | "staleSettings"
-  | "reconcile";
+  | "reconcile"
+  | "sweep";
 
 function pickOp(rng: () => number): OpName {
   const r = rng();
@@ -2046,7 +2095,7 @@ function pickOp(rng: () => number): OpName {
   if (r < 0.88) return "draftNotice";
   if (r < 0.92) return "withdrawNotice";
   if (r < 0.96) return "onsetPropose";
-  return "onsetApprove";
+  return r < 0.98 ? "onsetApprove" : "sweep";
 }
 
 async function runOp(ctx: OpContext, op: OpName): Promise<void> {
@@ -2084,6 +2133,8 @@ async function runOp(ctx: OpContext, op: OpName): Promise<void> {
       return await runStaleSettings(ctx);
     case "reconcile":
       return await runReconcileOp(ctx);
+    case "sweep":
+      return await runSweepOp(ctx);
   }
 }
 
@@ -3694,6 +3745,97 @@ if (
       assert.equal(rebound.hash, reboundEvidence.hash, "the fixture hold was rebound to the approved evidence");
       await drain(world, trace, false);
       await verifyInvariants(world, ledger, trace, 0);
+    });
+
+    test("the sweep flags a missing approval for review without moving the lot and leaves a bound legitimate release alone", { timeout: REGRESSION_TIMEOUT_MS }, async () => {
+      const template = await buildTemplate();
+      const world = cloneWorld(template, rngFor(2204239999));
+      world.faults.rate = 0;
+      world.faults.disarm();
+      const observed = await observe(world);
+      const lots = await Promise.all(
+        observed.lots.map(async (lotId) => ({
+          lotId,
+          issueId: await lotIssueId(world, lotId),
+        })),
+      );
+      assert(lots.length >= 2, "template needs at least two lots");
+      const [legit, bypass] = lots;
+      const held = await world.invokeLab(
+        "holdLot",
+        { lotId: legit.lotId, hash: observed.hash, revision: observed.revision },
+        extFor(observed.failureIssueId),
+        "account-member",
+      );
+      assert.equal(held.ok, true, `hold failed: ${held.error}`);
+      const signed = await world.invokeLab(
+        "signRelease",
+        { lotId: legit.lotId, hash: observed.hash, revision: observed.revision },
+        extFor(observed.failureIssueId),
+        "account-signer",
+      );
+      assert.equal(signed.ok, true, `sign failed: ${signed.error}`);
+      const allowed = await world.rawDb.getContainment(SITE, legit.issueId);
+      assert(allowed?.hold?.ready, "legit lot hold is not ready");
+      const verdict = await world.releaseVerdict(legit.issueId, DONE_STATUS_ID);
+      assert.equal(verdict.result, true, "validator refused a current signed hold");
+      const verified = (await world.rawDb.getContainment(SITE, legit.issueId))
+        ?.verifiedRelease;
+      assert.ok(verified, "validator allow did not record verifiedRelease");
+      assert.equal(verified!.generation, allowed!.hold!.generation);
+      const entry = Date.now() + 30_000;
+      const markDone = (issueId: string) => {
+        const issue = world.state.issues.get(issueId)!;
+        issue.fields.status = { id: DONE_STATUS_ID, name: "Done" };
+        issue._changelog = [
+          ...(issue._changelog ?? []),
+          {
+            created: new Date(entry).toISOString(),
+            items: [
+              {
+                field: "status",
+                fieldId: "status",
+                from: "1",
+                fromString: "To Do",
+                to: DONE_STATUS_ID,
+                toString: "Done",
+              },
+            ],
+          },
+        ];
+      };
+      markDone(legit.issueId);
+      markDone(bypass.issueId);
+      const runs = Math.ceil(lots.length / 5);
+      for (let run = 0; run < runs; run++) await world.sweep();
+      const legitIssue = world.state.issues.get(legit.issueId)!;
+      const bypassIssue = world.state.issues.get(bypass.issueId)!;
+      assert.equal(legitIssue.fields.status.name, "Done", "sweep moved the bound lot back");
+      assert.equal(bypassIssue.fields.status.name, "Done", "sweep moved the bypass lot back");
+      assert.equal(
+        legitIssue.fields.labels.includes(RELEASE_REVIEW_LABEL),
+        false,
+        "an entry-bound legitimate release was labelled",
+      );
+      assert.equal(
+        legitIssue._comments.some((comment) =>
+          JSON.stringify(comment.body).includes("could not confirm"),
+        ),
+        false,
+        "an entry-bound legitimate release was commented",
+      );
+      assert.equal(
+        bypassIssue.fields.labels.includes(RELEASE_REVIEW_LABEL),
+        true,
+        "a missing approval at entry was not flagged within ceil(lots/5) runs",
+      );
+      const reviews = bypassIssue._comments.filter((comment) =>
+        JSON.stringify(comment.body).includes("could not confirm"),
+      );
+      assert.equal(reviews.length, 1, "the review comment was not written once");
+      const before = bypassIssue._comments.length;
+      await world.sweep();
+      assert.equal(bypassIssue._comments.length, before, "a repeat sweep added a review comment");
     });
   });
 }

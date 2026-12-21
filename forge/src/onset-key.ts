@@ -38,9 +38,24 @@ export const correctionOutboxKey = () => CORRECTION_OUTBOX_KEY;
 const EVIDENCE_REVISION_KEY = "asfound-evidence-revision";
 
 /**
- * One containment row records the latest evidence revision and the time it
- * was saved. The release sweep compares that time with Jira's changelog time
- * for a transition into a release status, so it needs no schema change and a
- * sample reset removes it with every other decision.
+ * One containment row records a bounded history of evidence revisions and the
+ * time each was written (stamped before the write). The release sweep compares
+ * those times with Jira's changelog time for a transition into a release
+ * status, so it needs no schema change and a sample reset removes it with
+ * every other decision.
  */
 export const evidenceRevisionKey = () => EVIDENCE_REVISION_KEY;
+
+const VERIFIED_SINCE_KEY = "asfound-verified-since";
+
+/**
+ * One containment row records the first run time of this build. A release
+ * whose entry is at or after this time needs a verifiedRelease record bound
+ * to that entry; an earlier entry is never flagged automatically.
+ */
+export const verifiedSinceKey = () => VERIFIED_SINCE_KEY;
+
+const RELEASE_SWEEP_KEY = "asfound-release-sweep";
+
+/** One containment row holds the release sweep cursor, confirmed set and flagged set. */
+export const releaseSweepKey = () => RELEASE_SWEEP_KEY;

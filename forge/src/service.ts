@@ -3341,6 +3341,9 @@ export class LabService {
       throw new NotebookConflictError(
         "The lab changed. Reload before saving your edit.",
       );
+    // Stamped before the first write of this save, so the revision history
+    // records when the save began writing (the race tie rule uses this time).
+    const revisionWrittenAt = new Date().toISOString();
     const store = this.containmentStore();
     // A correction is secondary to the edit: none of its work may decide the
     // save result, so failures below are contained here and in the outbox.
@@ -3418,6 +3421,7 @@ export class LabService {
               records: current.records,
               failures: current.failures,
             }),
+          revisionWrittenAt,
         );
         correctionReady = true;
       } catch (error: unknown) {
@@ -3518,7 +3522,12 @@ export class LabService {
         );
       if (store) {
         try {
-          await recordEvidenceRevision(store, site, confirmed.revision);
+          await recordEvidenceRevision(
+            store,
+            site,
+            confirmed.revision,
+            revisionWrittenAt,
+          );
         } catch (error: unknown) {
           console.error(
             "Evidence revision time mark failed; the save continues:",
@@ -3548,6 +3557,8 @@ export class LabService {
               current,
               fresh,
               confirmation.validation?.reports ?? new Map(),
+              undefined,
+              revisionWrittenAt,
             );
             for (const job of jobs) {
               const id = stagedIds.get(job.record.calibrationIssueId);
@@ -3664,6 +3675,7 @@ export class LabService {
     after: LabSnapshot,
     reports: ReadonlyMap<string, LookBackReport>,
     afterRevision: () => string = () => after.revision,
+    recordedAt = new Date().toISOString(),
   ): Promise<CorrectionJob[]> {
     const priorRows = new Map(before.lab.measurements.map((row) => [row.id, row]));
     // New readings are not corrections; only existing readings changed in place.
@@ -3814,7 +3826,7 @@ export class LabService {
       jobs.push({
         record: {
           id: randomUUID(),
-          recordedAt: new Date().toISOString(),
+          recordedAt,
           calibrationId: failure.id,
           calibrationIssueId: failure.issueId,
           policy: after.settings.policy,

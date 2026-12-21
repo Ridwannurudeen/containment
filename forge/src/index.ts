@@ -31,7 +31,6 @@ import {
 import { onsetKey } from "./onset-key.ts";
 import {
   sweepReleasedLots,
-  type ReleaseSweepContainment,
   type ReleaseSweepJira,
   type ReleaseSweepStore,
 } from "./release-sweep.ts";
@@ -1789,8 +1788,7 @@ export function createReconcile(dependencies: {
   appContext(): InstallationContext;
   db: Pick<Database, "ensureSchema"> & ReleaseSweepStore;
   prepareStorage(feature: "core" | "cases"): Promise<void>;
-  containment: Pick<ContainmentService, "reconcileReleases"> &
-    ReleaseSweepContainment;
+  containment: Pick<ContainmentService, "reconcileReleases">;
   jira: ReleaseSweepJira;
   service: Pick<LabService, "reconcile">;
   labPath(projectKey: string): string;
@@ -1813,19 +1811,30 @@ export function createReconcile(dependencies: {
         throw preparationError;
       }
     }
+    const failures: unknown[] = [];
+    // Reconcile runs first so the sweep's own 8 s slice never starves
+    // calibration work. Each step is isolated: a persistent reconcileReleases
+    // failure cannot skip the sweep, and a sweep failure cannot skip reconcile.
+    try {
+      await dependencies.service.reconcile(site, started);
+    } catch (error: unknown) {
+      failures.push(error);
+    }
     try {
       await dependencies.containment.reconcileReleases(site, dependencies.labPath);
+    } catch (error: unknown) {
+      failures.push(error);
+    }
+    try {
       await sweepReleasedLots({
         db: dependencies.db,
         jira: dependencies.jira,
-        containment: dependencies.containment,
         site,
-        labPath: dependencies.labPath,
-        started,
       });
-    } finally {
-      await dependencies.service.reconcile(site, started);
+    } catch (error: unknown) {
+      failures.push(error);
     }
+    if (failures.length) throw failures[0];
     try {
       await dependencies.db.ensureSchema("cases");
     } catch (error: unknown) {
@@ -1833,7 +1842,7 @@ export function createReconcile(dependencies: {
       try {
         await dependencies.prepareStorage("cases");
       } catch (preparationError: unknown) {
-        if (!(preparationError instanceof StoragePendingError)) throw preparationError;
+        if (preparationError instanceof StoragePendingError) throw preparationError;
       }
     }
     return { statusCode: 204 };

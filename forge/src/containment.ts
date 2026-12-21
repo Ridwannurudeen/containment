@@ -12,7 +12,7 @@ import {
   type MeasurementResult,
 } from "../../shared/engine.ts";
 import { MASS_V3_CORRECTIONS, massV3Correction, SAMPLES } from "../../shared/sample-lab.ts";
-import type { Database, MappedRecord } from "./database.ts";
+import { StoragePendingError, type Database, type MappedRecord } from "./database.ts";
 import { JIRA_COMMENT_LIMIT } from "./evidence-comment.ts";
 import {
   Jira,
@@ -359,19 +359,41 @@ export interface ContainmentRecord {
   /** Present only on the outbox row keyed by `correctionOutboxKey`: staged corrections waiting to be confirmed. */
   pendingCorrections?: PendingCorrection[];
   /**
-   * The release the validator allowed for this lot: the look-back hash and
-   * evidence revision it read, and when it allowed the release. The scheduled
-   * sweep uses it to leave a legitimately released lot in its release status.
+   * The transition into a release status that Containment checked for this
+   * lot: the evidence it verified, when it recorded the check, and the hold
+   * generation then in effect ("" when the lot had no hold row). The
+   * scheduled sweep matches it to the Jira changelog entry time within
+   * RELEASE_ENTRY_SKEW_MS, and a guard pass over a real issue-update event also
+   * stores the entry time it covered; a stale record never covers a later entry.
    */
-  verifiedRelease?: { hash: string; revision: string; at: string };
-  /** Present only on the row keyed by `evidenceRevisionKey`: when the latest evidence revision was saved. */
-  evidenceRevision?: { revision: string; at: string };
+  verifiedRelease?: {
+    hash: string;
+    revision: string;
+    at: string;
+    generation: string;
+    /** Jira changelog entry time (epoch ms) covered by a guard pass of a real update event. */
+    enteredAt?: number;
+  };
+  /** Present only on the row keyed by `evidenceRevisionKey`: the latest evidence revision and when it was written. */
+  evidenceRevision?: EvidenceRevisionMark;
+  /** Present on the same row: bounded history, oldest first, of revision marks. */
+  evidenceRevisions?: EvidenceRevisionMark[];
 }
 
+export interface EvidenceRevisionMark {
+  revision: string;
+  at: string;
+}
+
+/** Bounded revision history kept on the evidence revision mark row. */
+export const EVIDENCE_REVISION_HISTORY_LIMIT = 100;
+
 /**
- * Records when an evidence revision was saved, on the containment row keyed
- * by `evidenceRevisionKey`. The scheduled release sweep compares this time
- * with the Jira changelog time of a transition into a release status.
+ * Records when an evidence revision was written, on the containment row keyed
+ * by `evidenceRevisionKey`, keeping a bounded history. The time is stamped
+ * before the write it describes. The scheduled release sweep uses the history
+ * to tell whether a revision other than the verified one was recorded around
+ * a release entry.
  */
 export async function recordEvidenceRevision(
   db: Pick<Store, "getContainment" | "putContainment">,
@@ -382,12 +404,22 @@ export async function recordEvidenceRevision(
   if (!revision) return;
   const key = evidenceRevisionKey();
   const current = await db.getContainment(site, key);
-  if (current?.evidenceRevision?.revision === revision) return;
+  const history =
+    current?.evidenceRevisions?.length
+      ? current.evidenceRevisions
+      : current?.evidenceRevision
+        ? [current.evidenceRevision]
+        : [];
+  if (history.at(-1)?.revision === revision) return;
+  const next = [...history, { revision, at }].slice(
+    -EVIDENCE_REVISION_HISTORY_LIMIT,
+  );
   await db.putContainment(site, {
     version: 1,
     lotId: "evidence-revision",
     lotIssueId: key,
-    evidenceRevision: { revision, at },
+    evidenceRevision: next[next.length - 1],
+    evidenceRevisions: next,
   });
 }
 
@@ -754,7 +786,7 @@ type Store = Pick<
   | "queueReleaseGuard"
   | "listReleaseGuards"
   | "completeReleaseGuard"
-> & Partial<Pick<Database, "getRun" | "getCaseReviewTarget" | "getImportedCase" | "hasNativeLot" | "hasCaseReviewHistory" | "hasUnresolvedCaseReview">>;
+> & Partial<Pick<Database, "getRun" | "getCaseReviewTarget" | "getImportedCase" | "hasNativeLot" | "hasCaseReviewHistory" | "hasUnresolvedCaseReview" | "forgetReleaseSweepDecision">>;
 type Authorize = (
   issueId: string,
   action: "edit" | "transition" | "link",
@@ -2689,95 +2721,61 @@ export class ContainmentService {
     return false;
   }
 
+  /**
+   * Records the transition into a release status that Containment checked.
+   * The validator calls it before its final SQL read; a guard pass over a real
+   * issue-update event also stores the changelog entry time it covered. A
+   * missing containment row is created for a mapped lot so the record can
+   * still bind that transition (for example a no-hold release).
+   */
   private async recordVerifiedRelease(
     site: string,
     lotIssueId: string,
     evidence: { hash: string; revision: string },
+    enteredAt?: number,
   ): Promise<void> {
-    const state = await this.db.getContainment(site, lotIssueId);
-    if (!state) return;
+    let state = await this.db.getContainment(site, lotIssueId);
+    if (!state) {
+      const mapped = (await this.db.listRecords(site)).find(
+        (entry) => entry.issueId === lotIssueId && entry.record.kind === "lot",
+      );
+      if (!mapped) return;
+      state = {
+        version: 1,
+        lotId: mapped.record.data.id,
+        lotIssueId,
+      };
+    }
     state.verifiedRelease = {
       hash: evidence.hash,
       revision: evidence.revision,
       at: new Date().toISOString(),
+      generation: state.hold?.generation ?? "",
+      ...(enteredAt !== undefined && Number.isFinite(enteredAt)
+        ? { enteredAt }
+        : {}),
     };
-    await this.db.putContainment(site, state);
+    await this.db.putContainment(site, state).catch((error: unknown) => {
+      if (!(error instanceof StoragePendingError)) throw error;
+    });
   }
 
-  /**
-   * Whether the lot's entry into a release status at `enteredAt` was either
-   * let through by the validator on the current evidence or happened before
-   * the current evidence revision existed, as recorded by the sweep's
-   * evidence revision mark or a stored correction. False when the entry time
-   * or the evidence cannot be established, so the sweep fails closed to the
-   * same guard recovery as the event path. When the entry time is known but
-   * the newer revision time is not, the lot is left for post-release
-   * escalation: the sweep never reverts on a missing record alone.
-   */
-  async releaseEntryLegitimate(
+  /** Records a release a real issue-update guard allowed, bound to its Jira entry time when known. */
+  private async recordGuardVerifiedRelease(
     site: string,
     lotIssueId: string,
-    enteredAt: number | undefined,
-  ): Promise<boolean> {
-    if (enteredAt === undefined || !Number.isFinite(enteredAt)) return false;
+    evidence: { hash: string; revision: string },
+  ): Promise<void> {
+    let enteredAt: number | undefined;
     try {
-      const state = await this.db.getContainment(site, lotIssueId);
-      if (!state?.hold) return false;
-      const current = await this.current(
-        site,
-        state.hold.calibrationIssueId,
-        state.lotId,
-        undefined,
-        true,
-      );
-      const revision = current.snapshot.revision;
-      const hash = current.snapshot.report?.hash ?? "";
-      const verified = state.verifiedRelease;
-      if (
-        verified &&
-        verified.revision === revision &&
-        verified.hash === hash &&
-        Date.parse(verified.at) <= enteredAt
-      )
-        return true;
-      const revisionAt = await this.evidenceRevisionTime(site, revision, hash);
-      // The changelog cannot prove a race without the revision time, so the
-      // lot stays for post-release escalation (never revert on a missing record).
-      if (revisionAt === undefined) return true;
-      return enteredAt < revisionAt;
+      const entry = await this.jira.previousStatusChange(lotIssueId);
+      if (typeof entry?.at === "number" && Number.isFinite(entry.at))
+        enteredAt = entry.at;
     } catch {
-      // Unverifiable evidence goes to the guard, which fails closed like the
-      // event path (labels and comments when approval cannot be verified).
-      return false;
+      // Without a readable entry time the record still carries its own time;
+      // the sweep matches that within the skew window.
     }
-  }
-
-  /** Earliest recorded time the given evidence revision existed, when stored. */
-  private async evidenceRevisionTime(
-    site: string,
-    revision: string,
-    hash: string,
-  ): Promise<number | undefined> {
-    const times: number[] = [];
-    const add = (at: unknown) => {
-      if (typeof at !== "string") return;
-      const parsed = Date.parse(at);
-      if (Number.isFinite(parsed)) times.push(parsed);
-    };
-    const mark = await this.db.getContainment(site, evidenceRevisionKey());
-    if (mark?.evidenceRevision?.revision === revision)
-      add(mark.evidenceRevision.at);
-    const records = await this.db.listRecords(site);
-    const sources = new Set<string>();
-    for (const { record, issueId } of records)
-      if (record.kind === "calibration" && issueId) sources.add(issueId);
-    for (const source of sources) {
-      const saved = await this.db.getContainment(site, correctionKey(source));
-      for (const entry of saved?.corrections ?? [])
-        if (entry.after.revision === revision && entry.after.hash === hash)
-          add(entry.recordedAt);
-    }
-    return times.length ? Math.min(...times) : undefined;
+    await this.recordVerifiedRelease(site, lotIssueId, evidence, enteredAt);
   }
 
   /**
@@ -2821,6 +2819,10 @@ export class ContainmentService {
       changeId: change.id ?? "",
       from: change.from,
     });
+    // A real transition into a release status (re)opens the sweep's check for
+    // this lot, so an earlier confirmation or review flag cannot hide a new entry.
+    const forget = this.db.forgetReleaseSweepDecision;
+    if (forget) await forget.call(this.db, site, issueId);
     return true;
   }
 
@@ -2891,9 +2893,11 @@ export class ContainmentService {
       return;
     // A check that keeps failing is handled below as unverified (fail closed).
     let verified: boolean | undefined;
+    let verifiedEvidence: { hash: string; revision: string } | undefined;
     let approvalReason: string | undefined;
     for (let attempt = 0; attempt < 3 && verified === undefined; attempt++) {
       approvalReason = undefined;
+      verifiedEvidence = undefined;
       verified = await this.releaseAllowed(
         site,
         lotIssueId,
@@ -2902,11 +2906,31 @@ export class ContainmentService {
           onCalculationUpgrade: (reason) => {
             approvalReason = reason;
           },
+          onVerified: (evidence) => {
+            verifiedEvidence = evidence;
+          },
           statusId: issue.fields.status.id,
         },
       ).catch(() => undefined);
     }
-    if (verified) return;
+    if (verified) {
+      if (verifiedEvidence) {
+        try {
+          await this.recordGuardVerifiedRelease(
+            site,
+            lotIssueId,
+            verifiedEvidence,
+          );
+        } catch (error: unknown) {
+          // The guard's allow verdict stands; recording is secondary.
+          console.error(
+            "Guard verified release record failed; the guard outcome stands:",
+            errorSummary(error),
+          );
+        }
+      }
+      return;
+    }
     const requirement = "Release needs second-person approval of the current evidence.";
     const details = `Computed evidence; disposition by a qualified person. Lab: ${labPath(issue.key.slice(0, issue.key.lastIndexOf("-")))}.${change.id === undefined ? "" : ` Jira change ${change.id}.`}`;
     const postGuardComment = async (outcome: string) => {
@@ -3379,6 +3403,7 @@ export class ContainmentService {
           reversal: signature,
           approval: { generation, baseRevision: snapshot.revision, phase: "complete" },
         };
+        const revisionWrittenAt = new Date().toISOString();
         await this.db.putContainment(site, state);
         await recordEvidenceRevision(
           this.db,
@@ -3397,6 +3422,7 @@ export class ContainmentService {
             records: snapshot.records,
             failures: snapshot.failures,
           }),
+          revisionWrittenAt,
         );
         return {};
       }
@@ -3455,6 +3481,7 @@ export class ContainmentService {
       };
       // This row commits the authorized onset and the work still to do.
       // Failures after this write resume without reverting saved evidence.
+      const revisionWrittenAt = new Date().toISOString();
       await this.db.putContainment(site, state);
       await recordEvidenceRevision(
         this.db,
@@ -3473,6 +3500,7 @@ export class ContainmentService {
           records: snapshot.records,
           failures: snapshot.failures,
         }),
+        revisionWrittenAt,
       );
       return phase === "complete" ? {} : { pending: true };
     }, 30, userLeaseWaitMs(started, this.leaseWaitMs));
