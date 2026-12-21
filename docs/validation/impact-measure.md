@@ -28,13 +28,13 @@ The corrected export `docs/validation/corrected-export.csv` keeps every identity
 | Results needing review | 16 | unchanged: 8 now fails + 8 indeterminate = 16 (`shared/engine.ts:970`); 49 still conform. The engine swaps the two changed verdicts: GP-BAL01-03 moves from now fails to still conforms and GP-BAL01-20 moves from still conforms to now fails (`shared/engine.ts:1331`) |
 | Lots with results needing review | 2 of 4 | GP-26Q3 (8), GP-26Q4 (8); GP-26Q2 falls from 1 to 0 flagged readings and GP-26Q4 rises from 7 to 8 (`shared/engine.ts:1346` and `shared/engine.ts:970`) |
 | Shipped customers requiring review | 1 | Fictional Customer C remains; Fictional Customer B leaves the review list (`shared/engine.ts:1362`) |
-| Second-person approvals to re-verify against the new evidence | 1 | one required per held lot; the corrected export changes the look-back hash (`shared/engine.ts:1425`), the approval match compares the approved hash with the current report hash (`forge/src/containment.ts:221` and `forge/src/containment.ts:228`), and a current approval requires a different signer (`forge/src/containment.ts:372` and `forge/src/containment.ts:375`), so the approval required on held lot GP-26Q4 is now stale |
+| Second-person approvals to re-verify against the new evidence | 1 | one required per held lot; the corrected export changes the look-back hash (`shared/engine.ts:1425`), the approval match compares the approved hash with the current report hash (`forge/src/containment.ts:255` and `forge/src/containment.ts:262`), and a current approval requires a different signer (`forge/src/containment.ts:406` and `forge/src/containment.ts:409`), so the approval required on held lot GP-26Q4 is now stale |
 
 Plain English: for the canonical correction the manual route compares 71 export rows with the recorded values and re-evaluates 2 changed readings (`GP-BAL01-03` (100034 mg to 100015 mg) and `GP-BAL01-20` (100015 mg to 100034 mg)). The 16 results needing review stay unchanged (49 still conform, 8 now fails, 8 indeterminate), but they now span 2 of the 4 lots instead of 3: Fictional Customer B leaves the shipped review list and Fictional Customer C remains, so 1 shipped customer needs review. The 1 second-person approval to re-verify on GP-26Q4 no longer matches the new evidence hash and is stale.
 
 ## Cross-object hops for one look-back on the failed calibration, through to the GP-26Q4 release
 
-One look-back on the failed calibration, through to the GP-26Q4 release, has to tie together the Jira work items and the other records below. The app binds them to the GP-26Q4 release transition through the evidence hash: the engine hashes the lab input and the report body (`shared/engine.ts:1425`); the recorded hold and approval carry that hash and the lab revision (`forge/src/containment.ts:221`, `forge/src/containment.ts:228` and `forge/src/containment.ts:233`); and the Containment release gate validator, installed on the configured release transitions, is designed to refuse release when the approval no longer matches the current evidence hash (`forge/src/containment.ts:2818` and `forge/src/containment.ts:2873`; offline tests; live refusal recorded on staging 19 Dec; judged build pending). A spreadsheet row cannot bind to a Jira workflow transition.
+One look-back on the failed calibration, through to the GP-26Q4 release, has to tie together the Jira work items and the other records below. The app binds them to the GP-26Q4 release transition through the evidence hash: the engine hashes the lab input and the report body (`shared/engine.ts:1425`); the recorded hold and approval carry that hash and the lab revision (`forge/src/containment.ts:255`, `forge/src/containment.ts:262` and `forge/src/containment.ts:267`); and the Containment release gate validator, installed on the configured release transitions, is designed to refuse release when the approval no longer matches the current evidence hash (`forge/src/containment.ts:2871` and `forge/src/containment.ts:2937`; offline tests; live refusal recorded on staging 19 Dec; judged build pending). A spreadsheet row cannot bind to a Jira workflow transition.
 
 ### Jira work items
 
@@ -52,7 +52,7 @@ One look-back on the failed calibration, through to the GP-26Q4 release, has to 
 | Record | Count | Where it lives and how it is derived |
 | --- | ---: | --- |
 | Chain calibration links | 4 | app storage; CAL-BAL01-0608, CAL-BAL02-MAR, CAL-BAL03-AUG and CAL-DOSE01-SEP, the passing calibrations against REF-100G that open each in-scope path (`shared/sample-lab.ts:390`) |
-| Second-person approval required on held lot GP-26Q4 (one per held lot; recorded in the demo flow) | 1 | app hold record; a current approval needs a different signer (`forge/src/containment.ts:372` and `forge/src/containment.ts:375`) |
+| Second-person approval required on held lot GP-26Q4 (one per held lot; recorded in the demo flow) | 1 | app hold record; a current approval needs a different signer (`forge/src/containment.ts:406` and `forge/src/containment.ts:409`) |
 | Measurement rows | 71 | Forge SQL, 65 in scope; `lab.measurements.length` stored against the lot work item (`forge/src/service.ts:1288`) |
 
 Plain English: for one look-back on the failed calibration, through to the GP-26Q4 release, the manual route has to consult 12 Jira work items: 1 failed calibration, 5 chain instruments, 4 lot records and 2 notice drafts (one for each shipped lot needing review). Also bound by the evidence hash are 4 chain calibration links in app storage, 1 second-person approval required on held lot GP-26Q4 (one per held lot; recorded in the demo flow) and 71 measurement rows in Forge SQL, 65 in scope. After the canonical correction the Jira work items stay at 12: Fictional Customer B's draft must be withdrawn and Fictional Customer C's draft stays, so 2 notice drafts remain, while the second-person approval required on GP-26Q4 is stale. The app binds them to the GP-26Q4 release transition through the evidence hash: the Containment release gate validator, installed on the configured release transitions, is designed to refuse release when the approval no longer matches the current evidence hash (offline tests; live refusal recorded on staging 19 Dec; judged build pending); a spreadsheet has no such binding to the workflow transition.
@@ -61,16 +61,16 @@ Plain English: for one look-back on the failed calibration, through to the GP-26
 
 | Count | Value | How it is derived |
 | --- | ---: | --- |
-| Look-back panel opens | 1 | one `panelSnapshot` request for the failed calibration panel (`forge/test/error-surface.test.ts:778`) |
-| SQL statements | 56 | pinned by the count test (`forge/test/error-surface.test.ts:794` and `forge/test/error-surface.test.ts:778`) |
-| Jira requests, total | 30 | pinned by the same count test (`forge/test/error-surface.test.ts:794`) |
+| Look-back panel opens | 1 | one `panelSnapshot` request for the failed calibration panel (`forge/test/error-surface.test.ts:854`) |
+| SQL statements | 49 | pinned by the count test (`forge/test/error-surface.test.ts:870` and `forge/test/error-surface.test.ts:854`) |
+| Jira requests, total | 30 | pinned by the same count test (`forge/test/error-surface.test.ts:870`) |
 | of which: as the app | 15 | pinned by the same count test |
 | of which: as the user | 15 | pinned by the same count test |
-| Mapped authorization issue reads | 11 | the panel issue first, then waves of 6 and 4 (`forge/test/error-surface.test.ts:815` and `forge/test/error-surface.test.ts:808`) |
-| Panel issue reads | 14 | pinned by the count test (`forge/test/error-surface.test.ts:804`) |
+| Mapped authorization issue reads | 11 | the panel issue first, then waves of 6 and 4 (`forge/test/error-surface.test.ts:891` and `forge/test/error-surface.test.ts:884`) |
+| Panel issue reads | 14 | pinned by the count test (`forge/test/error-surface.test.ts:880`) |
 | Live first open wall time | live first open measured separately | not filled in here |
 
-Plain English: on the app side, one open of the Look-back panel runs one `panelSnapshot` with 56 SQL statements and 30 Jira requests (15 as the app and 15 as the user), including 11 mapped authorization issue reads and 14 panel issue reads. The live first open wall time is measured separately and is left unfilled here.
+Plain English: on the app side, one open of the Look-back panel runs one `panelSnapshot` with 49 SQL statements and 30 Jira requests (15 as the app and 15 as the user), including 11 mapped authorization issue reads and 14 panel issue reads. The live first open wall time is measured separately and is left unfilled here.
 
 ## Builder spreadsheet benchmark (n=1), screen-recorded
 
