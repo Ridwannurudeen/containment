@@ -970,20 +970,19 @@ function SampleLab({
         )}
         {preview && (
           <div className="import-preview">
-            <h3>
-              {comparisonReady
-                ? `${preview.length} measurements ready to import`
-                : comparison
-                  ? "Import unavailable"
-                  : "Import preview"}
-            </h3>
-            {comparison ? (
-              <Amendment comparison={comparison} />
-            ) : (
-              <p className="muted" aria-live="polite">
-                Comparing with the saved evidence…
-              </p>
-            )}
+            <div aria-live="polite">
+              <h3>
+                {comparisonReady
+                  ? `${preview.length} measurements ready to import`
+                  : comparison
+                    ? "Import unavailable"
+                    : "Import preview"}
+              </h3>
+              {!comparison && (
+                <p className="muted">Comparing with the saved evidence…</p>
+              )}
+            </div>
+            {comparison && <Amendment comparison={comparison} />}
             {comparison && !comparisonCurrent && (
               <p className="problem">
                 The lab changed after this comparison. Preview the import again.

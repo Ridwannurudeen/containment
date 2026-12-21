@@ -1,0 +1,529 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { afterEach, test } from "node:test";
+import { JSDOM } from "jsdom";
+import type { Measurement } from "../../../shared/engine.ts";
+import { SAMPLES } from "../../../shared/sample-lab.ts";
+import { compareAmendment } from "../../src/amend.ts";
+import { reportForCalibration } from "../../src/core.ts";
+import { parseWhatIf } from "../../src/records.ts";
+import { sampleRecords, type LabView } from "../../src/service.ts";
+import { App } from "../src/App.tsx";
+import type { Client } from "../src/client.ts";
+import { ImpactRecord } from "../src/Impact.tsx";
+import { impactRecord, recordDocument } from "../src/impact-record.ts";
+import { Panel, type PanelData } from "../src/Panel.tsx";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://fictional.invalid",
+});
+class TestResizeObserver implements ResizeObserver {
+  constructor(private readonly callback: ResizeObserverCallback) {}
+  observe() {
+    this.callback(
+      [{ contentRect: { width: 600 } } as ResizeObserverEntry],
+      this,
+    );
+  }
+  unobserve() {}
+  disconnect() {}
+}
+Object.defineProperties(globalThis, {
+  window: { value: dom.window, configurable: true },
+  document: { value: dom.window.document, configurable: true },
+  navigator: { value: dom.window.navigator, configurable: true },
+  HTMLElement: { value: dom.window.HTMLElement, configurable: true },
+  FormData: { value: dom.window.FormData, configurable: true },
+  ResizeObserver: { value: TestResizeObserver, configurable: true },
+});
+const { cleanup, fireEvent, render, within } =
+  await import("@testing-library/react");
+afterEach(cleanup);
+
+const SAMPLE = SAMPLES["mass-v3"];
+type Snapshot = PanelData & LabView;
+
+function fixture() {
+  const records = sampleRecords(SAMPLE).map((record, index) => ({
+    record,
+    issueId: String(10000 + index),
+    issueKey: `LAB-${index + 1}`,
+    ready: true,
+  }));
+  const lab = SAMPLE.lab();
+  lab.instruments = records.flatMap(({ record }) =>
+    record.kind === "instrument" ? [record.data] : [],
+  );
+  lab.calibrations = records.flatMap(({ record }) =>
+    record.kind === "calibration" ? [record.data] : [],
+  );
+  const failure = records.find(
+    ({ record }) => record.data.id === SAMPLE.failureId,
+  )!;
+  const calibration = lab.calibrations.find(
+    ({ id }) => id === SAMPLE.failureId,
+  )!;
+  const report = reportForCalibration(lab, calibration, "step");
+  const data: Snapshot = {
+    revision: "a".repeat(64),
+    settings: {
+      projectId: "10000",
+      issueTypeId: "10001",
+      linkTypeId: "10002",
+      policy: "step",
+      writeBack: "system",
+      recordsMode: "jira",
+    },
+    lab,
+    records,
+    calibrationId: SAMPLE.failureId,
+    failures: [
+      {
+        id: SAMPLE.failureId,
+        issueId: failure.issueId,
+        issueKey: failure.issueKey,
+      },
+    ],
+    report,
+    reports: null,
+    lookBacks: [{ failureId: SAMPLE.failureId, report }],
+    lots: records.flatMap(({ record, issueId, issueKey }) =>
+      record.kind === "lot"
+        ? [{ id: record.data.id, issueId, issueKey }]
+        : [],
+    ),
+    containment: {
+      holds: report.lots.map((lot) => ({
+        lotId: lot.lot,
+        held: report.held.includes(lot.lot),
+        approved: false,
+        maySign: false,
+      })),
+    },
+    evidence: [],
+  };
+  return { data, lab, report, records };
+}
+
+function clientFor(
+  data: Snapshot,
+  options: { failWhatIf?: string } = {},
+): Client {
+  return {
+    async request<T>(name: string, payload?: Record<string, unknown>) {
+      if (name === "panelSnapshot" || name === "labSnapshot")
+        return structuredClone(data) as T;
+      if (name === "onsetCandidates")
+        return { onsetCandidates: [], checkProposals: [] } as T;
+      if (name === "whatIf") {
+        if (options.failWhatIf) throw new Error(options.failWhatIf);
+        const input = { ...payload };
+        delete input.revision;
+        delete input.issueId;
+        const calibration = data.lab.calibrations.find(
+          ({ id }) => id === data.calibrationId,
+        )!;
+        const report = reportForCalibration(
+          data.lab,
+          calibration,
+          data.settings.policy,
+          parseWhatIf(input),
+        );
+        return { saved: false, ranking: [], report } as T;
+      }
+      if (name === "previewAmendment")
+        return compareAmendment(
+          data,
+          payload?.rows as Measurement[],
+          new Map(),
+        ) as T;
+      if (name === "listCases") return { cases: [] } as T;
+      throw new Error(`unexpected request ${name}`);
+    },
+    async watch() {
+      return async () => {};
+    },
+    async notify() {},
+    async openIssue() {},
+    async openLab() {},
+  };
+}
+
+function headingOutline(root: ParentNode) {
+  return [...root.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6")].map(
+    (heading) => ({
+      level: Number(heading.tagName[1]),
+      text: (heading.textContent ?? "").replace(/\s+/g, " ").trim(),
+    }),
+  );
+}
+
+function assertHeadingOrder(root: ParentNode, view: string) {
+  const outline = headingOutline(root);
+  const shown = outline.map(({ level, text }) => `H${level} ${text}`).join(" > ");
+  assert.ok(outline.length > 0, `${view}: headings present`);
+  assert.equal(
+    outline.filter(({ level }) => level === 1).length,
+    1,
+    `${view}: exactly one h1: ${shown}`,
+  );
+  assert.equal(outline[0].level, 1, `${view}: the first heading is the h1: ${shown}`);
+  for (let index = 1; index < outline.length; index += 1) {
+    assert.ok(
+      outline[index].level <= outline[index - 1].level + 1,
+      `${view}: no skipped heading level at ${outline[index].text}: ${shown}`,
+    );
+  }
+}
+
+function interactiveControls(root: ParentNode) {
+  return [
+    ...root.querySelectorAll<HTMLElement>(
+      "button, input, select, textarea, a, summary",
+    ),
+  ];
+}
+
+function accessibleName(control: HTMLElement): string {
+  const label = control.getAttribute("aria-label");
+  if (label?.trim()) return label.trim();
+  const labelledBy = control.getAttribute("aria-labelledby");
+  if (labelledBy) {
+    const text = labelledBy
+      .split(/\s+/)
+      .map((id) => control.ownerDocument.getElementById(id)?.textContent ?? "")
+      .join(" ")
+      .trim();
+    if (text) return text;
+  }
+  if ("labels" in control) {
+    const labels = (control as HTMLInputElement).labels;
+    if (labels) {
+      const text = [...labels]
+        .map((entry) => {
+          if (control.tagName !== "SELECT") return entry.textContent ?? "";
+          const clone = entry.cloneNode(true) as HTMLElement;
+          for (const select of clone.querySelectorAll("select")) select.remove();
+          return clone.textContent ?? "";
+        })
+        .join(" ")
+        .trim();
+      if (text) return text;
+    }
+  }
+  if (control.tagName === "SELECT") return "";
+  return (control.textContent ?? "").trim();
+}
+
+function assertAccessibleNames(root: ParentNode, view: string) {
+  const controls = interactiveControls(root);
+  assert.ok(controls.length > 0, `${view}: interactive controls present`);
+  for (const control of controls) {
+    const name = accessibleName(control);
+    assert.ok(
+      name.length > 0,
+      `${view}: ${control.outerHTML.slice(0, 120)} has an accessible name`,
+    );
+  }
+}
+
+const LIVE_SELECTOR = '[role="status"], [role="alert"], [aria-live]';
+
+function assertNoNestedLiveRegions(root: ParentNode, view: string) {
+  const regions = [...root.querySelectorAll<HTMLElement>(LIVE_SELECTOR)];
+  for (const region of regions) {
+    const ancestor = region.parentElement?.closest(LIVE_SELECTOR);
+    assert.ok(
+      ancestor === null,
+      `${view}: live region is not nested inside another: ${region.outerHTML.slice(0, 120)}`,
+    );
+  }
+}
+
+test("issue panel and opened impact record have one h1, ordered headings and named controls", async () => {
+  const app = fixture();
+  const view = render(<App mode="panel" client={clientFor(app.data)} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  assertHeadingOrder(view.container, "issue panel");
+  assertAccessibleNames(view.container, "issue panel");
+  assertNoNestedLiveRegions(view.container, "issue panel");
+  assert.ok(
+    view.getByRole("region", { name: "Hero walkthrough" }).querySelector("h2") === null,
+    "the walkthrough title is not a heading before the view h1",
+  );
+
+  const summary = view.getByText("Show the record");
+  const details = summary.closest("details")!;
+  details.open = true;
+  fireEvent(details, new dom.window.Event("toggle"));
+  await view.findByRole("heading", {
+    name: "Impact assessment record: REF-100G",
+  });
+  assertHeadingOrder(view.container, "issue panel with impact record open");
+  assertAccessibleNames(view.container, "issue panel with impact record open");
+  assertNoNestedLiveRegions(view.container, "issue panel with impact record open");
+  const counts = view.getByRole("heading", { name: /^Counts under/ });
+  const window = view.getByRole("heading", { name: "Look-back window" });
+  const comparison = view.getByRole("heading", {
+    name: "Blanket review vs evidence-directed review",
+  });
+  assert.equal(counts.tagName, "H3");
+  assert.equal(
+    window.tagName,
+    counts.tagName,
+    "the opened record sections are peer headings",
+  );
+  assert.equal(
+    comparison.tagName,
+    counts.tagName,
+    "the review comparison is a peer of the record sections",
+  );
+});
+
+test("App lot view has one h1, ordered headings and named controls", async () => {
+  const app = fixture();
+  const report = app.report;
+  const q4 = app.data.lots.find(({ id }) => id === "GP-26Q4")!;
+  const lotData: Snapshot = {
+    ...app.data,
+    report: null,
+    reports: null,
+    lotContext: {
+      lotId: "GP-26Q4",
+      held: true,
+      approval: "awaiting",
+      holdRenewalAvailable: true,
+      fictionalHolder: false,
+      status: "Held",
+      revision: app.data.revision,
+      releaseBlocked: true,
+      changes: [],
+      sources: [
+        {
+          issueId: q4.issueId ?? "10001",
+          issueKey: q4.issueKey ?? "LAB-1",
+          calibrationId: SAMPLE.failureId,
+          heldSource: true,
+          approvedSource: false,
+          approval: "awaiting",
+          hash: report.hash,
+          maySign: false,
+          signReason: "A different person must approve this hold.",
+          readings: report.results.filter(
+            (row) => row.lot === "GP-26Q4",
+          ),
+        },
+      ],
+    },
+  };
+  const view = render(<App mode="panel" client={clientFor(lotData)} />);
+  await view.findByRole("heading", { name: "Lot GP-26Q4", level: 1 });
+  assertHeadingOrder(view.container, "App lot view");
+  assertAccessibleNames(view.container, "App lot view");
+  assertNoNestedLiveRegions(view.container, "App lot view");
+  const readiness = view.getByRole("region", {
+    name: "Release readiness for lot GP-26Q4",
+  });
+  assert.ok(readiness.querySelector("h2") === null);
+  assert.equal(view.container.querySelectorAll("h1").length, 1);
+  const approve = view.getByRole("button", {
+    name: `Approve release for ${SAMPLE.failureId} on lot GP-26Q4`,
+  }) as HTMLButtonElement;
+  assert.equal(approve.disabled, true);
+  const reason = document.getElementById(approve.getAttribute("aria-describedby")!);
+  assert.equal(reason?.textContent, "A different person must approve this hold.");
+});
+
+test("Lab has one h1, ordered headings, named controls and one live import status", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={clientFor(app.data)} />);
+  await view.findByRole("heading", { name: "Lab", level: 1 });
+  assertHeadingOrder(view.container, "Lab");
+  assertAccessibleNames(view.container, "Lab");
+  assertNoNestedLiveRegions(view.container, "Lab");
+
+  fireEvent.click(view.getByRole("tab", { name: "CSV import" }));
+  fireEvent.change(view.getByLabelText("CSV contents"), {
+    target: {
+      value: [
+        "id,instrumentId,at,value,lot",
+        "GP-BAL01-03,BAL-01,2026-06-25T09:00:00.000Z,100015,GP-26Q2",
+        "GP-BAL01-20,BAL-01,2026-10-22T09:00:00.000Z,100034,GP-26Q4",
+      ].join("\n"),
+    },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Preview import" }));
+  const ready = await view.findByRole("heading", {
+    name: "2 measurements ready to import",
+  });
+  const live = ready.closest('[aria-live="polite"]');
+  assert.ok(live !== null, "import readiness sits in the live region");
+  assert.match(live!.textContent ?? "", /2 measurements ready to import/);
+  assertNoNestedLiveRegions(view.container, "Lab import preview");
+});
+
+test("standalone and downloaded impact records have one h1 and ordered headings", async () => {
+  const app = fixture();
+  const view = render(
+    <>
+      <h1>Standalone impact record view</h1>
+      <ImpactRecord
+        report={app.report}
+        lab={app.lab}
+        holds={[]}
+        evidence={[]}
+      />
+    </>,
+  );
+  await view.findByRole("heading", {
+    name: "Impact assessment record",
+    level: 2,
+  });
+  assertHeadingOrder(view.container, "impact record closed");
+  assertAccessibleNames(view.container, "impact record closed");
+  assertNoNestedLiveRegions(view.container, "impact record closed");
+
+  const summary = view.getByText("Show the record");
+  const details = summary.closest("details")!;
+  details.open = true;
+  fireEvent(details, new dom.window.Event("toggle"));
+  await view.findByRole("heading", {
+    name: "Impact assessment record: REF-100G",
+  });
+  assertHeadingOrder(view.container, "impact record open");
+  assertAccessibleNames(view.container, "impact record open");
+
+  const article = view.container.querySelector("article.impact-document");
+  assert.ok(article, "the rendered record article is present");
+  const unit = app.lab.instruments.find(
+    ({ id }) => id === app.report.failure.instrumentId,
+  )!.unit;
+  const record = impactRecord(app.report, unit, [], []);
+  const downloaded = new JSDOM(recordDocument(article.outerHTML, record))
+    .window.document;
+  assertHeadingOrder(downloaded.body, "downloaded impact record");
+  const downloadedHeadings = headingOutline(downloaded.body);
+  const canonical = downloadedHeadings.find(
+    ({ text }) => text === "Canonical JSON",
+  );
+  assert.equal(
+    canonical?.level,
+    2,
+    "Canonical JSON is a peer of the record sections",
+  );
+  assert.equal(
+    downloadedHeadings.find(
+      ({ text }) => text === "Blanket review vs evidence-directed review",
+    )?.level,
+    2,
+    "the promoted review comparison is a peer of the record sections",
+  );
+});
+
+test("WhatIf preview state keeps ordered headings, named controls and one live announcement", async () => {
+  const app = fixture();
+  const view = render(<App mode="panel" client={clientFor(app.data)} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  fireEvent.click(view.getByRole("button", { name: "What-if" }));
+  const drawer = view.getByRole("region", { name: "What-if — not saved" });
+  fireEvent.change(within(drawer).getByLabelText("As-found error"), {
+    target: { value: "3.5" },
+  });
+  fireEvent.click(within(drawer).getByRole("button", { name: "Preview" }));
+  const preview = await view.findByRole("heading", {
+    name: "Preview — not saved",
+  });
+  const summary = preview.closest(".preview-summary") as HTMLElement;
+  assert.ok(summary, "the preview summary is rendered");
+  assert.equal(summary.getAttribute("aria-live"), null);
+  assert.ok(
+    summary.closest('[aria-live], [role="status"], [role="alert"]') === null,
+    "the preview summary is not a second live announcement",
+  );
+  const label = view.container.querySelector(".preview-label");
+  assert.equal(label?.getAttribute("aria-live"), "polite");
+  assert.match(label?.textContent ?? "", /Requiring review:/);
+  assertHeadingOrder(view.container, "issue panel with WhatIf preview");
+  assertAccessibleNames(view.container, "issue panel with WhatIf preview");
+  assertNoNestedLiveRegions(view.container, "issue panel with WhatIf preview");
+});
+
+test("Challenge error state keeps the alert alone and ordered headings", async () => {
+  const app = fixture();
+  const view = render(
+    <App
+      mode="panel"
+      client={clientFor(app.data, {
+        failWhatIf: "Preview unavailable for this test.",
+      })}
+    />,
+  );
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const challenge = view.container.querySelector<HTMLElement>(
+    "section.challenge",
+  );
+  assert.ok(challenge, "the challenge section is rendered");
+  const disclosure = challenge.querySelector("details")!;
+  fireEvent.click(disclosure.querySelector("summary")!);
+  const card = challenge.querySelector<HTMLElement>(
+    '[data-challenge="onset"]',
+  )!;
+  const cardView = within(card);
+  fireEvent.click(cardView.getAllByRole("checkbox")[0]);
+  fireEvent.click(cardView.getByRole("button", { name: /^Reveal answer/ }));
+  const alert = await cardView.findByRole("alert");
+  assert.equal(alert.textContent, "Preview unavailable for this test.");
+  const result = card.querySelector(".challenge-result") as HTMLElement;
+  assert.equal(result.getAttribute("aria-live"), null);
+  assertNoNestedLiveRegions(view.container, "Challenge error state");
+  assertHeadingOrder(view.container, "Challenge error state");
+  assertAccessibleNames(view.container, "Challenge error state");
+});
+
+test("Configure admin page has one h1, ordered headings and named controls", () => {
+  const html = readFileSync(
+    new URL("../../../../static/index.html", import.meta.url),
+    "utf8",
+  );
+  const page = new JSDOM(html).window.document;
+  assertHeadingOrder(page.body, "Configure admin page");
+  assertAccessibleNames(page.body, "Configure admin page");
+  assertNoNestedLiveRegions(page.body, "Configure admin page");
+});
+
+test("stale-clear calibration rows keep only the clear action with its visible reason", () => {
+  const app = fixture();
+  const data = structuredClone(app.data);
+  const report = data.report!;
+  report.customers = report.customers.map((group) => ({
+    ...group,
+    lots: group.lots.filter((lot) => lot !== "GP-26Q2"),
+  }));
+  report.held = report.held.filter((lot) => lot !== "GP-26Q2");
+  const hold = data.containment!.holds.find(({ lotId }) => lotId === "GP-26Q2")!;
+  Object.assign(hold, {
+    held: true,
+    approved: false,
+    maySign: false,
+    evidenceStale: true,
+    gate: "stale",
+    reason: "The evidence changed after this hold was placed.",
+  });
+  const view = render(
+    <Panel data={data} openIssue={() => {}} onContainment={() => {}} />,
+  );
+  const row = view.container.querySelector<HTMLElement>(
+    'tr[data-lot-id="GP-26Q2"]',
+  )!;
+  assert.match(row.textContent ?? "", /no longer flags the lot/);
+  assert.ok(
+    within(row).queryByRole("button", { name: /Approve release/ }) === null,
+    "no retained disabled Approve release without a current-evidence reason",
+  );
+  assert.ok(
+    within(row).getByRole("button", {
+      name: "Open lot GP-26Q2 to clear its stale hold",
+    }),
+  );
+  assertAccessibleNames(row, "stale-clear row");
+});
