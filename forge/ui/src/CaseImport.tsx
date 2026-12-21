@@ -831,6 +831,7 @@ export function CaseImport({
       "Previewing case…",
       (value) => {
         setPreview(value);
+        focusPreview.current = true;
         onPreview?.(value);
       },
     );
@@ -914,7 +915,10 @@ export function CaseImport({
             : {}),
         },
         "Previewing measurement amendment…",
-        (view) => setAmendment({ view, rows, revision }),
+        (view) => {
+          setAmendment({ view, rows, revision });
+          setStatus("Measurement amendment preview ready.");
+        },
         setAmendmentError,
       );
     } catch (problem: unknown) {
@@ -1560,6 +1564,7 @@ export function CaseImport({
                         setCsv("");
                         setAmendment(undefined);
                         setAmendmentError("");
+                        setStatus("");
                       }}
                     >
                       Discard case CSV

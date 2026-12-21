@@ -4846,3 +4846,23 @@ test("SC-10: a saved type missing from a non-empty list does not claim that no t
   assert.equal(save.disabled, false);
   assert.equal(check.disabled, false);
 });
+
+test("Configure preview states keep one h1 and ordered heading levels", async () => {
+  const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
+  const doc = f.document;
+  const check = (stage: string) => {
+    const outline = [...doc.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6")].map(
+      (heading) => Number(heading.tagName[1]),
+    );
+    assert.equal(outline.filter((level) => level === 1).length, 1, stage);
+    assert.equal(outline[0], 1, stage);
+    for (let index = 1; index < outline.length; index += 1)
+      assert.ok(outline[index] <= outline[index - 1] + 1, stage);
+  };
+  check("initial");
+  (doc.getElementById("preview-investigation-button") as HTMLButtonElement).click();
+  await f.settled();
+  check("preview");
+  (doc.getElementById("preview-correction-toggle") as HTMLButtonElement).click();
+  check("correction preview");
+});

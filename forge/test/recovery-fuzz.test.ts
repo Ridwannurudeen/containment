@@ -20,6 +20,7 @@ import { reportForCalibration } from "../src/core.ts";
 import {
   ContainmentService,
   evidenceLinkOf,
+  FIXTURE_HOLD_LOT,
   FIXTURE_HOLDER,
   HELD_LABEL,
   mirror,
@@ -62,6 +63,14 @@ import {
 } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 import { WorkflowSetup, type WorkflowSetupInput } from "../src/workflow.ts";
+import {
+  DEFAULT_FUZZ_SEED,
+  DIRECTED_BASE_OFFSET,
+  DIRECTED_VARIANTS,
+  isDirectedOffset,
+  requestedOffsets,
+  rngFor,
+} from "./recovery-fuzz-seed.ts";
 
 const SAMPLE = SAMPLES["mass-v3"];
 const FAILURE_ID = SAMPLE.failureId;
@@ -77,19 +86,9 @@ const DONE_STATUS_ID = "10001";
 const REMOVED_LABEL = "asfound-erased-holder";
 
 // ---------------------------------------------------------------------------
-// Seeded randomness
+// Seed selection lives in recovery-fuzz-seed.ts so it can be unit tested
+// without running the gauntlet.
 // ---------------------------------------------------------------------------
-
-function rngFor(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function pick<T>(rng: () => number, items: readonly T[]): T {
   return items[Math.floor(rng() * items.length)];
@@ -794,11 +793,15 @@ interface HoldFact {
   generation: string;
   by: string;
   signer?: string;
-  kind: "hold" | "sign";
+  kind: "hold" | "sign" | "interrupted" | "rebind";
 }
 
 interface Ledger {
-  /** Every successful holdLot and signRelease per lot, in success order. */
+  /**
+   * Every successful holdLot and signRelease per lot, in success order, plus
+   * the unsigned generation a refused hold left when an injected fault fired
+   * after its write committed, plus the fixture hold an onset approval rebound.
+   */
   holds: Map<string, HoldFact[]>;
   notices: { lotIssueId: string; issueId: string }[];
   latestNotice: Map<string, { lotIssueId: string; issueId: string }>;
@@ -1190,7 +1193,11 @@ async function callLab(
   label: string,
   actor: string,
   call: () => Promise<Reply>,
-  options: { stale?: boolean; onOk?: (reply: Reply) => Promise<void> } = {},
+  options: {
+    stale?: boolean;
+    onOk?: (reply: Reply) => Promise<void>;
+    onRefused?: () => Promise<void>;
+  } = {},
 ): Promise<void> {
   const { world, rng, trace } = ctx;
   let replies: Reply[];
@@ -1215,6 +1222,7 @@ async function callLab(
     if (reply.ok && options.stale)
       throw new Error(`stale reference was accepted by ${label}`);
     if (reply.ok && options.onOk) await options.onOk(reply);
+    if (!reply.ok && options.onRefused) await options.onRefused();
   }
   if (replies.some((reply) => !reply.ok) && rng() < 0.7) {
     world.advance(70);
@@ -1223,6 +1231,7 @@ async function callLab(
     if (again.ok && options.stale)
       throw new Error(`stale reference was accepted by ${label} on retry`);
     if (again.ok && options.onOk) await options.onOk(again);
+    if (!again.ok && options.onRefused) await options.onRefused();
   }
 }
 
@@ -1290,12 +1299,44 @@ async function noteHold(
   }
 }
 
+/**
+ * A refused hold can still have committed a renewed, unsigned generation
+ * before an injected fault cost its reply. Record that generation for a lot
+ * the ledger already tracks, so the end check still rejects any other change.
+ */
+async function noteInterruptedHold(
+  ctx: OpContext,
+  lotId: string,
+  actor: string,
+  faultsBefore: number,
+) {
+  if (ctx.world.faults.fired.length === faultsBefore) return;
+  const facts = ctx.ledger.holds.get(lotId);
+  if (!facts) return;
+  const lotIssue = await lotIssueId(ctx.world, lotId);
+  const hold = (await ctx.world.rawDb.getContainment(SITE, lotIssue))?.hold;
+  if (
+    !hold ||
+    hold.signer ||
+    (hold.by !== actor && hold.by !== FIXTURE_HOLDER) ||
+    facts.some((fact) => fact.generation === hold.generation)
+  )
+    return;
+  facts.push({
+    lotIssueId: lotIssue,
+    generation: hold.generation,
+    by: hold.by,
+    kind: "interrupted",
+  });
+}
+
 async function runHold(ctx: OpContext, mode: "hold" | "rehold") {
   const observed = await observe(ctx.world);
   remember(ctx, observed);
   const lotId = pick(ctx.rng, observed.lots);
   const { ref, stale } = staleOrFresh(ctx, observed);
   const actor = ctx.rng() < 0.5 ? "account-member" : "account-signer";
+  const faultsBefore = ctx.world.faults.fired.length;
   await callLab(
     ctx,
     `${mode} lot=${lotId} hash=${ref.hash.slice(0, 8)} rev=${ref.revision.slice(0, 8)}${stale ? " (stale)" : ""}`,
@@ -1307,7 +1348,11 @@ async function runHold(ctx: OpContext, mode: "hold" | "rehold") {
         extFor(observed.failureIssueId),
         actor,
       ),
-    { stale, onOk: () => noteHold(ctx, lotId, actor, "hold") },
+    {
+      stale,
+      onOk: () => noteHold(ctx, lotId, actor, "hold"),
+      onRefused: () => noteInterruptedHold(ctx, lotId, actor, faultsBefore),
+    },
   );
 }
 
@@ -1581,12 +1626,48 @@ async function runOnsetPropose(ctx: OpContext) {
   );
 }
 
+async function fixtureHold(world: World) {
+  const lotIssue = await lotIssueId(world, FIXTURE_HOLD_LOT);
+  return (await world.rawDb.getContainment(SITE, lotIssue))?.hold;
+}
+
+/**
+ * Approving the sample onset rebinds the fixture hold to the moved evidence:
+ * a new, unsigned generation by the fixture technician. Record a generation
+ * that changed during this approval for a lot the ledger already tracks, so
+ * the end check still rejects any other change.
+ */
+async function noteFixtureRebind(ctx: OpContext, generationBefore?: string) {
+  const facts = ctx.ledger.holds.get(FIXTURE_HOLD_LOT);
+  if (!facts) return;
+  const hold = await fixtureHold(ctx.world);
+  if (
+    !hold ||
+    hold.generation === generationBefore ||
+    hold.by !== FIXTURE_HOLDER ||
+    hold.signer ||
+    facts.some((fact) => fact.generation === hold.generation)
+  )
+    return;
+  const observed = await observe(ctx.world);
+  if (hold.hash !== observed.hash) return;
+  facts.push({
+    lotIssueId: await lotIssueId(ctx.world, FIXTURE_HOLD_LOT),
+    generation: hold.generation,
+    by: hold.by,
+    kind: "rebind",
+  });
+}
+
 async function runOnsetApprove(ctx: OpContext) {
   const world = ctx.world;
   const observed = await observe(world);
   remember(ctx, observed);
   const key = onsetKey(FAILURE_ID);
   const before = (await world.rawDb.getContainment(SITE, key))?.onset;
+  const fixtureBefore = ctx.ledger.holds.has(FIXTURE_HOLD_LOT)
+    ? (await fixtureHold(world))?.generation
+    : undefined;
   const resuming =
     !!before?.approval && before.approval.phase !== "complete";
   let generation: string | undefined;
@@ -1657,6 +1738,7 @@ async function runOnsetApprove(ctx: OpContext) {
     );
     if (!finished.ok) world.advance(70);
   }
+  await noteFixtureRebind(ctx, fixtureBefore);
 }
 
 function staleRevision(
@@ -2761,9 +2843,6 @@ async function verifyInvariants(
 // acknowledgement on the evidence claim insert (writeEvidence recovery).
 // ---------------------------------------------------------------------------
 
-const DIRECTED_BASE_OFFSET = 300;
-const DIRECTED_VARIANTS = 5;
-
 async function directedReconcile(world: World, trace: string[]): Promise<void> {
   await world.reconcile();
   trace.push("  directed reconcile -> ok");
@@ -2945,29 +3024,10 @@ async function buildTemplate(): Promise<TemplateState> {
 // The seeded gauntlet
 // ---------------------------------------------------------------------------
 
-const SEQUENCE_COUNT = 300;
-const BASE_SEED = 0x52454300; // "REC"
 const WORKER_TAG = "recovery-fuzz-worker";
 const GAUNTLET_TIMEOUT_MS = 180_000;
 const WORKER_TIMEOUT_MS = 170_000;
 const REGRESSION_TIMEOUT_MS = 60_000;
-
-function isDirectedOffset(offset: number): boolean {
-  return offset >= DIRECTED_BASE_OFFSET && offset < DIRECTED_BASE_OFFSET + DIRECTED_VARIANTS;
-}
-
-function requestedOffsets(): number[] {
-  const only = process.env.RECOVERY_FUZZ_SEEDS?.split(",")
-    .map((entry) => Number(entry))
-    .filter((entry) => Number.isFinite(entry));
-  if (only?.length) return only;
-  const rawCount = process.env.RECOVERY_FUZZ_COUNT;
-  const count = Number(rawCount ?? SEQUENCE_COUNT);
-  const offsets = Array.from({ length: count }, (_, index) => index);
-  if (rawCount === undefined)
-    offsets.push(...Array.from({ length: DIRECTED_VARIANTS }, (_, index) => DIRECTED_BASE_OFFSET + index));
-  return offsets;
-}
 
 interface BatchSummary {
   failures: string[];
@@ -2989,7 +3049,7 @@ async function runBatch(offsets: number[]): Promise<BatchSummary> {
     directedSequences: 0,
   };
   for (const offset of offsets) {
-    const seed = BASE_SEED + offset;
+    const seed = DEFAULT_FUZZ_SEED + offset;
     const trace: string[] = [];
     let kind = "ready";
     let world: World | undefined;
@@ -3000,7 +3060,7 @@ async function runBatch(offsets: number[]): Promise<BatchSummary> {
       if (isDirectedOffset(offset)) {
         kind = "directed";
         world = cloneWorld(template, rng);
-        trace.push(`seed ${offset} (${seed}) kind=directed variant=${offset - DIRECTED_BASE_OFFSET}`);
+        trace.push(`seed ${seed} (offset ${offset}) kind=directed variant=${offset - DIRECTED_BASE_OFFSET}`);
         summary.operations += await runDirectedSequence(
           world,
           trace,
@@ -3010,7 +3070,7 @@ async function runBatch(offsets: number[]): Promise<BatchSummary> {
       } else {
         kind = rng() < 0.1 ? "setup" : "ready";
         world = kind === "setup" ? emptyWorld(rng) : cloneWorld(template, rng);
-        trace.push(`seed ${offset} (${seed}) kind=${kind}`);
+        trace.push(`seed ${seed} (offset ${offset}) kind=${kind}`);
         if (kind === "setup") {
           summary.operations += await runSetupSequence(world, rng, trace);
           summary.setupSequences++;
@@ -3033,7 +3093,7 @@ async function runBatch(offsets: number[]): Promise<BatchSummary> {
           `fault ${fault.call} ${fault.mode} ${fault.target}${fault.status ? ` (${fault.status})` : ""}`,
         );
       summary.failures.push(
-        `seed ${offset} (${kind}) failed: ${error instanceof Error ? error.message : String(error)}\n  trace:\n    ${trace.join("\n    ")}`,
+        `seed ${seed} (offset ${offset}, ${kind}) failed: ${error instanceof Error ? error.message : String(error)}\n  trace:\n    ${trace.join("\n    ")}`,
       );
     }
   }
@@ -3499,6 +3559,141 @@ if (
         1,
         "the pending claim remains after the exhausted cleanup",
       );
+    });
+
+    test("a re-hold of the fixture lot whose containment write loses its acknowledgement is refused, stays unapproved and recovers on retry", { timeout: REGRESSION_TIMEOUT_MS }, async () => {
+      // Regression for soak seed 2204235226: a ready fixture hold is renewed on
+      // every hold, so a re-hold whose first or final containment write commits
+      // before its timeout leaves a new generation behind a refused reply.
+      const template = await buildTemplate();
+      for (const [signFirst, lostWrite] of [[false, 1], [true, 1], [false, 2]] as const) {
+        const world = cloneWorld(template, rngFor(2204235226));
+        world.faults.rate = 0;
+        const trace: string[] = [];
+        const ledger = emptyLedger();
+        const scripted = (values: number[]) => () => {
+          const value = values.shift();
+          assert(value !== undefined, "the scripted draws ran out");
+          return value;
+        };
+        const ctx: OpContext = { world, rng: scripted([]), ledger, history: { panels: [] }, trace, seed: 0 };
+        const observed = await observe(world);
+        const lotId = "GP-26Q4";
+        const lotPick = (observed.lots.indexOf(lotId) + 0.5) / observed.lots.length;
+        const lotIssue = await lotIssueId(world, lotId);
+        const extension = extFor(observed.failureIssueId);
+        // Lot, fresh reference, account-member, a single call.
+        ctx.rng = scripted([lotPick, 0.9, 0.1, 0.9]);
+        world.faults.arm();
+        await runHold(ctx, "hold");
+        const first = (await world.rawDb.getContainment(SITE, lotIssue))!.hold!;
+        assert.equal(first.ready, true, "the first hold finished");
+        assert.equal(first.by, FIXTURE_HOLDER);
+        if (signFirst) {
+          const signed = await world.invokeLab(
+            "signRelease",
+            { lotId, hash: observed.hash, revision: observed.revision },
+            extension,
+            "account-signer",
+          );
+          assert.equal(signed.ok, true, `signRelease failed: ${signed.error}`);
+          await noteHold(ctx, lotId, "account-signer", "sign");
+        }
+        let containmentWrites = 0;
+        const beginSql = world.faults.beginSql.bind(world.faults);
+        world.faults.beginSql = (statement: string) => {
+          if (
+            !statement.trim().startsWith("INSERT INTO asfound_containment") ||
+            ++containmentWrites !== lostWrite
+          )
+            return beginSql(statement);
+          const record: FaultRecord = { call: "sql", target: "INSERT INTO asfound_containment", mode: "after" };
+          world.faults.fired.push(record);
+          return record;
+        };
+        // The same draws plus no retry after the refusal.
+        ctx.rng = scripted([lotPick, 0.9, 0.1, 0.9, 0.9]);
+        await runHold(ctx, "hold");
+        world.faults.beginSql = beginSql;
+        world.faults.disarm();
+        assert(
+          trace.some((line) => line.includes("-> refused:")),
+          "the re-hold whose write lost its acknowledgement was refused",
+        );
+        const stranded = (await world.rawDb.getContainment(SITE, lotIssue))!.hold!;
+        assert.notEqual(stranded.generation, first.generation, "the re-hold renewed the generation");
+        assert.equal(stranded.ready, lostWrite === 2, "only a lost final write leaves the renewed generation ready");
+        assert.equal(stranded.signer, undefined, "the renewed generation carries no approval");
+        const verdict = await world.releaseVerdict(lotIssue, DONE_STATUS_ID);
+        assert.equal(verdict.result, false, "release stays refused on the interrupted re-hold");
+        await drain(world, trace, false);
+        await verifyInvariants(world, ledger, trace, 0);
+        const retry = await world.invokeLab(
+          "holdLot",
+          { lotId, hash: observed.hash, revision: observed.revision },
+          extension,
+          "account-member",
+        );
+        assert.equal(retry.ok, true, `the clean retry failed: ${retry.error}`);
+        const resumed = (await world.rawDb.getContainment(SITE, lotIssue))!.hold!;
+        if (lostWrite === 1)
+          assert.equal(resumed.generation, stranded.generation, "the retry resumed the interrupted generation");
+        assert.equal(resumed.ready, true, "the retry finished the hold");
+      }
+    });
+
+    test("soak seeds 2204235226, 2204235390 and 2204235444 keep the hold ledger consistent", { timeout: REGRESSION_TIMEOUT_MS }, async () => {
+      // A lost acknowledgement on a fixture re-hold, and the fixture hold an
+      // onset approval rebinds after a signed approval and a corrected export.
+      const summary = await runBatch(
+        [2204235226, 2204235390, 2204235444].map((seed) => seed - DEFAULT_FUZZ_SEED),
+      );
+      assert.deepEqual(summary.failures, []);
+    });
+
+    test("approving the sample onset after signing the fixture hold and correcting the export records the fixture rebind", { timeout: REGRESSION_TIMEOUT_MS }, async () => {
+      // Directed coverage for the second oracle gap, independent of draw order:
+      // sign the fixture hold, apply the corrected-export swap, propose and
+      // approve the onset, and the approved rebind moves the lot to a new
+      // unsigned generation on the corrected evidence.
+      const template = await buildTemplate();
+      const world = cloneWorld(template, rngFor(2204235390));
+      world.faults.rate = 0;
+      const trace: string[] = [];
+      const ledger = emptyLedger();
+      const ctx: OpContext = { world, rng: () => 0.5, ledger, history: { panels: [] }, trace, seed: 0 };
+      const observed = await observe(world);
+      const lotId = FIXTURE_HOLD_LOT;
+      const lotIssue = await lotIssueId(world, lotId);
+      const extension = extFor(observed.failureIssueId);
+      const signed = await world.invokeLab(
+        "signRelease",
+        { lotId, hash: observed.hash, revision: observed.revision },
+        extension,
+        "account-signer",
+      );
+      assert.equal(signed.ok, true, `signRelease failed: ${signed.error}`);
+      await noteHold(ctx, lotId, "account-signer", "sign");
+      const signedHold = (await world.rawDb.getContainment(SITE, lotIssue))!.hold!;
+      assert.equal(signedHold.by, FIXTURE_HOLDER);
+      assert.equal(signedHold.signer, "account-signer");
+      await runSwap(ctx, true);
+      const swapped = await observe(world);
+      assert.notEqual(swapped.hash, observed.hash, "the corrected-export swap moved the evidence");
+      await runOnsetPropose(ctx);
+      await runOnsetApprove(ctx);
+      const onset = (await world.rawDb.getContainment(SITE, onsetKey(FAILURE_ID)))?.onset;
+      assert.equal(onset?.approval?.phase, "complete", "the onset approval and fixture rebind finished");
+      const rebound = (await world.rawDb.getContainment(SITE, lotIssue))!.hold!;
+      assert.notEqual(rebound.generation, signedHold.generation, "the fixture hold moved to a new generation");
+      assert.equal(rebound.by, FIXTURE_HOLDER);
+      assert.equal(rebound.signer, undefined, "the rebind is unsigned");
+      assert.equal(rebound.ready, true);
+      const reboundEvidence = await observe(world);
+      assert.notEqual(reboundEvidence.hash, swapped.hash, "the approved onset moved the evidence");
+      assert.equal(rebound.hash, reboundEvidence.hash, "the fixture hold was rebound to the approved evidence");
+      await drain(world, trace, false);
+      await verifyInvariants(world, ledger, trace, 0);
     });
   });
 }

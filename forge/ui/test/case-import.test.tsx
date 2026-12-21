@@ -756,6 +756,34 @@ test("saved imported cases use a read-only CSV preview before a revision-bound a
   );
 });
 
+test("discarding a case CSV clears the measurement amendment preview status", async () => {
+  const app = fixture();
+  const view = render(<CaseImport client={app.client} />);
+  await open(view);
+  fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
+  fireEvent.change(await view.findByLabelText("Case measurement CSV"), {
+    target: {
+      value:
+        "id,instrumentId,at,value,lot\nP-M1,PRESS-17,2026-06-01T00:00:00Z,100.2,P-LOT",
+    },
+  });
+  fireEvent.click(
+    view.getByRole("button", { name: "Preview measurement amendment" }),
+  );
+  await view.findByRole("heading", { name: "Measurement amendment preview" });
+  await view.findByText("Measurement amendment preview ready.");
+  fireEvent.click(view.getByRole("button", { name: "Discard case CSV" }));
+  assert.ok(
+    view.queryByRole("heading", { name: "Measurement amendment preview" }) ===
+      null,
+    "the amendment preview is cleared with the CSV",
+  );
+  assert.ok(
+    view.queryByRole("status") === null,
+    "the preview status is cleared with the CSV",
+  );
+});
+
 test("invalid imported-case CSV never previews or writes a partial batch", async () => {
   const app = fixture();
   const view = render(<CaseImport client={app.client} />);

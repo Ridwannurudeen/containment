@@ -219,7 +219,7 @@ export async function recordHash(record: ImpactRecordData): Promise<string> {
 
 /** Styles of the downloaded document: system fonts only, nothing fetched. */
 const RECORD_CSS = `body{margin:24px;font:14px/1.45 system-ui,sans-serif;color:#172b4d;background:#fff}
-h2{font-size:20px;margin:0 0 8px}h3{font-size:16px;margin:20px 0 6px}
+h1{font-size:20px;margin:0 0 8px}h2,h3{font-size:16px;margin:20px 0 6px}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 th,td{text-align:left;vertical-align:top;border-bottom:1px solid #758195;padding:4px 8px 4px 0}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px}dt{color:#44546f}dd{margin:0}
@@ -237,7 +237,12 @@ export function recordDocument(
   markup: string,
   record: ImpactRecordData,
 ): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Impact assessment record</title><style>${RECORD_CSS}</style></head><body>${markup}<h3>Canonical JSON</h3><p>The record evidence hash is the SHA-256 of the UTF-8 text of the canonical JSON below, exactly as shown (no added whitespace).</p><pre class="canonical">${escapeHtml(canonical(record))}</pre></body></html>`;
+  const documentMarkup = markup
+    .replace("<h2>", "<h1>")
+    .replace("</h2>", "</h1>")
+    .replaceAll("<h3>", "<h2>")
+    .replaceAll("</h3>", "</h2>");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Impact assessment record</title><style>${RECORD_CSS}</style></head><body>${documentMarkup}<h2>Canonical JSON</h2><p>The record evidence hash is the SHA-256 of the UTF-8 text of the canonical JSON below, exactly as shown (no added whitespace).</p><pre class="canonical">${escapeHtml(canonical(record))}</pre></body></html>`;
 }
 
 /** The Forge bridge `requestJira`, which runs as the current user. */

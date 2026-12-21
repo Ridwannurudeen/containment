@@ -758,7 +758,7 @@ export function Challenge({
             </div>
             <div
               className="challenge-result"
-              aria-live="polite"
+              aria-live={onset.state.kind === "error" ? undefined : "polite"}
               aria-atomic="true"
             >
               <RevealResult
@@ -831,7 +831,7 @@ export function Challenge({
             </div>
             <div
               className="challenge-result"
-              aria-live="polite"
+              aria-live={totals.state.kind === "error" ? undefined : "polite"}
               aria-atomic="true"
             >
               <RevealResult
@@ -911,7 +911,7 @@ export function Challenge({
             </div>
             <div
               className="challenge-result"
-              aria-live="polite"
+              aria-live={customer.state.kind === "error" ? undefined : "polite"}
               aria-atomic="true"
             >
               <RevealResult

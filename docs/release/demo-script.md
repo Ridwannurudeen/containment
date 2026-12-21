@@ -8,12 +8,12 @@ Labels were checked against `beac0dd` and the in-flight lane commits named in ea
 
 | Rule | Source | How the script meets it |
 |---|---|---|
-| Video "less than five (5) minutes" | `research/08-rules-and-grand-prize-audit.md:38` (Codegeist rules) | Core cut is 3:50 (230 s, 6,900 frames). Optional inserts add at most 25 s, so the longest cut is 4:15 (255 s, 7,650 frames). |
+| Video "less than five (5) minutes" | Codegeist 2026 rules | Core cut is 3:50 (230 s, 6,900 frames). Optional inserts add at most 25 s, so the longest cut is 4:15 (255 s, 7,650 frames). |
 | Video "shows the Project functioning" | same row | Every product claim is filmed live on the judged build. No mocked Jira screens, refusals, releases or Rovo replies. |
 | Show "any relevant bonus prize specifics" | same row (overview) | Native Rovo agent in B13 (Best Agents inclusion gate 6) and the Teamwork Graph-only clue in B13 (Best Teamwork Graph integration inclusion gate 10). Both are gated on live proof and have fallbacks. Gates: `docs/release/bonus-writeups.md:69`, `:127`. |
 | Public on YouTube, in English, real owner narration, English captions | same row; `docs/release/checklist.md:100`; Filming plan notes below | The owner records the narration and uploads the cut public. English SRT captions are built from this script and corrected against the final voiceover. The owner finishes the edit, uploads the cut public, and verifies signed-out public playback and captions before submission. |
-| No third-party trademarks, copyrighted music or other material without permission | same row; audit risk 7 at `research/08-rules-and-grand-prize-audit.md:77` | Original or licensed music only. Cover maker plates on the balance and weight. Cite standards by number only. No customer logos. |
-| Function as depicted in the video | `research/08-rules-and-grand-prize-audit.md:35` | Film only the build judges install (P1). The live-proof list at the end of this file must be complete before the cut is locked. |
+| No third-party trademarks, copyrighted music or other material without permission | same row | Original or licensed music only. Cover maker plates on the balance and weight. Cite standards by number only. No customer logos. |
+| Function as depicted in the video | Codegeist 2026 rules | Film only the build judges install (P1). The live-proof list at the end of this file must be complete before the cut is locked. |
 | Fictional data labelled | `docs/numbers.md:3` | The app prints "Fictional Customer B" and the fictional technician note. A persistent "Fictional sample data" tag sits on every product and card frame except the rewind scrub and the labelled balance close-up. |
 | No em or en dashes, plain human narration, no AI attribution | owner rule | Checked mechanically before commit. No tool or model is named in any film text. |
 | No private identifiers | owner rule | No install link, app id, site names, cloud ids or personal domain appears in frame, on a card or in a caption. The top bar is cropped (capture settings). |
@@ -240,7 +240,7 @@ Each claim shown must be filmed live on the judged build. Simulated enforcement 
 | Shipped customers B, C, then C | B4, B8, B14 | `docs/numbers.md:44` |
 | GP-26Q2 1 to 0, GP-26Q4 7 to 8 | B8 (spoken "seven to eight") | `docs/numbers.md:41`, `:43` |
 | 100,034 and 100,015 mg | B7 (screen only) | `docs/numbers.md:96-97` |
-| 03 ↔ 18 control: verdicts unchanged, B and C remain; 03 ↔ 17: B leaves, C stays; 03 ↔ 20: B leaves, C stays | B6 (screen and narration for the first two; screen for 03 ↔ 20) | `docs/validation/swap-experiment.md:42-44` (03 ↔ 18 and 03 ↔ 20); `docs/validation/reference/swap-census.md:78` (03 ↔ 17); brief `BRIEF-feat-pick-amend.md` |
+| 03 ↔ 18 control: verdicts unchanged, B and C remain; 03 ↔ 17: B leaves, C stays; 03 ↔ 20: B leaves, C stays | B6 (screen and narration for the first two; screen for 03 ↔ 20) | `docs/validation/swap-experiment.md:42-44` (03 ↔ 18 and 03 ↔ 20); `docs/validation/reference/swap-census.md:78` (03 ↔ 17); the 03 ↔ 17 outcome is the census row for that exchange |
 | 03 ↔ 17 two-person: 03 100034 to 100011 mg, 17 100011 to 100034 mg; 49 / 8 / 8; Q2 1 to 0, Q4 7 to 8; C only | B12 | `docs/validation/original-export.csv:29,43`; `docs/validation/reference/swap-census.md:78` |
 | 14 July onset, 16 to 11 | B13 | `docs/numbers.md:26`, `:39`, `:109-110` |
 | 151 exchanges, 52 flagged changes, 16 change which shipped customers need review; 97 keep every verdict; the 16 included in the 52 | B6 screen line and B14 (screen and narration) | `docs/validation/swap-experiment.md:3`, `:26`; the final agreed plan amendments |
