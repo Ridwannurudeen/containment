@@ -62,6 +62,14 @@ import {
 } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 import { WorkflowSetup, type WorkflowSetupInput } from "../src/workflow.ts";
+import {
+  DEFAULT_FUZZ_SEED,
+  DIRECTED_BASE_OFFSET,
+  DIRECTED_VARIANTS,
+  isDirectedOffset,
+  requestedOffsets,
+  rngFor,
+} from "./recovery-fuzz-seed.ts";
 
 const SAMPLE = SAMPLES["mass-v3"];
 const FAILURE_ID = SAMPLE.failureId;
@@ -77,19 +85,9 @@ const DONE_STATUS_ID = "10001";
 const REMOVED_LABEL = "asfound-erased-holder";
 
 // ---------------------------------------------------------------------------
-// Seeded randomness
+// Seed selection lives in recovery-fuzz-seed.ts so it can be unit tested
+// without running the gauntlet.
 // ---------------------------------------------------------------------------
-
-function rngFor(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function pick<T>(rng: () => number, items: readonly T[]): T {
   return items[Math.floor(rng() * items.length)];
@@ -2761,9 +2759,6 @@ async function verifyInvariants(
 // acknowledgement on the evidence claim insert (writeEvidence recovery).
 // ---------------------------------------------------------------------------
 
-const DIRECTED_BASE_OFFSET = 300;
-const DIRECTED_VARIANTS = 5;
-
 async function directedReconcile(world: World, trace: string[]): Promise<void> {
   await world.reconcile();
   trace.push("  directed reconcile -> ok");
@@ -2945,29 +2940,10 @@ async function buildTemplate(): Promise<TemplateState> {
 // The seeded gauntlet
 // ---------------------------------------------------------------------------
 
-const SEQUENCE_COUNT = 300;
-const BASE_SEED = 0x52454300; // "REC"
 const WORKER_TAG = "recovery-fuzz-worker";
 const GAUNTLET_TIMEOUT_MS = 180_000;
 const WORKER_TIMEOUT_MS = 170_000;
 const REGRESSION_TIMEOUT_MS = 60_000;
-
-function isDirectedOffset(offset: number): boolean {
-  return offset >= DIRECTED_BASE_OFFSET && offset < DIRECTED_BASE_OFFSET + DIRECTED_VARIANTS;
-}
-
-function requestedOffsets(): number[] {
-  const only = process.env.RECOVERY_FUZZ_SEEDS?.split(",")
-    .map((entry) => Number(entry))
-    .filter((entry) => Number.isFinite(entry));
-  if (only?.length) return only;
-  const rawCount = process.env.RECOVERY_FUZZ_COUNT;
-  const count = Number(rawCount ?? SEQUENCE_COUNT);
-  const offsets = Array.from({ length: count }, (_, index) => index);
-  if (rawCount === undefined)
-    offsets.push(...Array.from({ length: DIRECTED_VARIANTS }, (_, index) => DIRECTED_BASE_OFFSET + index));
-  return offsets;
-}
 
 interface BatchSummary {
   failures: string[];
@@ -2989,7 +2965,7 @@ async function runBatch(offsets: number[]): Promise<BatchSummary> {
     directedSequences: 0,
   };
   for (const offset of offsets) {
-    const seed = BASE_SEED + offset;
+    const seed = DEFAULT_FUZZ_SEED + offset;
     const trace: string[] = [];
     let kind = "ready";
     let world: World | undefined;
