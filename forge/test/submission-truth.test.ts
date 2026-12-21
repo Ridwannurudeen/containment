@@ -703,7 +703,7 @@ describe("submission-truth facts match the engine and sample", () => {
     for (const truth of [
       "302 of 302 runs completed",
       "305 sequences",
-      "2,560 tests in 28 suites",
+      "2,566 tests in 28 suites",
       "`docs/release/judge-guide-final.md`",
       "pending live proof",
     ]) {
@@ -747,14 +747,13 @@ describe("submission-truth facts match the engine and sample", () => {
     );
   });
 
-  test("every ledger citation names a symbol that resolves in its cited file", (t) => {
+  test("every ledger citation names a symbol inside its cited range", () => {
     const ledger = readRepo("docs/release/claims-ledger.md");
     const repoRoot = path.resolve(fileURLToPath(root));
     const citation = /([-A-Za-z0-9_./\\:]+\.(?:ts|tsx|mjs|js|json|md|yml|html|log|txt)):(\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)/;
     const named = /^(.+?), ([-A-Za-z0-9_./\\:]+\.(?:ts|tsx|mjs|js|json|md|yml|html|log|txt)):(\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)$/;
     const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const symbol = (name: string) => new RegExp(`(?<![A-Za-z0-9_])${escape(name)}(?![A-Za-z0-9_])`);
-    const drift: string[] = [];
     let count = 0;
     const assertRepoPath = (where: string, token: string, citedPath: string) => {
       assert.equal(
@@ -818,27 +817,115 @@ describe("submission-truth facts match the engine and sample", () => {
           const [first, last] = part.trim().split("-").map(Number);
           return Array.from({ length: (last ?? first) - first + 1 }, (_, offset) => first + offset);
         });
-        if (!cited.some((at) => nameLines.some((near) => Math.abs(near - at) <= 3))) {
-          drift.push(`${citedPath}:${ranges} ${JSON.stringify(name)}`);
-        }
+        assert.ok(
+          cited.some((at) => nameLines.includes(at)),
+          `ledger line ${index + 1} cites ${JSON.stringify(name)} inside ${citedPath}:${ranges}; run node scripts/repin-ledger.mjs`,
+        );
       }
     }
     assert.ok(count > 500, `the ledger carries numbered citations (${count})`);
-    if (drift.length > 0) t.diagnostic(`ledger citation line drift: ${drift.join("; ")}`);
-    const proposal = readRepo("docs/release/readme-proposed-changes.md");
-    for (const [pattern, label] of [
-      [/[A-Za-z]:[\\/]/, "an absolute path"],
-      [/(?:^|[^A-Za-z0-9_-])\.\.[\\/](?!bench-bridge(?![A-Za-z0-9_.-]))/, "a parent path outside the repository"],
-      [/(?:^|[^A-Za-z0-9_-])(?:codex-runs|research)(?:[\\/]|$)/, "an out-of-repository path"],
-      [/(?:^|[^A-Za-z0-9_-])[\\/](?:home|Users|tmp|var|etc)[\\/]/, "an absolute path"],
-    ] as const) {
-      const match = pattern.exec(proposal);
-      assert.equal(
-        match,
-        null,
-        `readme-proposed-changes.md must reject ${label}: ${match?.[0] ?? ""}`,
-      );
+    for (const file of [
+      "docs/release/readme-proposed-changes.md",
+      "docs/release/demo-script.md",
+      "docs/release/claims-ledger.md",
+    ]) {
+      const text = readRepo(file);
+      for (const [pattern, label] of [
+        [/[A-Za-z]:[\\/]/, "an absolute path"],
+        [/(?:^|[^A-Za-z0-9_-])\.\.[\\/](?!(?:bench-bridge|validation)(?![A-Za-z0-9_.-]))/, "a parent path outside the repository"],
+        [/(?:^|[^A-Za-z0-9_-])(?:codex-runs|research)(?:[\\/]|$)/, "an out-of-repository path"],
+        [/(?:^|[^A-Za-z0-9_-])~[\\/]/, "a home-relative path"],
+        [/(?:^|[^A-Za-z0-9_-])[\\/](?:home|Users|tmp|var|etc)(?:[\\/]|$)/, "an absolute path"],
+      ] as const) {
+        const match = pattern.exec(text);
+        assert.equal(
+          match,
+          null,
+          `${file} must reject ${label}: ${match?.[0] ?? ""}`,
+        );
+      }
     }
+  });
+
+  test("scripts/repin-ledger.mjs re-pins a synthetic shifted file and flags a rewritten line", () => {
+    tempRepo((directory) => {
+      const git = (...args: string[]) => {
+        const result = spawnSync("git", ["-C", directory, ...args], { encoding: "utf8" });
+        assert.equal(result.status, 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      mkdirSync(path.join(directory, "docs/release"), { recursive: true });
+      mkdirSync(path.join(directory, "src"), { recursive: true });
+      const source = path.join(directory, "src/sample.ts");
+      writeFileSync(
+        source,
+        [
+          'export const header = "header";',
+          'export const alpha = "alpha marker";',
+          "export const one = 1;",
+          "export const two = 2;",
+          'export const beta = "beta marker";',
+          "export const footer = 1;",
+          "",
+        ].join("\n"),
+      );
+      git("init", "-q");
+      git("config", "user.email", "repin-test@example.invalid");
+      git("config", "user.name", "Repin Test");
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "base");
+      const base = git("rev-parse", "--short", "HEAD");
+      const ledgerPath = path.join(directory, "docs/release/claims-ledger.md");
+      writeFileSync(
+        ledgerPath,
+        [
+          "# Claims ledger",
+          "",
+          `Pins verified at commit \`${base}\`.`,
+          "",
+          "`alpha marker, src/sample.ts:2`",
+          "`beta marker, src/sample.ts:5`",
+          "",
+        ].join("\n"),
+      );
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "ledger");
+      writeFileSync(
+        source,
+        [
+          'export const extraOne = "extra one";',
+          'export const extraTwo = "extra two";',
+          'export const header = "header";',
+          'export const alpha = "alpha marker";',
+          "export const one = 1;",
+          "export const two = 2;",
+          'export const beta = "beta marker rewritten";',
+          "export const footer = 1;",
+          "",
+        ].join("\n"),
+      );
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "shift and rewrite");
+      const target = git("rev-parse", "--short", "HEAD");
+      const script = fileURLToPath(new URL("scripts/repin-ledger.mjs", root));
+      const run = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(run.status, 0, `repin-ledger failed: ${run.stdout}${run.stderr}`);
+      assert.match(
+        run.stdout,
+        /REVIEW src\/sample\.ts:5 "beta marker"/,
+        "the rewritten line is flagged for review",
+      );
+      const updated = readFileSync(ledgerPath, "utf8");
+      assert.ok(updated.includes(`Pins verified at commit \`${target}\`.`), "the pin header follows the target commit");
+      assert.ok(updated.includes("`alpha marker, src/sample.ts:4`"), "the shifted line is re-pinned through the hunk");
+      assert.ok(updated.includes("`beta marker, src/sample.ts:7`"), "the rewritten line falls back to its name");
+      const check = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(check.status, 0, `repin-ledger --check failed: ${check.stdout}${check.stderr}`);
+    });
   });
 
   test("the proposed README scope table and ledger scopes match the manifest", () => {
