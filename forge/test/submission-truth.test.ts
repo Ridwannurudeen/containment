@@ -2716,8 +2716,9 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       "run_lookback",
       "list_suspect_results",
       "explain_verdict",
+      "list_open_investigations",
     ]);
-    assert.deepEqual(verbs, ["GET", "GET", "GET", "GET"]);
+    assert.deepEqual(verbs, ["GET", "GET", "GET", "GET", "GET"]);
     const actionWords = ["zero", "one", "two", "three", "four", "five", "six"];
     const describesTools = (proposal: string) =>
       proposal.split(/\n\s*\n/).some((paragraph) => {
@@ -2732,9 +2733,9 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     assert.equal(
       describesTools(text),
       true,
-      "the README describes the four read-only GET tools with the manifest names and count",
+      "the README describes the five read-only GET tools with the manifest names and count",
     );
-    const wrongTools = text.replace(/\b(?:four|4)(?=[^.\n]*read-only)/i, "three");
+    const wrongTools = text.replace(/\b(?:five|5)(?=[^.\n]*read-only)/i, "three");
     assert.notEqual(wrongTools, text, "the README tool count can be mutated for the check");
     assert.equal(describesTools(wrongTools), false, "a wrong README tool count fails the manifest-derived check");
     assert.equal(
@@ -2747,7 +2748,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         "The corrected export has 49 still conform, 8 now fail and 8 indeterminate, with 16 results requiring review.",
         "After the correction, Customer B leaves review and Customer C stays in review.",
         "Lot GP-26Q4 goes from 7 to 8.",
-        "The native Rovo agent **Containment look-back** and the Atlassian MCP server expose four read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`.",
+        "The native Rovo agent **Containment look-back** and the Atlassian MCP server expose five read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict` and `list_open_investigations`.",
       ].join("\n") + "\n";
       const probe = "README-probe.md";
       copyDoc(directory, probe, fixture);
@@ -2801,7 +2802,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       });
 
       const tools =
-        "The native Rovo agent **Containment look-back** and the Atlassian MCP server expose four read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`.";
+        "The native Rovo agent **Containment look-back** and the Atlassian MCP server expose five read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict` and `list_open_investigations`.";
       const wrongClaim = corrupt(
         fixture,
         tools,
