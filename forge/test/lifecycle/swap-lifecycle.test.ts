@@ -66,6 +66,14 @@ function runWorker(assignments: Assignment[]): Promise<RunOutcome[]> {
   });
 }
 
+function lifecycleWorkerCount(): number {
+  const requested = Number(process.env.RECOVERY_LIFECYCLE_WORKERS ?? NaN);
+  const natural = Number.isFinite(requested)
+    ? requested
+    : Math.min(8, availableParallelism());
+  return Math.max(1, Math.min(8, natural));
+}
+
 const isBlockedRelease = (attempt: ReleaseAttempt): boolean =>
   attempt.status === 400 &&
   attempt.message === RELEASE_APPROVAL_REQUIRED &&
@@ -91,7 +99,7 @@ test(
       assignments.push({ index: pairIndex * 2, left: pair.left, right: pair.right, withdrawFirst: true });
       assignments.push({ index: pairIndex * 2 + 1, left: pair.left, right: pair.right, withdrawFirst: false });
     });
-    const workerCount = Math.max(1, Math.min(8, availableParallelism()));
+    const workerCount = lifecycleWorkerCount();
     const buckets: Assignment[][] = Array.from({ length: workerCount }, () => []);
     assignments.forEach((assignment, position) => buckets[position % workerCount].push(assignment));
     const results = (await Promise.all(buckets.map(runWorker)))
