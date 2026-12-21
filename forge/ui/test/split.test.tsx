@@ -155,7 +155,7 @@ test("a failed Lab chunk load shows the alert and Retry loads the Lab once the l
       alert.textContent ?? "",
       /The Lab page could not be loaded\. Check the connection and retry\./,
     );
-    assert.equal(view.queryByRole("heading", { name: "Lab" }), null);
+    assert.equal(view.queryByRole("heading", { name: "Lab" }) === null, true);
     assert.equal(calls, 1);
     fireEvent.click(view.getByRole("button", { name: "Retry" }));
     assert.ok(await view.findByRole("heading", { name: "Lab", level: 1 }));
@@ -164,7 +164,7 @@ test("a failed Lab chunk load shows the alert and Retry loads the Lab once the l
       2,
       "Retry builds a new lazy component and calls the loader again",
     );
-    assert.equal(view.queryByRole("alert"), null);
+    assert.equal(view.queryByRole("alert") === null, true);
     view.unmount();
   });
 });
