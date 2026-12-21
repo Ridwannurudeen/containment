@@ -6,6 +6,7 @@ import { createAgentActions } from "./actions.ts";
 import { createAmendmentPreview, exchangedLab } from "./amend.ts";
 import { createCaseHandlers } from "./case-import.ts";
 import { createAgentHandler, readOnlyJira } from "./mcp.ts";
+import { codeVersionOf } from "./build-stamp.ts";
 import type { LookBackReport } from "../../shared/engine.ts";
 import {
   DEFAULT_SAMPLE_ID,
@@ -71,6 +72,7 @@ import {
 export { trustedSite } from "./read-auth.ts";
 
 const runtimeContext = () => readAppContext(getAppContext);
+let loggedCodeVersion = false;
 
 type Context = Record<string, unknown>;
 const operationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -1377,7 +1379,14 @@ const db = new Database(undefined, undefined, {
   deferSchema: true,
   invocationId,
   fastSchema: true,
-  codeVersion: () => runtimeContext().appVersion,
+  codeVersion: () => {
+    const version = codeVersionOf(runtimeContext().appVersion);
+    if (!loggedCodeVersion) {
+      loggedCodeVersion = true;
+      console.log(`asfound reconcile code version ${version}`);
+    }
+    return version;
+  },
 });
 const storagePreparation = new Database(undefined, undefined, { invocationId });
 const jira = new Jira(

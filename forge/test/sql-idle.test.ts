@@ -5,6 +5,7 @@ import { Database, type SqlAdapter } from "../src/database.ts";
 import { createReconcile } from "../src/index.ts";
 import { createPrivacyHandler } from "../src/privacy.ts";
 import { LabService } from "../src/service.ts";
+import { codeVersionOf } from "../src/build-stamp.ts";
 import { evidenceHash, type AdfNode } from "../src/evidence-comment.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import {
@@ -272,22 +273,90 @@ test("an open hold reconcile reruns after a code version change and then settles
     assert.ok((await reconcileTick(world, 1)).statements > 10);
     assert.ok((await reconcileTick(world, 2)).statements > 10);
     assert.ok((await reconcileTick(world, 3)).statements <= 10);
-    const changed = await reconcileTick(world, 4, () => "2.0.0-deploy");
+    const firstBuild = () => codeVersionOf("2.4.1", "a".repeat(64));
+    const nextBuild = () => codeVersionOf("2.4.1", "b".repeat(64));
+    const changed = await reconcileTick(world, 4, firstBuild);
     assert.deepEqual(changed.reply, { statusCode: 204 });
     assert.ok(
       changed.statements > 10,
       `a new deploy must run the full work; used ${changed.statements}`,
     );
-    const settled = await reconcileTick(world, 5, () => "2.0.0-deploy");
+    const settled = await reconcileTick(world, 5, firstBuild);
     assert.deepEqual(settled.reply, { statusCode: 204 });
     assert.ok(
       settled.statements <= 10,
       `settled open hold reconcile tick used ${settled.statements} SQL statements, above 10`,
     );
+    const rebuilt = await reconcileTick(world, 6, nextBuild);
+    assert.deepEqual(rebuilt.reply, { statusCode: 204 });
+    assert.ok(
+      rebuilt.statements > 10,
+      `a new build stamp with the same app version must run the full work; used ${rebuilt.statements}`,
+    );
+    const resettled = await reconcileTick(world, 7, nextBuild);
+    assert.deepEqual(resettled.reply, { statusCode: 204 });
+    assert.ok(
+      resettled.statements <= 10,
+      `settled open hold reconcile tick used ${resettled.statements} SQL statements, above 10`,
+    );
     t.diagnostic(
-      `code version change reconcile SQL ${changed.statements}; settled tick ${settled.statements}`,
+      `code version change reconcile SQL ${changed.statements}; settled tick ${settled.statements}; rebuilt ${rebuilt.statements}; resettled ${resettled.statements}`,
     );
   } finally {
+    world.close();
+  }
+});
+
+test("an open hold reconcile picks up a calibration mapped before the first probe", async (t) => {
+  const world = await configuredWorld();
+  const originalProbe = Database.prototype.reconcileProbe;
+  try {
+    await createSample(world);
+    const records = await world.db.listRecords(SITE);
+    const failure = records.find(
+      (entry) =>
+        entry.record.kind === "calibration" && entry.record.data.result === "fail",
+    );
+    assert.ok(failure?.issueId);
+    const issueId = failure.issueId;
+    const recordId = failure.record.data.id;
+    const issue = world.issues.get(issueId)!;
+    world.sql.db
+      .prepare(
+        "UPDATE asfound_records SET issue_id = NULL WHERE site_id = ? AND record_kind = 'calibration' AND record_id = ?",
+      )
+      .run(SITE, recordId);
+    let restored = 0;
+    Database.prototype.reconcileProbe = async function (
+      this: Database,
+      site: string,
+    ) {
+      if (!restored) {
+        restored = 1;
+        world.sql.db
+          .prepare(
+            "UPDATE asfound_records SET issue_id = ? WHERE site_id = ? AND record_kind = 'calibration' AND record_id = ?",
+          )
+          .run(issueId, SITE, recordId);
+      }
+      return originalProbe.call(this, site);
+    };
+    const first = await reconcileTick(world, 1);
+    const second = await reconcileTick(world, 2);
+    const third = await reconcileTick(world, 3);
+    assert.deepEqual(first.reply, { statusCode: 204 });
+    assert.deepEqual(second.reply, { statusCode: 204 });
+    assert.deepEqual(third.reply, { statusCode: 204 });
+    assert.equal(restored, 1, "the first probe restored the calibration mapping");
+    assert.ok(
+      issue._props.get("asfound-lookback"),
+      `the calibration mapped after listing published evidence; ticks used ${first.statements}, ${second.statements} and ${third.statements} SQL statements`,
+    );
+    t.diagnostic(
+      `late mapping reconcile SQL ${first.statements}; ${second.statements}; ${third.statements}`,
+    );
+  } finally {
+    Database.prototype.reconcileProbe = originalProbe;
     world.close();
   }
 });

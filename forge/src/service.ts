@@ -4499,20 +4499,21 @@ export class LabService {
   }
 
   async reconcile(site: string, started = Date.now()): Promise<void> {
+    const probe = this.db.reconcileProbe?.bind(this.db);
+    const saveStamp = this.db.saveReconcileStamp?.bind(this.db);
+    // Probe before listing: a record mapped after the probe differs from the stamp.
+    const state = probe && saveStamp ? await probe(site) : undefined;
     const records = await this.db.listRecords(site);
     const calibrations = records.filter(
       (entry): entry is MappedRecord & { issueId: string } =>
         entry.record.kind === "calibration" && Boolean(entry.issueId),
     );
     if (!calibrations.length) return;
-    const probe = this.db.reconcileProbe?.bind(this.db);
-    const saveStamp = this.db.saveReconcileStamp?.bind(this.db);
-    if (!probe || !saveStamp) {
+    if (!state || !saveStamp) {
       await this.reconcileCalibrations(site, calibrations, started, false);
       return;
     }
     if (Date.now() - started > RECONCILE_BUDGET_MS) return;
-    const state = await probe(site);
     const jira = await this.reconcileJiraStamp(
       state.issueIds,
       state.calibrationIssueIds,
