@@ -1,17 +1,17 @@
 # Live receipts on the judged build
 
-These receipts record what was observed in the browser on the demo Jira Cloud site on 21 Dec 2026 by the orchestrator. The judged build is production candidate 18, main `49bbf3f`, app version 4.1.0. No site name, site ID or account ID is recorded here.
+These receipts record what was observed in the browser on the demo Jira Cloud site on 21 Dec 2026. The judged build is production candidate 18, main `49bbf3f`, app version 4.1.0. No site name, site ID or account ID is recorded here.
 
 A judged-build claim that something was seen live on the judged build must name one of the `L` receipt ids and match a row below that carries candidate, commit, version, environment, date and tester. Items without a judged-build row stay under Pending live proof in `README.md`.
 
 | Receipt | Item | Candidate | Commit | Version | Environment | Date | Tester | Observed result | Measurement |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| L1-guided-setup | guided-setup | candidate 18 | 49bbf3f | 4.1.0 | production | 21 Dec 2026 | orchestrator | On a fresh space, guided setup reached four of four steps Done in about two minutes, including "Verify Jira refusal on held GP-26Q4: Done". Jira refused "Done" and the lot stayed "To Do". | about two minutes |
+| L1-guided-setup | guided-setup | candidate 18 | 49bbf3f | 4.1.0 | production | 21 Dec 2026 | orchestrator | On a fresh space, guided setup reached four of four steps Done in about two minutes, including "Verify Jira refusal on held GP-26Q4: Done". Jira refused "Done" and the lot stayed "To Do". | 2 min |
 | L2-self-test | self-test | candidate 18 | 49bbf3f | 4.1.0 | production | 21 Dec 2026 | orchestrator | Self-test passed six of six: Reference arithmetic (71 of 71 rows), App permissions, Software space, Issue links, Property write and SQL storage. | six of six passed |
 | L3-look-back | look-back | candidate 18 | 49bbf3f | 4.1.0 | production | 21 Dec 2026 | orchestrator | Look-back on the failed calibration showed "16 results need review", Fictional Customers B and C, and GP-26Q4 not shipped with 7 results. | 16 results need review |
 | L4-edit-lab | edit-lab | candidate 18 | 49bbf3f | 4.1.0 | production | 21 Dec 2026 | orchestrator | Edit lab opened the production Lab page. | not timed |
 | L5-rovo-answer | rovo-answer | candidate 18 | 49bbf3f | 4.1.0 | production | 21 Dec 2026 | orchestrator | The Containment look-back Rovo agent answered from production data: GP-26Q4 now fails, held, approval awaiting. | not timed |
-| L6-first-open | first-open | candidate 18 | 49bbf3f | 4.1.0 | production | 21 Dec 2026 | orchestrator | First open of the Look-back took about 35 s live (before the coldopen lane). | 35 s |
+| L6-first-open | first-open | candidate 18 | 49bbf3f | 4.1.0 | production | 21 Dec 2026 | orchestrator | First open of the Look-back took about 35 s live. | 35 s |
 
 ## Staging observations (candidates 16 and 17, same app code path)
 

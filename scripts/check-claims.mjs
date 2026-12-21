@@ -44,6 +44,10 @@ function derivedSampleRecordCount(sample) {
 export const KEY_CLAIMS_PATH = "docs/release/key-claims.md";
 export const LIVE_RECEIPTS_PATH = "docs/validation/live-receipts.md";
 export const LIVE_BUILD_RECEIPTS_PATH = "docs/release/live-receipts.md";
+// One build label for every judged-build receipt. The values come from
+// scripts/submission-facts.json judgedBuild; updating that key updates this.
+const JUDGED_BUILD_FACTS = JSON.parse(readFileSync(new URL("./submission-facts.json", import.meta.url), "utf8")).judgedBuild;
+export const RECEIPT_BUILD = `production candidate ${JUDGED_BUILD_FACTS.candidate}, ${JUDGED_BUILD_FACTS.date}`;
 export const LEDGER_PATH = "docs/release/claims-evidence.md";
 
 const LIVE_RECEIPT_COLUMNS = ["Receipt", "Item", "Candidate", "Commit", "Version", "Environment", "Date", "Tester", "Observed result", "Measurement"];
@@ -57,7 +61,16 @@ const PENDING_ITEM_PATTERNS = new Map([
   ["rovo-answer", /\brovo (?:agent )?(?:live )?answers?\b/i],
   ["first-open", /\bcold first-open timing\b/i],
 ]);
-const JUDGED_LIVE_CLAIM = /seen live on the judged build/i;
+const LIVE_CLAIM_ANY = /\b(?:seen|observed|verified|confirmed|measured)\s+live\s+on\s+(?:the\s+judged\s+build|production)\b/i;
+const CLAIM_ITEM_PATTERNS = new Map([
+  ["guided-setup", /guided setup/i],
+  ["self-test", /self-test/i],
+  ["look-back", /look-back/i],
+  ["edit-lab", /edit lab|lab page/i],
+  ["rovo-answer", /rovo/i],
+  ["first-open", /first open/i],
+]);
+const UNRECEIPTED_ITEMS = /\b(?:MCP enablement|two-account|reconciler|guard recovery|Teamwork Graph|phone layout|upgrade|distribution link|stale-approval refusal)\b/i;
 
 // Parses docs/release/live-receipts.md. Judged-build rows (L<n>-item) need
 // candidate, commit, version, environment "production", date, tester and an
@@ -74,6 +87,8 @@ export function parseLiveReceipts(reader) {
   };
   if (!reader.exists(LIVE_BUILD_RECEIPTS_PATH)) return result;
   result.found = true;
+  const judgedBuildKey = JSON.parse(reader.read("scripts/submission-facts.json")).judgedBuild;
+  result.judgedBuildKey = judgedBuildKey;
   const lines = reader.read(LIVE_BUILD_RECEIPTS_PATH).split(/\r?\n/);
   let columns = null;
   for (const [index, raw] of lines.entries()) {
@@ -103,6 +118,12 @@ export function parseLiveReceipts(reader) {
       if (!/^[0-9a-f]{7,40}$/.test(commit)) missing.push("commit");
       if (!/^\d+\.\d+\.\d+$/.test(version)) missing.push("version");
       if (environment !== "production") missing.push("production environment");
+      const mismatch = [];
+      if (candidate !== `candidate ${judgedBuildKey.candidate}`) mismatch.push(`candidate ${judgedBuildKey.candidate}`);
+      if (commit !== judgedBuildKey.commit) mismatch.push(`commit ${judgedBuildKey.commit}`);
+      if (version !== judgedBuildKey.version) mismatch.push(`version ${judgedBuildKey.version}`);
+      if (judgedBuildKey.date && date !== judgedBuildKey.date) mismatch.push(`date ${judgedBuildKey.date}`);
+      if (mismatch.length > 0) missing.push(`judged build ${mismatch.join(", ")}`);
     } else if (!candidate) {
       missing.push("candidate");
     }
@@ -118,7 +139,7 @@ export function parseLiveReceipts(reader) {
     result.rows.push(row);
     if (judged) {
       result.judgedBuild.set(id, row);
-      if (item === "first-open") {
+      if (row.valid && item === "first-open") {
         const value = /^(\d+(?:\.\d+)?)\s*s$/.exec(measurement);
         if (value) result.latestFirstOpenSeconds = Number(value[1]);
       }
@@ -1629,19 +1650,17 @@ function buildNumberRules(facts, runtime, reader) {
   // ("Still loading. The first open ... can take up to 30 seconds.") is a UI
   // literal verified against App.tsx by the quote rules and owned by the split
   // lane, so it is not a measured first-open claim.
-  add("first-open-measured", /\bfirst[- ]open\b[^.\n]{0,90}?\b(?:took|takes|take|taking)\s+(?:about\s+|up to\s+)?(\d+)\s*(?:seconds?|s)\b/gi, (m, c) => {
-    const before = c.text.slice(Math.max(0, m.index - 24), m.index);
-    if (/Still loading\.\s+The\s*$/i.test(before) && /after install or an update can take up to/i.test(m[0])) {
-      c.cover(1);
-      return;
-    }
-    c.expect(1, r.liveReceipts.latestFirstOpenSeconds, "docs/release/live-receipts.md latest first-open receipt");
-  });
+  add("first-open-measured", /\bfirst[- ]open\b[^.\n]{0,90}?\btook\s+about\s+(\d+)\s*(?:seconds?|s)\b/gi, (m, c) => c.expect(1, r.liveReceipts.latestFirstOpenSeconds, "docs/release/live-receipts.md latest first-open receipt"));
 
   // Live staging receipts.
   add("live-warm", /\babout (\d+) seconds after Jira rendered\b/g, (m, c) => c.expect(1, r.receipts["R7-warm-panel-load"]?.seconds, "receipt R7-warm-panel-load"));
   add("live-minutes", /\b(two) minutes\b/gi, (m, c) => {
     const around = c.text.slice(Math.max(0, m.index - 120), m.index + m[0].length + 80);
+    if (/guided setup|four of four/i.test(around)) {
+      const minutes = /^(\d+) min$/.exec(r.liveReceipts.judgedBuild.get("L1-guided-setup")?.measurement ?? "");
+      c.expectWord(1, minutes ? Number(minutes[1]) : undefined, "docs/release/live-receipts.md L1-guided-setup");
+      return;
+    }
     const id = /step 4/i.test(around) ? "R2-walkthrough-step4" : "R1-first-open-retry";
     c.expectWord(1, r.receipts[id]?.minutes, `receipt ${id}`);
   });
@@ -1917,7 +1936,7 @@ function buildNumberRules(facts, runtime, reader) {
     const value = m[1];
     if (value === r.manifestCliVersion || value === r.manifestSchemaVersion) {
       c.expect(1, value, value === r.manifestCliVersion ? "recorded reference: manifest-truth.md CLI version" : "recorded reference: manifest-truth.md schema version", { reference: true });
-    } else if ([...r.liveReceipts.judgedBuild.values()].some((row) => row.version === value)) {
+    } else if (/\bapp version\s*$/i.test(c.text.slice(Math.max(0, m.index - 14), m.index)) && [...r.liveReceipts.judgedBuild.values()].some((row) => row.valid && row.version === value)) {
       c.expect(1, value, "docs/release/live-receipts.md judged-build receipt version");
     } else {
       c.violation(`version ${value} is not the recorded CLI or schema version`);
@@ -3135,26 +3154,41 @@ function verifyLiveReceipts(documents, reader, runtime, result) {
   for (const doc of documents) {
     if (doc.json) continue;
     for (const row of doc.rows) {
-      if (!JUDGED_LIVE_CLAIM.test(row.text)) continue;
-      result.counts.liveClaims += 1;
-      const ids = [...new Set([...row.text.matchAll(/\bL\d+-[a-z0-9-]+\b/g)].map((match) => match[0]))];
-      const found = ids.map((id) => receipts.judgedBuild.get(id));
-      const record = { kind: "live-receipts", source: doc.label, line: row.line, claim: row.text.trim().slice(0, 160) };
-      if (ids.length > 0 && found.every((entry) => entry && entry.valid)) {
-        result.proven.push({ ...record, proof: `receipt row(s) ${ids.join(", ")} in ${LIVE_BUILD_RECEIPTS_PATH}` });
-        continue;
+      for (const sentence of row.text.split(/(?<=[.;])\s+/)) {
+        if (!LIVE_CLAIM_ANY.test(sentence)) continue;
+        result.counts.liveClaims += 1;
+        const ids = [...new Set([...sentence.matchAll(/\bL\d+-[a-z0-9-]+\b/g)].map((match) => match[0]))];
+        const found = ids.map((id) => receipts.judgedBuild.get(id));
+        const record = { kind: "live-receipts", source: doc.label, line: row.line, claim: sentence.trim().slice(0, 160) };
+        const unreceipted = sentence.match(UNRECEIPTED_ITEMS);
+        const missingIds = ids.filter((id, index) => !found[index]);
+        const invalid = found.filter((entry) => entry && !entry.valid);
+        const mismatched = ids.filter((id, index) => {
+          const entry = found[index];
+          if (!entry || !entry.valid) return false;
+          const pattern = CLAIM_ITEM_PATTERNS.get(entry.item);
+          return !pattern || !pattern.test(sentence);
+        });
+        const reason = unreceipted && !/\bpending\b/i.test(sentence)
+          ? `the sentence claims "${unreceipted[0]}" live; that item has no judged-build receipt and must stay pending`
+          : ids.length === 0
+            ? "the sentence names no receipt id (L<n>-item)"
+            : missingIds.length > 0
+              ? `receipt id(s) ${missingIds.join(", ")} not found in ${LIVE_BUILD_RECEIPTS_PATH}`
+              : invalid.length > 0
+                ? `receipt row(s) ${invalid.map((entry) => `${entry.id} missing ${entry.missing.join(", ")}`).join("; ")}`
+                : mismatched.length > 0
+                  ? `receipt ${mismatched.join(", ")} does not match the sentence content`
+                  : "";
+        if (!reason) {
+          result.proven.push({ ...record, proof: `receipt row(s) ${ids.join(", ")} in ${LIVE_BUILD_RECEIPTS_PATH}` });
+          continue;
+        }
+        result.violations.push({
+          ...record,
+          message: `"seen live" claim needs a matching row in ${LIVE_BUILD_RECEIPTS_PATH} with candidate, commit, version, date and tester: ${reason}`,
+        });
       }
-      const missingIds = ids.filter((id, index) => !found[index]);
-      const invalid = found.filter((entry) => entry && !entry.valid);
-      const reason = ids.length === 0
-        ? "the line names no receipt id (L<n>-item)"
-        : missingIds.length > 0
-          ? `receipt id(s) ${missingIds.join(", ")} not found in ${LIVE_BUILD_RECEIPTS_PATH}`
-          : `receipt row(s) ${invalid.map((entry) => `${entry.id} missing ${entry.missing.join(", ")}`).join("; ")}`;
-      result.violations.push({
-        ...record,
-        message: `"seen live on the judged build" needs a matching row in ${LIVE_BUILD_RECEIPTS_PATH} with candidate, commit, version, date and tester: ${reason}`,
-      });
     }
   }
   if (!reader.exists("README.md")) return;

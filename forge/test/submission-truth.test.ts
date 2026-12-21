@@ -143,6 +143,7 @@ interface AmendmentFacts {
 
 interface Facts {
   schemaVersion: number;
+  judgedBuild: { candidate: number; commit: string; version: string; date: string };
   sample: {
     id: string;
     policy: string;
@@ -861,11 +862,11 @@ describe("submission-truth facts match the engine and sample", () => {
     for (const row of receiptRows) {
       const cells = row.split("|").map((cell) => cell.trim()).slice(1, -1);
       assert.equal(cells.length, 10, "receipt row has ten columns: " + row);
-      assert.match(cells[2], /^candidate 18$/, "receipt candidate: " + row);
-      assert.match(cells[3], /^[0-9a-f]{7,40}$/, "receipt commit: " + row);
-      assert.match(cells[4], /^\d+\.\d+\.\d+$/, "receipt version: " + row);
+      assert.match(cells[2], new RegExp("^candidate " + facts.judgedBuild.candidate + "$"), "receipt candidate: " + row);
+      assert.equal(cells[3], facts.judgedBuild.commit, "receipt commit: " + row);
+      assert.equal(cells[4], facts.judgedBuild.version, "receipt version: " + row);
       assert.equal(cells[5], "production", "receipt environment: " + row);
-      assert.match(cells[6], /\d{1,2} Dec 2026/, "receipt date: " + row);
+      assert.equal(cells[6], facts.judgedBuild.date, "receipt date: " + row);
       assert.ok(cells[7].length > 0, "receipt tester: " + row);
       assert.ok(cells[8].length > 0, "receipt observation: " + row);
     }
@@ -885,7 +886,33 @@ describe("submission-truth facts match the engine and sample", () => {
     );
     const pendingBullets = pendingSection.split(/\r?\n/).filter((line) => line.startsWith("- "));
     assert.ok(pendingBullets.length > 0, "the Pending live proof list is not empty");
-    assert.ok(pendingBullets.length < 10, "the Pending live proof list is shorter than the earlier ten items");
+    for (const required of [/distribution link/i, /populated upgrade/i, /stale approval/i, /guard recovery/i, /reconciler/i, /two-account/i, /Teamwork Graph/i, /phone layout/i, /MCP enablement/i, /walkthrough/i]) {
+      assert.ok(pendingBullets.some((bullet) => required.test(bullet)), "Pending live proof still lists " + required);
+    }
+    // Every item that was pending on main either stays pending here or maps to its judged-build receipt.
+    const mainPending: Array<[string, RegExp]> = [
+      ["distribution install and upgrade", /distribution link/i],
+      ["fresh software space from Configure", /Creating a fresh software space from Configure on the judged build/i],
+      ["stale approval refusal", /stale approval/i],
+      ["guard recovery and reconciler", /guard recovery/i],
+      ["two-account run", /two-account/i],
+      ["Teamwork Graph", /Teamwork Graph/i],
+      ["phone layout", /phone layout/i],
+      ["Rovo answers", /Rovo agent questions/i],
+      ["MCP enablement", /MCP enablement/i],
+      ["walkthrough", /walkthrough/i],
+    ];
+    for (const [name, pattern] of mainPending) {
+      const staysPending = pendingBullets.some((bullet) => pattern.test(bullet));
+      const mapsToReceipt = name === "stale approval refusal"
+        && readRepo("docs/release/live-receipts.md").includes("| L1-guided-setup |")
+        && liveSection.includes("`L1-guided-setup`");
+      assert.ok(staysPending || mapsToReceipt, "Pending live proof either keeps " + name + " pending or maps it to a receipt");
+    }
+    assert.ok(
+      readRepo("docs/release/live-receipts.md").includes("| L1-guided-setup |"),
+      "workflow setup and validator attachment stay covered by receipt L1-guided-setup",
+    );
     assert.equal(/seen live on the judged build/i.test(pendingSection), false, "pending items are not claimed as seen live");
     for (const bullet of pendingBullets) {
       assert.equal(/`L\d+-[a-z0-9-]+`/.test(bullet), false, "a pending item names no judged-build receipt: " + bullet);

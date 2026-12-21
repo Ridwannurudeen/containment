@@ -1,6 +1,6 @@
 # Containment
 
-When a reference standard or instrument fails calibration, Containment finds every affected result, product lot and shipped customer, lets an authorized person hold the lot, and its Jira release gate is designed to refuse release until a different authorized person approves the current evidence (Jira refused Done on held GP-26Q4 during guided setup, seen live on the judged build, receipt `L1-guided-setup`). In the fictional mass-v3 sample, 65 in-scope results narrow to 16 needing review across 2 shipped customers.
+When a reference standard or instrument fails calibration, Containment finds every affected result, product lot and shipped customer, lets an authorized person hold the lot, and its Jira release gate is designed to refuse release until a different authorized person approves the current evidence (on 21 Dec 2026, on production candidate 18, Jira refused Done on held lot GP-26Q4 during guided setup, seen live on the judged build, receipt `L1-guided-setup`). In the fictional mass-v3 sample, 65 in-scope results narrow to 16 needing review across 2 shipped customers.
 
 ## Why the exchanged readings matter
 
@@ -24,7 +24,7 @@ Containment runs natively on Forge and Jira. The manifest (`forge/manifest.yml`)
 - **Jira workflow validator.** The **Containment release gate** (`asfound-release-gate`) is installed during workflow setup on transitions into each configured release status. On every configured release transition, the validator is designed to refuse a release whose approval does not cover the current evidence. If a correction lands while a transition is in flight, the guard is designed to return the lot to its previous status (Held in the simulator) and refuse a repeat release; if approval is unverified or the move back fails, it labels the lot `asfound-release-unapproved` and comments (see Known limits). Offline tests in `forge/test/validator.test.ts`, `forge/test/containment.test.ts` and `forge/test/judge-integration.test.ts` cover the scripted refusal paths, the final SQL owner check and the simulator guard recovery. On the judged build, Jira refused Done on held GP-26Q4 during guided setup and the lot stayed To Do (seen live on the judged build, receipt `L1-guided-setup`); the stale-approval refusal and release after renewed approval, the guard recovery and the reconciler on the judged Jira build are pending live proof.
 - **Two people decide.** An authorized person holds a lot or repairs a hold, and a different authorized person approves release of the current evidence. A real human hold needs two distinct authorized people; one person cannot approve their own hold. In the fictional sample the hold is attributed to the fictional sample technician, so on the designated solo exchange (1 of the 151 exchange pairs, 2 of the 302 lifecycle runs) one reviewer can rehearse the whole sequence. On the other 150 exchange pairs the repaired hold becomes a human hold and the same person's approval is refused.
 - **Customer notice drafts.** Containment prepares customer notice drafts in Jira for people to review and send. Newly generated Jira notice text names the lot and shows a fixed placeholder where the customer name is held in protected Forge SQL; drafts created by earlier versions may name the customer and the app does not rewrite them. Withdrawing an obsolete draft keeps the Jira draft and its edits. An authorized person decides on customer contact; the app prepares drafts only.
-- **Optional native Rovo and Atlassian MCP.** The native Rovo agent **Containment look-back** and the Atlassian MCP server expose four read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`. They read evidence the asking person can access in Jira and save and post nothing. On the judged build, the Containment look-back Rovo agent answered from production data that GP-26Q4 now fails, held, approval awaiting (seen live on the judged build, receipt `L5-rovo-answer`); MCP enablement and restricted-user refusal on the judged build are pending live proof.
+- **Optional native Rovo and Atlassian MCP.** The native Rovo agent **Containment look-back** and the Atlassian MCP server expose five read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict` and `list_open_investigations`. They read evidence the asking person can access in Jira and save and post nothing. On the judged build, the Containment look-back Rovo agent answered from production data that GP-26Q4 now fails, held, approval awaiting (seen live on the judged build, receipt `L5-rovo-answer`); MCP enablement and restricted-user refusal on the judged build are pending live proof.
 - **Optional Teamwork Graph.** With a ready sample in Jira records mode, the app can ask Teamwork Graph for dated onset candidates the user can access and re-reads every candidate under that person's Jira access. Direct Jira links remain the fallback. A live Graph candidate on the judged build and consent are pending live proof.
 
 ## Judge quickstart
@@ -45,7 +45,7 @@ On 19 Dec 2026 (staging candidate 3) the live Jira validator refused the stale a
 
 ### Live receipts on the judged build
 
-The production candidate 18 build (main `49bbf3f`, app version 4.1.0) was observed in the browser on the demo Jira Cloud site on 21 Dec 2026 by the orchestrator. Each item is recorded in [docs/release/live-receipts.md](docs/release/live-receipts.md):
+The production candidate 18 build (main `49bbf3f`, app version 4.1.0) was observed in the browser on the demo Jira Cloud site on 21 Dec 2026. Each item is recorded in [docs/release/live-receipts.md](docs/release/live-receipts.md):
 
 - Seen live on the judged build (receipt `L1-guided-setup`): on a fresh space, guided setup reached four of four steps Done in about two minutes, including the check that Jira refused Done on held GP-26Q4 while the lot stayed To Do.
 - Seen live on the judged build (receipt `L2-self-test`): Self-test passed six of six.
@@ -122,8 +122,8 @@ The manifest also sets the content style `unsafe-inline`, used for inline styles
 
 - `rovo:agent` (key `asfound-agent`, name **Containment look-back**)
 - `rovo:skill` (key `asfound-lookback-review`)
-- `rovo:mcp` (key `asfound-tools`, name **Containment**) exposing the four tools
-- four `action` modules, all with `actionVerb: GET`: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`
+- `rovo:mcp` (key `asfound-tools`, name **Containment**) exposing the five tools
+- five `action` modules, all with `actionVerb: GET`: `check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict` and `list_open_investigations`
 - `jira:workflowValidator` (key `asfound-release-gate`, name **Containment release gate**)
 - `jira:issuePanel` (key `asfound-lookback`, title **Look-back**)
 - `jira:issueContext` (keys `asfound-instrument-context` and `asfound-lot-context`, both titled and labeled **Containment**; **Instrument** and **Lot** are status lozenges)
@@ -194,15 +194,15 @@ node scripts/check-submission.mjs
 
 The following are open until recorded on the judged build and are not claimed as live results here:
 
-- Installation from the distribution link, a populated upgrade, and the Get started link route. Creating a fresh software space from Configure on the judged build.
-- Validator refusal of a stale approval and release after renewal on the judged build (observed on staging candidates 16 and 17, 21 Dec 2026, and staging candidate 3, 19 Dec 2026).
+- Installation from the distribution link, fresh and populated upgrade, and the Get started link route. Creating a fresh software space from Configure on the judged build.
+- Validator refusal of a stale approval and release after renewal on the judged build (on staging, Jira Done on the stale-approved lot reverted to To Do, refused, on candidates 16 and 17, 21 Dec 2026, and the validator refused on candidate 3, 19 Dec 2026).
 - Guard recovery and the five-minute reconciler.
 - A two-account run of the second-person rule.
 - A live Teamwork Graph onset candidate and consent.
-- A cold first-open re-measure after the coldopen lane, and the phone layout.
-- Atlassian MCP enablement, authorized invocation and restricted-user refusal, and the `app.rovo` schema check with a CLI that accepts the field.
+- A cold first-open re-measure on the final production build, and the phone layout.
+- Other Rovo agent questions on the judged build, including the post-release escalation answer; Atlassian MCP enablement, authorized invocation and restricted-user refusal; and the `app.rovo` schema check with a CLI that accepts the field.
 - The independent metrologist ruling on the guard band and uncertainty convention, and practitioner sessions (none has been run).
-- The walkthrough duration in `docs/release/judge-guide-final.md` (an estimate).
+- The full judged-build walkthrough, including Draft notice and Withdraw draft, and its duration in `docs/release/judge-guide-final.md` (an estimate).
 
 ## Known limits
 

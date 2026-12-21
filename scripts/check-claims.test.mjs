@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   LEDGER_PATH,
+  RECEIPT_BUILD,
   deriveFixtureFacts,
   findUiEvidence,
   verifyAll,
@@ -493,7 +494,7 @@ test("a seen live on the judged build claim needs a matching live receipt with c
 test("no judged-build receipt item appears under Pending live proof", () => {
   const readme = read("README.md");
   assert.ok(/^## Pending live proof$/m.test(readme), "README has a Pending live proof section");
-  for (const item of ["Guided setup", "Self-test", "Look-back", "Edit lab"]) {
+  for (const item of ["Guided setup", "Self-test", "Look-back", "Edit lab", "Native Rovo agent live answers", "Cold first-open timing"]) {
     const overlap = verifyAll({
       overlays: new Map([[
         "README.md",
@@ -518,7 +519,7 @@ test("any first-open time stated in docs matches the latest measured receipt", (
   const judgeGuide = read("docs/release/judge-guide.md");
   const staleText = judgeGuide.replace(
     "First open of the Look-back on the judged build took about 35 seconds live",
-    "The first open after install or an update can take up to 30 seconds.",
+    "First open of the Look-back on the judged build took about 30 seconds live",
   );
   assert.notEqual(staleText, judgeGuide, "the judged-build first-open sentence exists in judge-guide.md");
   const stale = verifyAll({ overlays: new Map([["docs/release/judge-guide.md", staleText]]) });
@@ -530,4 +531,123 @@ test("any first-open time stated in docs matches the latest measured receipt", (
       /document says 30, runtime value is 35/.test(violation.message)),
     `stale first-open time reports number/count: ${stale.violations.map((violation) => violation.message).join(" | ")}`,
   );
+});
+
+test("a live claim is judged by its sentence content, not by a receipt id alone", () => {
+  const readme = read("README.md");
+  const reds = [
+    ["valid receipt id cannot carry MCP enablement", "MCP enablement was seen live on the judged build (receipt `L5-rovo-answer`)."],
+    ["observed live on production bypass", "Guided setup was observed live on production."],
+    ["receipt item must match the sentence", "Self-test passed six of six (seen live on the judged build, receipt `L1-guided-setup`)."],
+  ];
+  for (const [name, sentence] of reds) {
+    const result = verifyAll({ overlays: new Map([["README.md", `${readme}\n\n${sentence}\n`]]) });
+    assert.equal(result.ok, false, `${name} must be red`);
+    assert.ok(
+      result.violations.some((violation) => violation.source === "README.md" && violation.kind === "live-receipts"),
+      `${name} reports live-receipts: ${result.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+  const greens = [
+    ["matching receipt and content", "Self-test passed six of six (seen live on the judged build, receipt `L2-self-test`)."],
+    ["production wording with matching receipt", "Guided setup was seen live on production (receipt `L1-guided-setup`)."],
+  ];
+  for (const [name, sentence] of greens) {
+    const result = verifyAll({ overlays: new Map([["README.md", `${readme}\n\n${sentence}\n`]]) });
+    assert.deepEqual(
+      result.violations,
+      [],
+      `${name} must be green: ${result.violations.map((violation) => `${violation.source}:${violation.line ?? ""}: ${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+});
+
+test("guided setup duration is checked against the L1 judged-build receipt", () => {
+  const receipts = read("docs/release/live-receipts.md");
+  const l1Row = receipts.split(/\r?\n/).find((line) => line.startsWith("| L1-guided-setup |"));
+  assert.ok(l1Row, "the L1-guided-setup row exists");
+  assert.ok(/\| 2 min \|$/.test(l1Row), "the L1-guided-setup measurement is 2 min: " + l1Row);
+  const wrongReceipt = receipts.replace(l1Row, l1Row.replace(/\| 2 min \|$/, "| 3 min |"));
+  const wrong = verifyAll({ overlays: new Map([["docs/release/live-receipts.md", wrongReceipt]]) });
+  assert.equal(wrong.ok, false, "a guided setup duration that differs from receipt L1 is red");
+  assert.ok(
+    wrong.violations.some((violation) =>
+      violation.kind === "number/count" &&
+      /L1-guided-setup/.test(violation.message) &&
+      /runtime value is 3/.test(violation.message)),
+    `guided setup duration reports L1: ${wrong.violations.map((violation) => violation.message).join(" | ")}`,
+  );
+});
+
+test("an up to first-open bound is a promise, not a measured time", () => {
+  const judgeGuide = read("docs/release/judge-guide.md");
+  assert.ok(
+    judgeGuide.includes("The first open after install or an update can take up to 30 seconds. First open of the Look-back on the judged build took about 35 seconds live"),
+    "judge-guide.md:26 keeps the up to 30 seconds sentence beside the judged-build receipt",
+  );
+  const live = verifyAll();
+  assert.deepEqual(
+    live.violations,
+    [],
+    live.violations.map((violation) => `${violation.source}:${violation.line ?? ""}: ${violation.kind}: ${violation.message}`).join("\n"),
+  );
+  const judgeFinal = read("docs/release/judge-guide-final.md");
+  const bound = verifyAll({
+    overlays: new Map([["docs/release/judge-guide-final.md", `${judgeFinal}\n\nFirst open of the Look-back on a new site can take up to 30 seconds.\n`]]),
+  });
+  assert.deepEqual(
+    bound.violations,
+    [],
+    `an up to 30 seconds bound is not a measured time: ${bound.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+  );
+  const measured = verifyAll({
+    overlays: new Map([["docs/release/judge-guide-final.md", `${judgeFinal}\n\nFirst open of the Look-back on a new site took about 30 seconds live.\n`]]),
+  });
+  assert.equal(measured.ok, false, "a measured 30 seconds first-open claim against the 35 s receipt is red");
+});
+
+test("a judged-build receipt version is accepted only after app version", () => {
+  const readme = read("README.md");
+  assert.ok(readme.includes("app version 4.1.0"), "the README states the receipt app version in receipt context");
+  const context = verifyAll({ overlays: new Map([["README.md", `${readme}\n\nForge CLI 4.1.0.\n`]]) });
+  assert.equal(context.ok, false, "Forge CLI 4.1.0 is not the recorded CLI version and must be red");
+  assert.ok(
+    context.violations.some((violation) => violation.source === "README.md" && /version 4\.1\.0 is not the recorded CLI or schema version/.test(violation.message)),
+    `Forge CLI 4.1.0 reports the CLI version violation: ${context.violations.map((violation) => violation.message).join(" | ")}`,
+  );
+});
+
+test("judged-build receipts must match the single judged build key and not mix builds", () => {
+  const facts = JSON.parse(read("scripts/submission-facts.json"));
+  assert.deepEqual(facts.judgedBuild, {
+    candidate: 18,
+    commit: "49bbf3f",
+    version: "4.1.0",
+    date: "21 Dec 2026",
+  });
+  assert.equal(RECEIPT_BUILD, "production candidate 18, 21 Dec 2026", "one build constant names the receipt build");
+  const live = verifyAll();
+  assert.ok(live.ok, live.violations.map((violation) => violation.message).join("\n"));
+  for (const row of live.runtime.liveReceipts.judgedBuild.values()) {
+    assert.equal(row.valid, true, `receipt ${row.id} matches the judged build key: ${row.missing.join(", ")}`);
+  }
+  const receipts = read("docs/release/live-receipts.md");
+  const l2 = receipts.split(/\r?\n/).find((line) => line.startsWith("| L2-self-test |"));
+  assert.ok(l2, "the L2-self-test row exists");
+  const mismatches = [
+    ["candidate", "| candidate 18 |", "| candidate 19 |"],
+    ["commit", "| 49bbf3f |", "| 1234567 |"],
+    ["version", "| 4.1.0 |", "| 4.1.1 |"],
+    ["date", "| 21 Dec 2026 |", "| 22 Dec 2026 |"],
+  ];
+  for (const [name, from, to] of mismatches) {
+    assert.ok(l2.includes(from), `the L2 row carries ${from}`);
+    const mixed = receipts.replace(l2, l2.replace(from, to));
+    const result = verifyAll({ overlays: new Map([["docs/release/live-receipts.md", mixed]]) });
+    assert.equal(result.ok, false, `a mixed ${name} receipt is red`);
+    assert.ok(
+      result.violations.some((violation) => violation.kind === "live-receipts" && /judged build/i.test(violation.message)),
+      `mixed ${name} reports live-receipts: ${result.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
 });
