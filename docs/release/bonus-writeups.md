@@ -147,7 +147,7 @@ Conditional sentences:
 
 ### Inclusion gate
 
-1. A separate Marketplace app identity is used. The judged build stays link-shared and unlicensed, because Atlassian bars link-sharing for an app with manifest licensing or a pending Marketplace submission [21].
+1. A separate Marketplace app identity is used. The judged build stays link-shared and without Marketplace paid licensing, because Atlassian bars link-sharing for an app with manifest licensing or a pending Marketplace submission [21].
 2. The listing is submitted only with the owner's explicit approval, and the actual review ticket or listing link is kept [21].
 3. The listed app's behaviour matches the submitted build, including test data and optional-feature limits [22].
 4. Listing prerequisites are complete: Developer Space publication, billing, partner identity checks, support contact, privacy and security answers [22]. [OWNER]
@@ -182,7 +182,7 @@ App repository, at commit `f2139f2`:
 18. `docs/numbers.md:101-105`: onset proposed by one person and approved by another, then used by holds, notices and the gate.
 19. Teamwork Graph change: `docs/release/judge-guide.md:84` (install as the site's organization administrator; Administer Jira for configuration).
 20. `docs/privacy-policy-draft.md:17`: what the policy says about linked evidence and Teamwork Graph.
-21. `docs/release/checklist.md:51`: judge build unlicensed and link-shared; separate Marketplace identity; owner approval; keep the review ticket.
+21. `docs/release/checklist.md:51`: judge build without Marketplace paid licensing and link-shared; separate Marketplace identity; owner approval; keep the review ticket.
 22. `docs/release/checklist.md:48-49`: Marketplace twin verification and listing fields.
 23. `forge/ui/src/Panel.tsx:116-121` (source labels), `:308-319` (Graph count and caveat), `:388-394` (proposal only for direct Jira-link events), and `docs/data-flows.md:17` (Jira permission re-check).
 24. Teamwork Graph change: `docs/release/judge-guide.md:103` (the two-hop clue, its label and status line, and its 16 to 11 preview).
