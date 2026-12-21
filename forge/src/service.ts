@@ -853,7 +853,7 @@ type Notebook = Pick<
   Partial<
     Pick<
       Database,
-      "getSampleEvents" | "putSampleEvents" | "getContainment" | "putContainment"
+      "getSampleEvents" | "putSampleEvents" | "getContainment" | "putContainment" | "pendingPrivacyActorIds"
     >
   >;
 
@@ -1766,14 +1766,6 @@ export class LabService {
       throw appError(APP_ERROR_CODE,
         "Finish creating the sample lab before running a look-back.",
       );
-    const conflictsPending = this.db.lotCustomerConflicts(site);
-    const measurementsPending = this.db.listMeasurements(site);
-    const checksPending = this.db.listChecks(site);
-    const onsetStatesPending = this.prefetchOnsetStates(site, mappings);
-    conflictsPending.catch(() => {});
-    measurementsPending.catch(() => {});
-    checksPending.catch(() => {});
-    onsetStatesPending.catch(() => {});
     const items = await Promise.all(
       mappings.map(async (entry) => {
         if (settings.recordsMode === "forge-storage") {
@@ -1810,11 +1802,11 @@ export class LabService {
         };
       }),
     );
-    const conflicts = await conflictsPending;
-    if (items.some(({ record, issue }) => record.kind === "lot" && issue && conflicts.has(issue.id)))
-      throw appError(APP_ERROR_CODE, "Resolve the legacy Jira lot customer conflict before opening current evidence.");
+    const conflictsPending = this.db.lotCustomerConflicts(site);
+    conflictsPending.catch(() => {});
+    let missingLink: string | undefined;
     if (settings.recordsMode === "jira") {
-      for (const { record, issue } of items) {
+      links: for (const { record, issue } of items) {
         for (const target of targets(record)) {
           const parent = items.find(
             (item) =>
@@ -1828,13 +1820,23 @@ export class LabService {
                 link.type.id === settings.linkTypeId &&
                 link.outwardIssue?.id === parent.issue!.id,
             )
-          )
-            throw appError(APP_ERROR_CODE,
-              `Missing issue link from ${record.data.id} to instrument ${target}. Repair the link before running.`,
-            );
+          ) {
+            missingLink = `Missing issue link from ${record.data.id} to instrument ${target}. Repair the link before running.`;
+            break links;
+          }
         }
       }
     }
+    const measurementsPending = missingLink ? Promise.resolve([]) : this.db.listMeasurements(site);
+    const checksPending = missingLink ? Promise.resolve([]) : this.db.listChecks(site);
+    const onsetStatesPending = missingLink ? Promise.resolve(undefined) : this.prefetchOnsetStates(site, mappings);
+    measurementsPending.catch(() => {});
+    checksPending.catch(() => {});
+    onsetStatesPending.catch(() => {});
+    const conflicts = await conflictsPending;
+    if (items.some(({ record, issue }) => record.kind === "lot" && issue && conflicts.has(issue.id)))
+      throw appError(APP_ERROR_CODE, "Resolve the legacy Jira lot customer conflict before opening current evidence.");
+    if (missingLink) throw appError(APP_ERROR_CODE, missingLink);
     const lab: Lab = {
       instruments: [],
       calibrations: [],
@@ -1929,11 +1931,15 @@ export class LabService {
     const ids = mappings.flatMap((entry) =>
       entry.record.kind === "calibration" ? [entry.record.data.id] : [],
     );
+    const pendingPrivacy = ids.length
+      ? this.db.pendingPrivacyActorIds?.(site)
+      : undefined;
+    pendingPrivacy?.catch(() => {});
     const states = new Map<string, ContainmentRecord | undefined>();
-    const concurrency = 5;
+    const concurrency = 8;
     for (let offset = 0; offset < ids.length; offset += concurrency) {
       await Promise.all(ids.slice(offset, offset + concurrency).map(async (id) => {
-        states.set(id, await store.getContainment(site, onsetKey(id)));
+        states.set(id, await store.getContainment(site, onsetKey(id), pendingPrivacy));
       }));
     }
     return states;

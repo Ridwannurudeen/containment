@@ -126,6 +126,7 @@ class MemorySql implements SqlAdapter {
   now = 1_800_000_000;
   statements = 0;
   ddl = 0;
+  readonly log: string[] = [];
 
   constructor(private readonly latency?: VirtualLatency) {
     this.db.function("UNIX_TIMESTAMP", () => this.now);
@@ -165,6 +166,7 @@ class MemorySql implements SqlAdapter {
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }> {
     this.statements += 1;
+    this.log.push(statement);
     if (this.latency)
       await this.latency.wait("sql", statement.replace(/\s+/g, " ").slice(0, 72));
     if (statement === "SELECT name FROM __migrations")
@@ -544,6 +546,7 @@ export function createWorld(options: { latency?: VirtualLatency } = {}) {
   const resetCounts = () => {
     sql.statements = 0;
     sql.ddl = 0;
+    sql.log.length = 0;
     jiraRequests = 0;
     appRequests = 0;
     userRequests = 0;
@@ -1150,6 +1153,39 @@ test("refusal and empty Lab paths stay within main's SQL counts", async (t) => {
     `empty first Lab load used ${emptyWorld.counts().sql} SQL`,
   );
   t.diagnostic(`empty first Lab load SQL ${emptyWorld.counts().sql}`);
+
+  const pendingWorld = createWorld();
+  pendingWorld.resetCounts();
+  const pending = await pendingWorld.invokeProdLab("labSnapshot");
+  assert.equal(pending.ok, false);
+  assert.match(
+    pending.error ?? "",
+    /^Preparing lab storage for first use: 0 of 23 steps are ready\./,
+  );
+  assert.equal(
+    pendingWorld.counts().sql,
+    2,
+    `cold storage-pending Lab load used ${pendingWorld.counts().sql} SQL`,
+  );
+  t.diagnostic(`cold storage-pending Lab load SQL ${pendingWorld.counts().sql}`);
+});
+
+test("a moved-record refusal issues no measurement, check, onset, privacy or lot conflict reads", async () => {
+  const { reply, w } = await invokeColdStateChange("labSnapshot", async (world) => {
+    const settings = (await world.db.getSettings(SITE))!;
+    await world.db.saveSettings(SITE, { ...settings, projectId: "10099" });
+  });
+  assert.deepEqual(reply, {
+    ok: false,
+    error: "A lab record has moved. Repair its mapping before running.",
+  });
+  const reads = w.sql.log.filter((statement) => /^SELECT\b/i.test(statement));
+  assert.ok(
+    !reads.some((statement) =>
+      /FROM asfound_(measurements|checks|containment|lot_customer_conflicts|privacy_accounts)\b/.test(statement),
+    ),
+    `a late refusal issued guarded reads:\n${reads.join("\n")}`,
+  );
 });
 function caseHandlersWith(readDb: Record<string, unknown>) {
   return createCaseHandlers({
