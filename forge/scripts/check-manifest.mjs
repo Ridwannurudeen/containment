@@ -34,6 +34,11 @@ const manifest = cliRequire("yaml").parse(
 );
 assert(manifest.modules["rovo:agent"]?.length, "The native Rovo agent is missing");
 assert(manifest.modules["rovo:mcp"]?.length, "The native MCP module is missing");
+for (const action of manifest.modules.action)
+  assert(
+    action.description.length <= 255,
+    `Forge rejects action descriptions over 255 characters: ${action.key} has ${action.description.length}`,
+  );
 assert(
   manifest.permissions.scopes.includes("report:personal-data") &&
     manifest.modules.scheduledTrigger?.some((trigger) =>

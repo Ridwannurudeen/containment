@@ -127,7 +127,7 @@ modules:
       name: List open investigations
       function: lab-agent-list
       actionVerb: GET
-      description: List the mapped failed Calibrations and visible imported case reviews the asking person can open, with Jira key, evidence revision, counts, flagged lots (unshipped lots flagged for review), per-lot recorded hold state in lots and approval state. No required inputs.
+      description: List mapped failed Calibrations and visible imported case reviews the asking person can open, with Jira key, evidence revision, counts, flagged lots (unshipped lots flagged for review), recorded hold state per lot and approval state. No required inputs.
   jira:workflowValidator:
     - key: asfound-release-gate
       name: Containment release gate
