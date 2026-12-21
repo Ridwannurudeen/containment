@@ -1119,8 +1119,8 @@ export class Database {
       }>(
         `SELECT site_id, project_id, case_key, case_id, case_json FROM asfound_imported_cases
          WHERE (site_id, project_id, case_key) ${offset ? ">=" : ">"} (?, ?, ?)
-         ORDER BY site_id, project_id, case_key LIMIT ?`,
-        [...cursor, CASE_PAGE_SIZE],
+         ORDER BY site_id, project_id, case_key LIMIT ${CASE_PAGE_SIZE}`,
+        cursor,
       );
       for (const row of cases) {
         const stored = JSON.parse(row.case_json) as CaseDocument | {
@@ -1389,12 +1389,11 @@ export class Database {
     }>(
       `SELECT case_id, case_key, title FROM asfound_imported_cases
        WHERE site_id = ? AND project_id = ?${after}
-       ORDER BY case_id, case_key LIMIT ?`,
+       ORDER BY case_id, case_key LIMIT ${CASE_PAGE_SIZE + 1}`,
       [
         site,
         projectId,
         ...(cursor ? [cursor.caseId, cursor.caseId, cursor.caseKey] : []),
-        CASE_PAGE_SIZE + 1,
       ],
       "cases",
     );
@@ -1851,9 +1850,9 @@ export class Database {
     const limit = current ? RUNS_LIMIT - 1 : RUNS_LIMIT;
     const rows = await this.rows<{ run_hash: string; report_json: string }>(
       current
-        ? "SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? AND run_hash <> ? ORDER BY run_hash LIMIT ?"
-        : "SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash LIMIT ?",
-      current ? [site, issueId, currentHash!, limit] : [site, issueId, limit],
+        ? `SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? AND run_hash <> ? ORDER BY run_hash LIMIT ${limit}`
+        : `SELECT run_hash, report_json FROM asfound_runs WHERE site_id = ? AND issue_id = ? ORDER BY run_hash LIMIT ${limit}`,
+      current ? [site, issueId, currentHash!] : [site, issueId],
     );
     const runs = rows.map((row) => {
       const report = JSON.parse(row.report_json) as LookBackReport;
@@ -2280,11 +2279,10 @@ export class Database {
         }>(
           `SELECT project_id, case_key, case_json FROM asfound_imported_cases
            WHERE site_id = ?${after}
-           ORDER BY project_id, case_key LIMIT ?`,
+           ORDER BY project_id, case_key LIMIT ${CASE_PAGE_SIZE + 1}`,
           [
             site,
             ...(cursor ? [cursor.projectId, cursor.projectId, cursor.caseKey] : []),
-            CASE_PAGE_SIZE + 1,
           ],
           "privacy",
         );
