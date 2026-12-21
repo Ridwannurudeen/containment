@@ -291,6 +291,7 @@ async function rehearse(browser, assets, fixture, sample, dir, run) {
     await admin(selectors.admin.projectSelect).selectOption(PROJECT_ID, { timeout: 35000 });
     await admin(selectors.admin.issueTypeSelect).selectOption(TASK_ISSUE_TYPE_ID);
     await admin(selectors.admin.linkTypeSelect).selectOption(LINK_TYPE_ID);
+    await admin({ css: "#advanced-settings" }).evaluate((details) => { details.open = true; });
     await admin(selectors.admin.policySelect).selectOption("step");
     await admin(selectors.admin.writeBackSelect).selectOption("system");
     await admin(selectors.admin.releaseStatusInput).fill(done);
