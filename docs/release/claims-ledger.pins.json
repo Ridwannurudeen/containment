@@ -154,7 +154,7 @@
     "Rovo/MCP handlers|forge/src/setup.ts|202": "b2d4e70dc1b8de28533fc70fc718d50c1db497214243fef3a813eff6d8cf704f",
     "Run guided setup (install) again|forge/static/admin.ts|1120": "0ccc3dff3d8eaf12de6a764df9f194e6aba425f323442112973109f5402f13f2",
     "Run guided setup|docs/release/judge-guide-final.md|12": "efc81dcd3b9b0c3dd04b8dc35d3b09108a7091d9fd6768ba8d934ceef8ab1ed0",
-    "SEQUENCE_COUNT|forge/test/recovery-fuzz.test.ts|2948": "24ce086a4769cdf1090125097970072a0c15ea65720e1dd8cf1449625dae7970",
+    "SEQUENCE_COUNT|forge/test/recovery-fuzz-seed.ts|13": "ddc3d6f959a17511167cc8658dba37175632d05ee31fd47a69c80bf630ab8902",
     "SETUP_REQUIRED|forge/src/service.ts|162-163": "d21816ccda0a6307d2eeca8ade221ebe855bba81dc739d3156bcbfa93b511fb8",
     "SQL provisioning coordination|docs/data-flows.md|24": "fd90b6331e587c4ac18101fad365879ca1584133bdec642311f13ad4c43e1d13",
     "SR-11: thermal Reset followed by|forge/test/setup-chain.test.ts|2662": "6ae2dac1b235740a9fd7e09e79a20d0476f0e82e391a557861302fd1d371d615",
