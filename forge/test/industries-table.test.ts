@@ -353,7 +353,7 @@ function caseRow(
 }
 
 test("the generated industries document starts with its title and scope notes", () => {
-  assert.match(doc, /^# One engine, regulated industries\n/);
+  assert.match(doc, /^# One engine, several measurement domains\n/);
   assert.doesNotMatch(doc, /[\u2013\u2014]/);
   assert.ok(doc.includes("node scripts/industries-table.mjs --write"));
   assert.ok(doc.includes("node scripts/industries-table.mjs --check"));
@@ -362,7 +362,7 @@ test("the generated industries document starts with its title and scope notes", 
 
 test("every main-table row matches an independent engine recomputation", () => {
   const unitDimensions = parseUnitDimensions(read("shared/units.ts"));
-  const main = tableIn(section("Shipped samples and cases"));
+  const main = tableIn(section("Samples and case fixtures"));
   assert.deepEqual(main.header, MAIN_HEADER);
   const expected = [
     ...SAMPLE_IDS.map(sampleRow),
