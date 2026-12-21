@@ -89,7 +89,7 @@ Of the 23 BAL-01 readings from the June adjustment, there are 151 eligible cross
 
 | Check | Result | Date and source |
 | --- | --- | --- |
-| `forge`: `npm test` | 2,888 tests in 29 suites; 2,888 pass, 0 fail, 0 skipped | Measured on 21 December 2026 with `cd forge && npm run build && npm test`; `docs/release/claims-ledger.md` |
+| `forge`: `npm test` | 2,900 tests in 29 suites; 2,900 pass, 0 fail, 0 skipped | Measured on 21 December 2026 with `cd forge && npm run build && npm test`; `docs/release/claims-ledger.md` |
 | `forge`: `npm run test:lifecycle` | 302 of 302 lifecycle runs; pass 1, fail 0 | Measured on 21 December 2026 with `cd forge && npm run test:lifecycle`; `docs/release/claims-ledger.md` |
 | `node --test scripts/judge-rehearsal/rehearsal.test.mjs` | 56 tests; 56 pass, 0 fail | Measured on 21 December 2026 with `node --test scripts/judge-rehearsal/rehearsal.test.mjs`; `docs/release/claims-ledger.md` |
 | `bench-bridge`: `npm test` | 20 tests in 4 suites; 20 pass, 0 fail | Measured on 21 December 2026 with `cd bench-bridge && npm test`; `docs/release/claims-ledger.md` |
