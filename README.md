@@ -194,7 +194,7 @@ node scripts/check-submission.mjs
 
 The following are open until recorded on the judged build and are not claimed as live results here:
 
-- Installation from the distribution link, a populated upgrade, the Get started link route, and creating a fresh software space from Configure on the judged build.
+- Installation from the distribution link, a populated upgrade, and the Get started link route. Creating a fresh software space from Configure on the judged build.
 - Validator refusal of a stale approval and release after renewal on the judged build (observed on staging candidates 16 and 17, 21 Dec 2026, and staging candidate 3, 19 Dec 2026).
 - Guard recovery and the five-minute reconciler.
 - A two-account run of the second-person rule.
