@@ -69,6 +69,7 @@ import {
   lotCauseReports,
   flaggedLots,
   noticeReviewResolved,
+  recordEvidenceRevision,
   type ContainmentRecord,
 } from "./containment.ts";
 import {
@@ -1316,6 +1317,17 @@ export class LabService {
         const snapshot = await this.readSnapshot(site);
         await verifySnapshot?.(snapshot);
         await this.db.finishSampleCreation(site);
+        const store = this.containmentStore();
+        if (store) {
+          try {
+            await recordEvidenceRevision(store, site, snapshot.revision);
+          } catch (error: unknown) {
+            console.error(
+              "Evidence revision time mark failed; the sample is ready:",
+              errorSummary(error),
+            );
+          }
+        }
         return {
           done: true,
           message: "Investigation ready. Open it now or finish the optional sample setup.",
@@ -1324,6 +1336,18 @@ export class LabService {
       const message = await this.advanceSampleFixtures(site, settings, existing, sample);
       if (message) return { done: false, message, operation: operationId };
       await this.db.finishSampleCreation(site);
+      const store = this.containmentStore();
+      if (store) {
+        try {
+          const snapshot = await this.readSnapshot(site);
+          await recordEvidenceRevision(store, site, snapshot.revision);
+        } catch (error: unknown) {
+          console.error(
+            "Evidence revision time mark failed; the sample is ready:",
+            errorSummary(error),
+          );
+        }
+      }
       return {
         done: true,
         message: `${records.length} records and ${lab.measurements.length} measurements ready. The failed calibration is ready for look-back.`,
@@ -3384,6 +3408,9 @@ export class LabService {
       throw new NotebookConflictError(
         "The lab changed. Reload before saving your edit.",
       );
+    // Stamped before the first write of this save, so the revision history
+    // records when the save began writing (the race tie rule uses this time).
+    const revisionWrittenAt = new Date().toISOString();
     const store = this.containmentStore();
     // A correction is secondary to the edit: none of its work may decide the
     // save result, so failures below are contained here and in the outbox.
@@ -3461,6 +3488,7 @@ export class LabService {
               records: current.records,
               failures: current.failures,
             }),
+          revisionWrittenAt,
         );
         correctionReady = true;
       } catch (error: unknown) {
@@ -3559,6 +3587,21 @@ export class LabService {
         throw new NotebookConflictError(
           "The lab changed. Reload before saving your edit.",
         );
+      if (store) {
+        try {
+          await recordEvidenceRevision(
+            store,
+            site,
+            confirmed.revision,
+            revisionWrittenAt,
+          );
+        } catch (error: unknown) {
+          console.error(
+            "Evidence revision time mark failed; the save continues:",
+            errorSummary(error),
+          );
+        }
+      }
       if (confirmation && correctionBatch && store) {
         let jobs = correctionJobs;
         if (
@@ -3581,6 +3624,8 @@ export class LabService {
               current,
               fresh,
               confirmation.validation?.reports ?? new Map(),
+              undefined,
+              revisionWrittenAt,
             );
             for (const job of jobs) {
               const id = stagedIds.get(job.record.calibrationIssueId);
@@ -3697,6 +3742,7 @@ export class LabService {
     after: LabSnapshot,
     reports: ReadonlyMap<string, LookBackReport>,
     afterRevision: () => string = () => after.revision,
+    recordedAt = new Date().toISOString(),
   ): Promise<CorrectionJob[]> {
     const priorRows = new Map(before.lab.measurements.map((row) => [row.id, row]));
     // New readings are not corrections; only existing readings changed in place.
@@ -3847,7 +3893,7 @@ export class LabService {
       jobs.push({
         record: {
           id: randomUUID(),
-          recordedAt: new Date().toISOString(),
+          recordedAt,
           calibrationId: failure.id,
           calibrationIssueId: failure.issueId,
           policy: after.settings.policy,

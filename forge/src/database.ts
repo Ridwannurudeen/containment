@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { LookBackReport, Measurement, Model } from "../../shared/engine.ts";
 import type { CaseCursor, CaseDocument, CasePage, CaseReview } from "./case-import.ts";
 import type { ContainmentRecord } from "./containment.ts";
+import { releaseSweepKey, verifiedSinceKey } from "./onset-key.ts";
 import type { JiraTransport } from "./jira.ts";
 import {
   type AcceptedCheck,
@@ -73,6 +74,31 @@ export interface ReleaseGuard {
   issueId: string;
   changeId: string;
   from: string;
+}
+
+/** A confirmed or flagged release entry noted by the scheduled sweep. */
+export interface ReleaseSweepDecision {
+  /** Epoch milliseconds of the release status entry this decision covers. */
+  enteredAt: number;
+  /** Epoch milliseconds when the sweep recorded the decision. */
+  decidedAt: number;
+}
+
+export interface ReleaseSweepState {
+  cursor: string;
+  confirmed: Record<string, ReleaseSweepDecision>;
+  flagged: Record<string, ReleaseSweepDecision>;
+}
+
+export function emptyReleaseSweepState(): ReleaseSweepState {
+  return { cursor: "", confirmed: {}, flagged: {} };
+}
+
+/** A stored correction row's revision identity and pre-write stamp, for the sweep. */
+export interface CorrectionRevisionRow {
+  recordedAt: string;
+  beforeRevision: string;
+  afterRevision: string;
 }
 
 // Non-numeric containment keys cannot collide with Jira lot issue IDs.
@@ -1944,6 +1970,178 @@ export class Database {
       "DELETE FROM asfound_containment WHERE site_id = ? AND lot_issue_id = ?",
       [site, legacyReleaseGuardKey(issueId, changeId)],
     );
+  }
+
+  /**
+   * Numeric lot ids after `after`, in key order, for the scheduled release
+   * sweep: numeric containment keys plus mapped lot record issue ids. Other
+   * containment rows use letter-prefixed keys that sort after Jira issue ids;
+   * non-numeric keys are never returned.
+   */
+  async listReleaseSweepIds(
+    site: string,
+    after: string,
+    limit: number,
+  ): Promise<string[]> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw appError(APP_ERROR_CODE, "Release sweep limit must be between 1 and 100.");
+    const rows = await this.rows<{ id: string }>(
+      `SELECT id FROM (
+         SELECT lot_issue_id AS id FROM asfound_containment
+         WHERE site_id = ? AND lot_issue_id > ?
+         UNION
+         SELECT issue_id AS id FROM asfound_records
+         WHERE site_id = ? AND record_kind = 'lot' AND issue_id IS NOT NULL AND issue_id > ?
+       ) AS sweep_ids
+       ORDER BY id LIMIT ${limit}`,
+      [site, after, site, after],
+    );
+    return rows
+      .map((row) => row.id)
+      .filter((issueId) => /^\d+$/.test(issueId));
+  }
+
+  /** Reads the verified-since mark and the sweep state in one SQL statement. */
+  async getReleaseSweepRecord(site: string): Promise<{
+    verifiedSince?: string;
+    state: ReleaseSweepState;
+  }> {
+    const rows = await this.rows<{ lot_issue_id: string; state_json: string }>(
+      "SELECT lot_issue_id, state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id IN (?, ?)",
+      [site, verifiedSinceKey(), releaseSweepKey()],
+    );
+    let verifiedSince: string | undefined;
+    const state = emptyReleaseSweepState();
+    for (const row of rows) {
+      try {
+        const value: unknown = JSON.parse(row.state_json);
+        if (!value || typeof value !== "object") continue;
+        if (row.lot_issue_id === verifiedSinceKey()) {
+          const at = (value as { verifiedSince?: unknown }).verifiedSince;
+          if (typeof at === "string" && Number.isFinite(Date.parse(at)))
+            verifiedSince = at;
+        } else if (row.lot_issue_id === releaseSweepKey()) {
+          const stored = (value as { releaseSweep?: unknown }).releaseSweep;
+          if (stored && typeof stored === "object") {
+            const input = stored as Partial<ReleaseSweepState>;
+            if (typeof input.cursor === "string") state.cursor = input.cursor;
+            if (input.confirmed && typeof input.confirmed === "object")
+              state.confirmed = input.confirmed;
+            if (input.flagged && typeof input.flagged === "object")
+              state.flagged = input.flagged;
+          }
+        }
+      } catch {
+        // A malformed special row is ignored; the sweep starts that part over.
+      }
+    }
+    return {
+      ...(verifiedSince === undefined ? {} : { verifiedSince }),
+      state,
+    };
+  }
+
+  /** Writes asfound-verified-since once and returns the stored value. */
+  async putVerifiedSinceOnce(site: string, at: string): Promise<string> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      "INSERT IGNORE INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)",
+      [
+        site,
+        verifiedSinceKey(),
+        JSON.stringify({
+          version: 1,
+          lotId: "verified-since",
+          lotIssueId: verifiedSinceKey(),
+          verifiedSince: at,
+        }),
+      ],
+    );
+    const [row] = await this.rows<{ state_json: string }>(
+      "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id = ?",
+      [site, verifiedSinceKey()],
+    );
+    try {
+      const value = row
+        ? (JSON.parse(row.state_json) as { verifiedSince?: unknown })
+        : undefined;
+      if (
+        typeof value?.verifiedSince === "string" &&
+        Number.isFinite(Date.parse(value.verifiedSince))
+      )
+        return value.verifiedSince;
+    } catch {
+      // Fall back to the requested stamp if the stored row cannot be parsed.
+    }
+    return at;
+  }
+
+  async putReleaseSweepState(site: string, state: ReleaseSweepState): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE state_json = VALUES(state_json)`,
+      [
+        site,
+        releaseSweepKey(),
+        JSON.stringify({
+          version: 1,
+          lotId: "release-sweep",
+          lotIssueId: releaseSweepKey(),
+          releaseSweep: state,
+        }),
+      ],
+    );
+  }
+
+  /** Clears a lot's sweep decision when a real status change into a release status arrives. */
+  async forgetReleaseSweepDecision(site: string, issueId: string): Promise<void> {
+    const record = await this.getReleaseSweepRecord(site);
+    let changed = false;
+    if (Object.hasOwn(record.state.confirmed, issueId)) {
+      delete record.state.confirmed[issueId];
+      changed = true;
+    }
+    if (Object.hasOwn(record.state.flagged, issueId)) {
+      delete record.state.flagged[issueId];
+      changed = true;
+    }
+    if (changed) await this.putReleaseSweepState(site, record.state);
+  }
+
+  /** The stored correction rows' revision identities and pre-write stamps. */
+  async listCorrectionRows(site: string): Promise<CorrectionRevisionRow[]> {
+    const rows = await this.rows<{ state_json: string }>(
+      "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id LIKE ?",
+      [site, "asfound-correction:%"],
+    );
+    const result: CorrectionRevisionRow[] = [];
+    for (const row of rows) {
+      try {
+        const value = JSON.parse(row.state_json) as {
+          corrections?: {
+            recordedAt?: unknown;
+            before?: { revision?: unknown };
+            after?: { revision?: unknown };
+          }[];
+        };
+        for (const entry of value.corrections ?? []) {
+          if (
+            typeof entry.recordedAt === "string" &&
+            typeof entry.before?.revision === "string" &&
+            typeof entry.after?.revision === "string"
+          )
+            result.push({
+              recordedAt: entry.recordedAt,
+              beforeRevision: entry.before.revision,
+              afterRevision: entry.after.revision,
+            });
+        }
+      } catch {
+        // Ignore a malformed correction row; the sweep reads other evidence.
+      }
+    }
+    return result;
   }
 
   async isResetting(site: string): Promise<boolean> {

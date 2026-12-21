@@ -162,6 +162,9 @@ function savedNotebook() {
     listChecks: async () => structuredClone(lab.checks ?? []),
     getContainment: async (_site: string, issueId: string) =>
       holds.get(issueId),
+    putContainment: async (_site: string, state: ContainmentRecord) => {
+      holds.set(state.lotIssueId, structuredClone(state));
+    },
     async leaseSecondsRemaining() {
       return lease ? Math.max(0, lease.expiry - Math.floor(Date.now() / 1000)) : 0;
     },

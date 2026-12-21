@@ -30,6 +30,11 @@ import {
   type ReleaseCheckTarget,
 } from "./containment.ts";
 import { onsetKey } from "./onset-key.ts";
+import {
+  sweepReleasedLots,
+  type ReleaseSweepJira,
+  type ReleaseSweepStore,
+} from "./release-sweep.ts";
 import { WorkflowSetup, type WorkflowPreflight, type WorkflowSetupInput } from "./workflow.ts";
 import { ReleaseValidatorPayloadError, releaseValidatorIds } from "./jira-shapes.ts";
 import { configuredSample, sampleInputsReady, SetupSelfTest, type SetupResult } from "./setup.ts";
@@ -1800,9 +1805,10 @@ export async function reportPrivacy(_event: unknown, context: unknown): Promise<
 
 export function createReconcile(dependencies: {
   appContext(): InstallationContext;
-  db: Pick<Database, "ensureSchema">;
+  db: Pick<Database, "ensureSchema"> & ReleaseSweepStore;
   prepareStorage(feature: "core" | "cases"): Promise<void>;
   containment: Pick<ContainmentService, "reconcileReleases">;
+  jira: ReleaseSweepJira;
   service: Pick<LabService, "reconcile">;
   labPath(projectKey: string): string;
 }) {
@@ -1824,13 +1830,34 @@ export function createReconcile(dependencies: {
         throw preparationError;
       }
     }
+    const failures: unknown[] = [];
+    // Guards always run first and report whether the calibration reconcile has
+    // work; a guard failure keeps it on. The sweep always runs, and runs last so
+    // its own 8 s slice never starves the other steps. Each step is isolated: a
+    // failure in one never skips the next.
     let moreWork = true;
     try {
       moreWork =
         (await dependencies.containment.reconcileReleases(site, dependencies.labPath)) !== false;
-    } finally {
-      if (moreWork) await dependencies.service.reconcile(site, started);
+    } catch (error: unknown) {
+      failures.push(error);
     }
+    try {
+      if (moreWork) await dependencies.service.reconcile(site, started);
+    } catch (error: unknown) {
+      failures.push(error);
+    }
+    try {
+      await sweepReleasedLots({
+        db: dependencies.db,
+        jira: dependencies.jira,
+        site,
+        started,
+      });
+    } catch (error: unknown) {
+      failures.push(error);
+    }
+    if (failures.length) throw failures[0];
     try {
       await dependencies.db.ensureSchema("cases");
     } catch (error: unknown) {
@@ -1850,6 +1877,7 @@ export const reconcile = createReconcile({
   db,
   prepareStorage: (feature) => storagePreparation.ensureSchema(feature),
   containment,
+  jira,
   service,
   labPath,
 });

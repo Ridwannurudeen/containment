@@ -34,18 +34,18 @@ import {
   type ContainmentRecord,
 } from "../src/containment.ts";
 import { authorizeLabRead, EvidenceUnavailable } from "../src/read-auth.ts";
-import { createAdminResolver, createIssueUpdated, createLabResolver, createReleaseValidator, reconcile, type InvestigationPreview } from "../src/index.ts";
+import { createAdminResolver, createIssueUpdated, createLabResolver, createReconcile, createReleaseValidator, type InvestigationPreview } from "../src/index.ts";
 import { createAmendmentPreview, type AmendmentComparison } from "../src/amend.ts";
 import { createAgentActions } from "../src/actions.ts";
 import { onsetKey } from "../src/onset-key.ts";
-import { Database } from "../src/database.ts";
-import type {
-  MappedRecord,
-  ReleaseGuard,
-  EvidencePostClaim,
-  EvidenceRendererInput,
-  EvidenceConfirmer,
-  LotCustomerConflict,
+import {
+  StoragePendingError,
+  type MappedRecord,
+  type ReleaseGuard,
+  type EvidencePostClaim,
+  type EvidenceRendererInput,
+  type EvidenceConfirmer,
+  type LotCustomerConflict,
 } from "../src/database.ts";
 import {
   handoffReceipt,
@@ -2978,53 +2978,77 @@ test("reconcile stops starting new calibrations after its 12 s time budget", asy
   assert.deepEqual(runs, [calibrations[0].issueId]);
 });
 
-test("scheduled reconcile counts storage preparation and pending release guards against its 12 s budget", async (context) => {
-  const { db } = await fixture();
-  const records = await db.listRecords(SITE);
-  const calibrations = records.filter(
-    (entry) => entry.record.kind === "calibration" && entry.issueId,
-  );
-  assert.ok(calibrations.length > 0);
-  const runtime = {
-    aaid: "scheduled-reconcile",
-    appContext: {
-      appId: "fictional-app",
-      environmentId: "fictional-environment",
-      installationId: "fictional-installation",
-      invocationId: "scheduled-reconcile",
-      installation: { contexts: [{ cloudId: SITE }] },
+test("scheduled reconcile runs service work first, then pending release guards, then the sweep even when the guards fail", async () => {
+  const order: string[] = [];
+  const reconcile = createReconcile({
+    appContext: () => ({}) as never,
+    db: {
+      ensureSchema: async () => {},
+      getReleaseSweepRecord: async () => {
+        order.push("sweep");
+        return {
+          state: { cursor: "", confirmed: {}, flagged: {} },
+        };
+      },
+      getSettings: async () => undefined,
+    } as never,
+    prepareStorage: async () => {},
+    containment: {
+      reconcileReleases: async () => {
+        order.push("guards");
+        throw new Error("persistent guard failure");
+      },
     },
-    lambdaContext: {},
-  };
-  const previous = Object.getOwnPropertyDescriptor(
-    globalThis,
-    "__forge_runtime__",
+    jira: {} as never,
+    service: {
+      reconcile: async () => {
+        order.push("service");
+      },
+    },
+    labPath: () => "/lab",
+  });
+  await assert.rejects(
+    reconcile({}, { cloudId: SITE }),
+    /persistent guard failure/,
   );
-  Object.defineProperty(globalThis, "__forge_runtime__", {
-    configurable: true,
-    value: runtime,
-  });
-  context.after(() => {
-    if (previous)
-      Object.defineProperty(globalThis, "__forge_runtime__", previous);
-    else Reflect.deleteProperty(globalThis, "__forge_runtime__");
-  });
-  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
-  context.mock.method(Database.prototype, "ensureSchema", async (feature?: string) => {
-    if (feature === undefined) context.mock.timers.tick(5_000);
-  });
-  context.mock.method(ContainmentService.prototype, "reconcileReleases", async () => {
-    context.mock.timers.tick(7_001);
-  });
-  context.mock.method(Database.prototype, "listRecords", async () => records);
-  const runs: string[] = [];
-  context.mock.method(LabService.prototype, "run", async (_site: string, issueId: string) => {
-    runs.push(issueId);
-    return undefined;
-  });
-  assert.deepEqual(await reconcile({}, { cloudId: SITE }), { statusCode: 204 });
-  assert.deepEqual(runs, []);
-  context.mock.timers.reset();
+  assert.deepEqual(order, ["service", "guards", "sweep"]);
+});
+
+test("reconcile swallows a pending cases storage preparation and rethrows a real cases preparation error", async () => {
+  const make = (preparationError: unknown) => {
+    const prepared: string[] = [];
+    const reconcile = createReconcile({
+      appContext: () => ({}) as never,
+      db: {
+        ensureSchema: async (feature?: string) => {
+          if (feature === "cases") throw new StoragePendingError("cases schema pending");
+        },
+        getReleaseSweepRecord: async () => ({
+          verifiedSince: new Date().toISOString(),
+          state: { cursor: "", confirmed: {}, flagged: {} },
+        }),
+        listReleaseSweepIds: async () => [],
+      } as never,
+      prepareStorage: async (feature) => {
+        prepared.push(feature);
+        throw preparationError;
+      },
+      containment: { reconcileReleases: async () => {} },
+      jira: {} as never,
+      service: { reconcile: async () => {} },
+      labPath: () => "/lab",
+    });
+    return { reconcile, prepared };
+  };
+  const pending = make(new StoragePendingError("cases schema still pending"));
+  assert.deepEqual(await pending.reconcile({}, { cloudId: SITE }), { statusCode: 204 });
+  assert.deepEqual(pending.prepared, ["cases"]);
+  const real = make(new Error("cases storage failed"));
+  await assert.rejects(
+    real.reconcile({}, { cloudId: SITE }),
+    /cases storage failed/,
+  );
+  assert.deepEqual(real.prepared, ["cases"]);
 });
 
 test("reconcile rotates the starting calibration on each tick so slow ones do not starve later ones", async (context) => {
@@ -7723,7 +7747,12 @@ test("measurement import never places a fixture hold, and a sample without GP-26
   const panel = await service.panel(SITE, issueId);
   const rows = panel.lab.measurements.slice(0, 1);
   await service.saveMeasurements(SITE, panel.revision, rows);
-  assert.equal(db.containment.size, 0);
+  assert.equal(
+    [...db.containment.values()].filter(
+      (state) => !!state.hold || !!state.additionalHolds?.length,
+    ).length,
+    0,
+  );
 
   const thermalDb = new MemoryNotebook();
   const thermalFake = new FakeJira();
@@ -7734,7 +7763,11 @@ test("measurement import never places a fixture hold, and a sample without GP-26
   );
   await untilDone(() => thermal.createSample(SITE));
   assert.equal(
-    [...thermalDb.containment.keys()].filter((key) => key.startsWith(`${SITE}:`)).length,
+    [...thermalDb.containment.keys()].filter(
+      (key) =>
+        key.startsWith(`${SITE}:`) &&
+        !key.endsWith(":asfound-evidence-revision"),
+    ).length,
     0,
   );
 });
@@ -8500,4 +8533,26 @@ test("RL-22 repair guidance requires the saved calibration link even with a read
     assert.doesNotMatch(reply.nextStep, /Repair hold|Approve release|Clear stale hold/i);
     assert.match(reply.nextStep, /open the Look-back panel/i);
   }
+});
+test("a measurement save stamps its revision mark with the pre-write time and keeps revision history", async () => {
+  const { service, db } = await fixture();
+  const before = await service.snapshot(SITE);
+  const row = before.lab.measurements[0];
+  const started = Date.now();
+  const after = await service.saveMeasurements(SITE, before.revision, [
+    { ...row, value: row.value + 10 },
+  ]);
+  assert("revision" in after, "the save returned a snapshot");
+  const ended = Date.now();
+  const mark = await db.getContainment(SITE, "asfound-evidence-revision");
+  assert.ok(mark?.evidenceRevision, "the save recorded an evidence revision mark");
+  assert.equal(mark!.evidenceRevision!.revision, after.revision);
+  const history = mark!.evidenceRevisions ?? [];
+  assert.ok(history.length >= 2, "the mark row keeps a revision history");
+  assert.deepEqual(
+    history.slice(-2).map((entry) => entry.revision),
+    [before.revision, after.revision],
+  );
+  const at = Date.parse(mark!.evidenceRevision!.at);
+  assert.ok(at >= started && at <= ended, `stamp ${at} within save ${started}..${ended}`);
 });
