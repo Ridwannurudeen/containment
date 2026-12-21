@@ -658,7 +658,7 @@ test("narrow layouts keep the key wide containers inside the page and clear the 
   assert.ok(chart650 && /\.control-chart text\s*\{[^}]*font-size:\s*16px/.test(chart650[1]), "control chart labels scale up to 16 px at or below 650 px");
   const chart480 = css.match(/@media \(max-width: 480px\) \{([\s\S]*?)\n\}/);
   assert.ok(chart480 && /\.control-chart text\s*\{[^}]*font-size:\s*20px/.test(chart480[1]), "control chart labels scale up to 20 px at or below 480 px");
-  assert.match(css, /\.lots-table tbody,\s*\.lots-table tr,\s*\.lots-table th,\s*\.lots-table td,[\s\S]*?display: block;/);
+  assert.match(css, /\.lots-table tbody,\s*\.lots-table tr,\s*\.lots-table th,\s*\.lots-table td\s*\{\s*display: block;/);
   assert.match(css, /\.model-table tbody,\s*\.model-table tr,\s*\.model-table th,\s*\.model-table td \{\s*display: block;/);
   assert.match(css, /\.check-table tbody,[\s\S]*?\.ranking-table td \{\s*display: block;/);
   assert.match(css, /\.impact-document tbody,[\s\S]*?\.amendment-table td \{\s*display: block;/);
@@ -1102,7 +1102,7 @@ test("containment stays busy and announces synchronization until publication fin
   assert.ok(view.getByText("Syncing live updates…").closest('[aria-busy="true"]') === null);
   await act(async () => finish!());
   assert.match(view.getByRole("status").textContent!, /Lot held/);
-  assert.ok(document.activeElement === hold);
+  assert.ok(document.activeElement === view.getByRole("status"), "focus moves to the confirmation status");
   assert.equal(hold.getAttribute("aria-disabled"), "false");
 });
 
@@ -1166,7 +1166,9 @@ test("a panel action keeps the acted lot row, disposition text and controls moun
     assert.ok(view.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr") === row);
     assert.ok(pendingRow.contains(hold), "the same button node survives the refresh");
     assert.equal(hold.textContent, "Repair hold");
-    assert.ok(document.activeElement === hold);
+    const status = view.container.querySelector<HTMLElement>(".notebook-feedback p.status")!;
+    assert.match(status.textContent!, /Lot held/);
+    assert.ok(document.activeElement === status, "focus moves to the confirmation status after the refresh");
     assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1, "nothing is auto-clicked");
     assert.ok(
       scrolled.some(

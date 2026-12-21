@@ -539,71 +539,68 @@ function RecordBody({
       <table>
         <thead>
           <tr>
-            <th scope="col">Path</th>
-            <th scope="col">From</th>
-            <th scope="col">To</th>
-            <th scope="col">Measurements</th>
-            <th scope="col">Note</th>
+            {["Path", "From", "To", "Measurements", "Note"].map((label) => (
+              <th scope="col" key={label}>{label}</th>
+            ))}
           </tr>
         </thead>
         <tbody>
-          {report.exposures.map((exposure) => (
-            <tr key={exposure.path.join("/")}>
-              <td data-label="Path">{exposure.path.join(" → ")}</td>
-              <td data-label="From">{exposure.from ?? "Not bounded"}</td>
-              <td data-label="To">{exposure.to ?? "Not bounded"}</td>
-              <td data-label="Measurements">{exposure.measurements}</td>
-              <td data-label="Note">{exposure.note}</td>
-            </tr>
-          ))}
+          {report.exposures.map((exposure) => {
+            const cells = [
+              ["Path", exposure.path.join(" → ")],
+              ["From", exposure.from ?? "Not bounded"],
+              ["To", exposure.to ?? "Not bounded"],
+              ["Measurements", exposure.measurements],
+              ["Note", exposure.note],
+            ] as const;
+            return (
+              <tr key={exposure.path.join("/")}>
+                {cells.map(([label, value]) => (
+                  <td data-label={label} key={label}>{value}</td>
+                ))}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       <h3>Lots</h3>
       <table>
         <thead>
           <tr>
-            <th scope="col">Lot</th>
-            <th scope="col">Customer (shipped)</th>
-            <th scope="col">Shipment</th>
-            <th scope="col">Measurements</th>
-            <th scope="col">Verdict ({model})</th>
-            <th scope="col">Review</th>
-            <th scope="col">Containment</th>
+            {["Lot", "Customer (shipped)", "Shipment", "Measurements", `Verdict (${model})`, "Review", "Containment"].map((label) => (
+              <th scope="col" key={label}>{label}</th>
+            ))}
           </tr>
         </thead>
         <tbody>
-          {report.lots.map((lot) => (
-            <tr key={lot.lot}>
-              <th scope="row">{lot.lot}</th>
-              <td data-label="Customer (shipped)">
-                {shipments.get(lot.lot)?.customers.join(", ") || "None"}
-              </td>
-              <td data-label="Shipment">{shipment(shipments.get(lot.lot))}</td>
-              <td data-label="Measurements">{lot.measurements}</td>
-              <td data-label={`Verdict (${model})`}>
-                {lot.verdict}
-                {report.lotOnsets?.find((entry) => entry.lot === lot.lot)
-                  ?.statement && (
-                  <>
-                    {" "}
-                    (
-                    {
-                      report.lotOnsets.find((entry) => entry.lot === lot.lot)!
-                        .statement
-                    }
-                    )
-                  </>
-                )}
-              </td>
-              <td data-label="Review">{review(report, lot.lot)}</td>
-              <td data-label="Containment">
-                {approval(
-                  holds.find((hold) => hold.lotId === lot.lot),
-                  flaggedLots.has(lot.lot),
-                )}
-              </td>
-            </tr>
-          ))}
+          {report.lots.map((lot) => {
+            const statement = report.lotOnsets?.find((entry) => entry.lot === lot.lot)?.statement;
+            const cells = [
+              ["Customer (shipped)", shipments.get(lot.lot)?.customers.join(", ") || "None"],
+              ["Shipment", shipment(shipments.get(lot.lot))],
+              ["Measurements", lot.measurements],
+              [
+                `Verdict (${model})`,
+                <>
+                  {lot.verdict}
+                  {statement && <> ({statement})</>}
+                </>,
+              ],
+              ["Review", review(report, lot.lot)],
+              [
+                "Containment",
+                approval(holds.find((hold) => hold.lotId === lot.lot), flaggedLots.has(lot.lot)),
+              ],
+            ] as const;
+            return (
+              <tr key={lot.lot}>
+                <th scope="row">{lot.lot}</th>
+                {cells.map(([label, value]) => (
+                  <td data-label={label} key={label}>{value}</td>
+                ))}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       <h3>Lots with a flagged measurement not shipped</h3>

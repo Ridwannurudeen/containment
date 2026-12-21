@@ -1226,6 +1226,21 @@ test("Self-test renders all checks and removes stale results when settings are e
   assert.equal(f.button.disabled, true);
 });
 
+test("Configure focus targets after Self-test and guided setup keep a visible focus ring", async () => {
+  const css = await readFile("static/admin.css", "utf8");
+  assert.match(
+    css,
+    /\[tabindex="-1"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--ds-border-focused, var\(--focus\)\)/,
+    "programmatic focus targets in Configure have a visible focus ring",
+  );
+  const f = await fixture();
+  f.button.click();
+  await f.settled();
+  assert.ok(f.document.activeElement === f.results, "Self-test moves focus to its results");
+  assert.equal(f.results.getAttribute("tabindex"), "-1");
+  assert.equal(f.document.getElementById("look-back")!.getAttribute("tabindex"), "-1");
+});
+
 test("failed checks show their exact fix and a second run can pass", async () => {
   const f = await fixture();
   f.flags.needsFix = true;

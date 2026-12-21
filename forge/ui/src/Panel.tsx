@@ -1,4 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { decimalSumText } from "../../../shared/decimal.ts";
 import type {
   Lab,
@@ -230,6 +238,50 @@ function OnsetReason({
   );
 }
 
+function markerKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const target = event.target as HTMLButtonElement;
+  const key = event.key;
+  const step =
+    key === "ArrowRight" || key === "ArrowDown" ? 1
+      : key === "ArrowLeft" || key === "ArrowUp" ? -1
+        : 0;
+  if (!step && key !== "Enter") return;
+  const buttons = [
+    ...event.currentTarget.querySelectorAll<HTMLButtonElement>("button"),
+  ];
+  const next = step
+    ? buttons[(buttons.indexOf(target) + step + buttons.length) % buttons.length]
+    : target;
+  if (step && next === target) return;
+  event.preventDefault();
+  next.focus();
+  next.click();
+}
+
+/** After a containment action settles, move focus to its confirmation status. */
+function useConfirmationFocus(busy: boolean, blocked: boolean) {
+  const state = useRef(0);
+  const origin = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (!state.current) return;
+    if (busy) state.current = 2;
+    else {
+      const settled = state.current === 2;
+      state.current = 0;
+      const focused = document.activeElement;
+      if (!settled || blocked || (focused !== origin.current && focused !== document.body)) return;
+      const status = document.querySelector<HTMLElement>(".notebook-feedback .status");
+      if (status?.textContent) status.focus({ preventScroll: true });
+    }
+  }, [busy, blocked]);
+  return () => {
+    if (busy || blocked) return;
+    state.current = 1;
+    origin.current = document.activeElement;
+  };
+}
+
 function Timeline({
   report,
   model,
@@ -310,6 +362,9 @@ function Timeline({
     (entry) => entry.source === "teamwork-graph",
   ).length;
   const directCount = candidates.length - graphCount;
+  const pinnedIndex = candidates.findIndex(
+    (entry) => pinned?.issueKey === entry.issueKey && pinned.date === entry.date,
+  );
   return (
     <section className="timeline" aria-labelledby={headingId}>
       <h2 id={headingId}>Measurement timeline</h2>
@@ -362,7 +417,10 @@ function Timeline({
             )}
             <div
               className="timeline-track"
+              role="group"
+              aria-label="Onset candidates"
               style={{ height: candidates.length * 44 }}
+              onKeyDown={markerKeys}
             >
               {candidates.map((candidate, index) => (
                 <button
@@ -378,6 +436,7 @@ function Timeline({
                     pinned?.issueKey === candidate.issueKey &&
                     pinned.date === candidate.date
                   }
+                  tabIndex={index === Math.max(0, pinnedIndex) ? 0 : -1}
                   disabled={!onPin}
                   onClick={() => onPin?.(candidate)}
                 >
@@ -441,19 +500,26 @@ function Timeline({
             lanes[lane] = x;
             return { row, left: left(Date.parse(row.at)), lane };
           });
+          const selectedIndex = points.findIndex(
+            ({ row }) => row.measurementId === selectedId,
+          );
+          const tabStop = Math.max(0, selectedIndex);
           return (
             <div className="timeline-instrument" key={id}>
               <strong>{id}</strong>
               <div
                 className="timeline-track"
+                role="group"
+                aria-label={`${id} measurements`}
                 style={{ height: Math.max(44, lanes.length * 44) }}
+                onKeyDown={markerKeys}
               >
                 <div
                   className="failure-marker"
                   aria-hidden="true"
                   style={{ left: left(Date.parse(report.failure.at), 22) }}
                 />
-                {points.map(({ row, left, lane }) => {
+                {points.map(({ row, left, lane }, index) => {
                   const verdict = row.models[model].verdict;
                   return (
                     <button
@@ -463,6 +529,7 @@ function Timeline({
                       style={{ left, top: lane * 44 }}
                       aria-label={`${row.measurementId}, ${date(row.at)}, ${verdict} under ${ONSETS[model]}`}
                       aria-pressed={row.measurementId === selectedId}
+                      tabIndex={index === tabStop ? 0 : -1}
                       data-verdict={verdict}
                       onClick={() => onSelect(row.measurementId)}
                       title={`${row.measurementId}: ${verdict}`}
@@ -581,12 +648,9 @@ function ControlCharts({ report }: { report: LookBackReport }) {
               </caption>
               <thead>
                 <tr>
-                  <th scope="col">Check</th>
-                  <th scope="col">Timestamp</th>
-                  <th scope="col">Reference</th>
-                  <th scope="col">Error ± U; k</th>
-                  <th scope="col">Recorded limits</th>
-                  <th scope="col">Comparison point</th>
+                  {["Check", "Timestamp", "Reference", "Error ± U; k", "Recorded limits", "Comparison point"].map((label) => (
+                    <th scope="col" key={label}>{label}</th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
@@ -770,12 +834,9 @@ export function Arithmetic({
         </caption>
         <thead>
           <tr>
-            <th scope="col">Onset</th>
-            <th scope="col">Correction −b</th>
-            <th scope="col">Corrected v − b</th>
-            <th scope="col">U′</th>
-            <th scope="col">Coverage interval</th>
-            <th scope="col">Model verdict</th>
+            {["Onset", "Correction −b", "Corrected v − b", "U′", "Coverage interval", "Model verdict"].map((label) => (
+              <th scope="col" key={label}>{label}</th>
+            ))}
           </tr>
         </thead>
         <tbody>
@@ -1289,11 +1350,9 @@ export function LookBack({
         <table className="lots-table">
           <thead>
             <tr>
-              <th scope="col">Lot</th>
-              <th scope="col">Customer</th>
-              <th scope="col">Measurements</th>
-              <th scope="col">Verdict</th>
-              {disposition && <th scope="col">Disposition</th>}
+              {["Lot", "Customer", "Measurements", "Verdict", ...(disposition ? ["Disposition"] : [])].map((label) => (
+                <th scope="col" key={label}>{label}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -1381,7 +1440,7 @@ export function Panel({
   data,
   openIssue,
   busy = false,
-  onContainment,
+  onContainment: rawContainment,
   onOnset,
   containmentFeedback,
   loadEvidence,
@@ -1389,7 +1448,7 @@ export function Panel({
   investigation,
   attachRecord,
   impact,
-  onLotAction,
+  onLotAction: rawLotAction,
 }: {
   data: PanelData;
   openIssue(key: string): void;
@@ -1419,6 +1478,15 @@ export function Panel({
 }) {
   const historyTitle = useId();
   const reasonId = useId();
+  const armConfirmation = useConfirmationFocus(busy, Boolean(containmentFeedback));
+  const onContainment: typeof rawContainment = rawContainment && ((...args) => {
+    armConfirmation();
+    rawContainment(...args);
+  });
+  const onLotAction: typeof rawLotAction = rawLotAction && ((...args) => {
+    armConfirmation();
+    rawLotAction(...args);
+  });
   const historicalLots = data.containment?.historicalNoticeLots ?? [];
   const actionsBlocked = busy || Boolean(impact?.blocked);
   const onset = data.containment && onOnset ? {
@@ -1745,11 +1813,9 @@ export function Panel({
               <table className="lots-table">
                 <thead>
                   <tr>
-                    <th scope="col">Reading</th>
-                    <th scope="col">Timestamp</th>
-                    <th scope="col">Instrument</th>
-                    <th scope="col">Recorded value</th>
-                    <th scope="col">Saved verdict</th>
+                    {["Reading", "Timestamp", "Instrument", "Recorded value", "Saved verdict"].map((label) => (
+                      <th scope="col" key={label}>{label}</th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>

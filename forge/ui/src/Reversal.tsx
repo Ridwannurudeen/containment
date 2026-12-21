@@ -109,10 +109,9 @@ function CorrectionCard({
       <table className="correction-table">
         <thead>
           <tr>
-            <th scope="col">Total</th>
-            <th scope="col">Before</th>
-            <th scope="col">After</th>
-            <th scope="col">Change</th>
+            {["Total", "Before", "After", "Change"].map((label) => (
+              <th scope="col" key={label}>{label}</th>
+            ))}
           </tr>
         </thead>
         <tbody>
@@ -137,10 +136,9 @@ function CorrectionCard({
       <table className="correction-table">
         <thead>
           <tr>
-            <th scope="col">Reading</th>
-            <th scope="col">Lot</th>
-            <th scope="col">Before</th>
-            <th scope="col">After</th>
+            {["Reading", "Lot", "Before", "After"].map((label) => (
+              <th scope="col" key={label}>{label}</th>
+            ))}
           </tr>
         </thead>
         <tbody>
@@ -168,27 +166,28 @@ function CorrectionCard({
         <table className="correction-table">
           <thead>
             <tr>
-              <th scope="col">Lot</th>
-              <th scope="col">Needing review before</th>
-              <th scope="col">Needing review after</th>
-              <th scope="col">Verdict before</th>
-              <th scope="col">Verdict after</th>
+              {["Lot", "Needing review before", "Needing review after", "Verdict before", "Verdict after"].map((label) => (
+                <th scope="col" key={label}>{label}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
-            {lots.map((lot) => (
-              <tr key={lot.lot}>
-                <th scope="row">{lot.lot}</th>
-                <td data-label="Needing review before">{lot.beforeFlagged}</td>
-                <td data-label="Needing review after">{lot.afterFlagged}</td>
-                <td data-label="Verdict before">
-                  {lot.beforeVerdict ?? "Not listed"}
-                </td>
-                <td data-label="Verdict after">
-                  {lot.afterVerdict ?? "Not listed"}
-                </td>
-              </tr>
-            ))}
+            {lots.map((lot) => {
+              const cells = [
+                ["Needing review before", lot.beforeFlagged],
+                ["Needing review after", lot.afterFlagged],
+                ["Verdict before", lot.beforeVerdict ?? "Not listed"],
+                ["Verdict after", lot.afterVerdict ?? "Not listed"],
+              ] as const;
+              return (
+                <tr key={lot.lot}>
+                  <th scope="row">{lot.lot}</th>
+                  {cells.map(([label, value]) => (
+                    <td data-label={label} key={label}>{value}</td>
+                  ))}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}

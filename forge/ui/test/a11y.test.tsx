@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { afterEach, test } from "node:test";
 import { JSDOM } from "jsdom";
 import type { Measurement } from "../../../shared/engine.ts";
@@ -7,7 +7,11 @@ import { SAMPLES } from "../../../shared/sample-lab.ts";
 import { compareAmendment } from "../../src/amend.ts";
 import { reportForCalibration } from "../../src/core.ts";
 import { parseWhatIf } from "../../src/records.ts";
-import { sampleRecords, type LabView } from "../../src/service.ts";
+import {
+  sampleRecords,
+  type LabView,
+  type OnsetCandidate,
+} from "../../src/service.ts";
 import { App } from "../src/App.tsx";
 import type { Client } from "../src/client.ts";
 import { ImpactRecord } from "../src/Impact.tsx";
@@ -36,7 +40,7 @@ Object.defineProperties(globalThis, {
   FormData: { value: dom.window.FormData, configurable: true },
   ResizeObserver: { value: TestResizeObserver, configurable: true },
 });
-const { cleanup, fireEvent, render, within } =
+const { act, cleanup, fireEvent, render, waitFor, within } =
   await import("@testing-library/react");
 afterEach(cleanup);
 
@@ -107,14 +111,17 @@ function fixture() {
 
 function clientFor(
   data: Snapshot,
-  options: { failWhatIf?: string } = {},
+  options: { failWhatIf?: string; candidates?: OnsetCandidate[] } = {},
 ): Client {
   return {
     async request<T>(name: string, payload?: Record<string, unknown>) {
       if (name === "panelSnapshot" || name === "labSnapshot")
         return structuredClone(data) as T;
       if (name === "onsetCandidates")
-        return { onsetCandidates: [], checkProposals: [] } as T;
+        return {
+          onsetCandidates: options.candidates ?? [],
+          checkProposals: [],
+        } as T;
       if (name === "whatIf") {
         if (options.failWhatIf) throw new Error(options.failWhatIf);
         const input = { ...payload };
@@ -526,4 +533,579 @@ test("stale-clear calibration rows keep only the clear action with its visible r
     }),
   );
   assertAccessibleNames(row, "stale-clear row");
+});
+
+test("timeline markers select on Enter and move with arrow keys like a click", async () => {
+  const app = fixture();
+  const candidates: OnsetCandidate[] = [
+    {
+      issueKey: "LAB-77",
+      date: "2026-07-14T09:00:00.000Z",
+      summary: "An adhesive asset label was applied to REF-100G.",
+      dateSource: "asfound-event",
+      source: "jira-link",
+      fingerprint: "label",
+    },
+    {
+      issueKey: "LAB-78",
+      date: "2026-08-03T09:00:00.000Z",
+      summary: "The guard plate was replaced.",
+      dateSource: "asfound-event",
+      source: "jira-link",
+      fingerprint: "guard",
+    },
+  ];
+  const view = render(
+    <App mode="panel" client={clientFor(app.data, { candidates })} />,
+  );
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const arithmetic = () =>
+    view.container.querySelector("section.arithmetic h2")?.textContent;
+  const dotTrack = [...view.container.querySelectorAll<HTMLElement>(".timeline-instrument")]
+    .find((entry) => entry.querySelectorAll(".measurement-dot").length >= 3)!;
+  assert.ok(dotTrack, "an instrument track with markers renders");
+  const dots = [...dotTrack.querySelectorAll<HTMLButtonElement>(".measurement-dot")];
+  assert.ok(dots.length >= 3, "the first instrument track has markers");
+  const idOf = (dot: HTMLButtonElement) => dot.getAttribute("aria-label")!.split(",")[0];
+  assert.equal(
+    dots.filter((dot) => dot.tabIndex === 0).length,
+    1,
+    "the track exposes one tab stop",
+  );
+
+  fireEvent.click(dots[1]);
+  assert.equal(arithmetic(), idOf(dots[1]));
+  dots[0].focus();
+  fireEvent.keyDown(dots[0], { key: "Enter" });
+  assert.equal(arithmetic(), idOf(dots[0]), "Enter selects the same measurement as a click");
+  assert.equal(dots[0].getAttribute("aria-pressed"), "true");
+
+  fireEvent.keyDown(dots[0], { key: "ArrowRight" });
+  assert.ok(document.activeElement === dots[1], "ArrowRight moves focus to the next marker");
+  assert.equal(arithmetic(), idOf(dots[1]), "ArrowRight selects the next measurement");
+  assert.equal(dots[1].getAttribute("aria-pressed"), "true");
+  assert.deepEqual(
+    dots.map((dot) => dot.tabIndex).filter((value) => value === 0).length,
+    1,
+    "the tab stop follows the selection",
+  );
+  assert.equal(dots[1].tabIndex, 0);
+  assert.equal(dots[0].tabIndex, -1);
+
+  fireEvent.keyDown(dots[1], { key: "ArrowLeft" });
+  assert.ok(document.activeElement === dots[0], "ArrowLeft moves focus to the previous marker");
+  assert.equal(arithmetic(), idOf(dots[0]));
+  fireEvent.keyDown(dots[0], { key: "ArrowLeft" });
+  assert.ok(
+    document.activeElement === dots[dots.length - 1],
+    "ArrowLeft from the first marker wraps to the last",
+  );
+  assert.equal(arithmetic(), idOf(dots[dots.length - 1]));
+  fireEvent.keyDown(dots[dots.length - 1], { key: "ArrowRight" });
+  assert.ok(document.activeElement === dots[0], "ArrowRight wraps to the first marker");
+  assert.equal(arithmetic(), idOf(dots[0]));
+
+  const pinOne = await view.findByRole("button", { name: "Pin onset to LAB-77" });
+  const pinTwo = view.getByRole("button", { name: "Pin onset to LAB-78" });
+  assert.equal(pinOne.tabIndex, 0);
+  assert.equal(pinTwo.tabIndex, -1);
+  pinOne.focus();
+  fireEvent.keyDown(pinOne, { key: "Enter" });
+  await view.findByText(/Applied onset: 2026-07-14T09:00:00.000Z/);
+  assert.equal(pinOne.getAttribute("aria-pressed"), "true");
+  assert.equal(pinOne.tabIndex, 0);
+  assert.equal(pinTwo.tabIndex, -1);
+  fireEvent.keyDown(pinOne, { key: "ArrowRight" });
+  assert.ok(document.activeElement === pinTwo, "ArrowRight moves focus to the next onset marker");
+  await view.findByText(/Applied onset: 2026-08-03T09:00:00.000Z/);
+  assert.equal(pinTwo.getAttribute("aria-pressed"), "true");
+  assert.equal(pinTwo.tabIndex, 0);
+});
+
+test("Alt+ArrowRight leaves timeline marker focus and selection unchanged", async () => {
+  const app = fixture();
+  const view = render(<App mode="panel" client={clientFor(app.data)} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const arithmetic = () =>
+    view.container.querySelector("section.arithmetic h2")?.textContent;
+  const dotTrack = [...view.container.querySelectorAll<HTMLElement>(".timeline-instrument")]
+    .find((entry) => entry.querySelectorAll(".measurement-dot").length >= 3)!;
+  const dots = [...dotTrack.querySelectorAll<HTMLButtonElement>(".measurement-dot")];
+  fireEvent.click(dots[0]);
+  dots[0].focus();
+  const selected = arithmetic();
+  fireEvent.keyDown(dots[0], { key: "ArrowRight", altKey: true });
+  assert.ok(document.activeElement === dots[0], "Alt+ArrowRight keeps focus on the marker");
+  assert.equal(arithmetic(), selected, "Alt+ArrowRight leaves the selection unchanged");
+  assert.equal(dots[0].getAttribute("aria-pressed"), "true");
+  assert.equal(dots[1].getAttribute("aria-pressed"), "false");
+});
+
+test("every shipped SVG is a named image or hidden behind a text equivalent", () => {
+  const app = fixture();
+  const view = render(<Panel data={app.data} openIssue={() => {}} />);
+  const rendered = [...view.container.querySelectorAll("svg")];
+  assert.ok(rendered.length > 0, "the control chart SVG renders");
+  for (const svg of rendered) {
+    const hidden = svg.getAttribute("aria-hidden") === "true";
+    const name =
+      svg.getAttribute("aria-label") ??
+      svg.querySelector("title")?.textContent ??
+      "";
+    assert.ok(
+      hidden || (svg.getAttribute("role") === "img" && name.trim().length > 0),
+      `rendered SVG has role img and a name, or aria-hidden: ${svg.outerHTML.slice(0, 120)}`,
+    );
+  }
+  const source = new URL("../../../../ui/src/", import.meta.url);
+  const files = [
+    ...readdirSync(source)
+      .filter((name) => name.endsWith(".tsx"))
+      .map((name) => new URL(name, source)),
+    new URL("../../../../static/index.html", import.meta.url),
+    new URL("../../../../ui/index.html", import.meta.url),
+    new URL("../../../../ui/public/lookback.svg", import.meta.url),
+  ];
+  for (const file of files) {
+    const markup = readFileSync(file, "utf8");
+    for (const match of markup.matchAll(/<svg\b[^>]*>/g)) {
+      const tag = match[0];
+      const hidden = /\baria-hidden\s*=\s*["{]?\s*["']?true/.test(tag);
+      const named =
+        /\brole\s*=\s*["']img["']/.test(tag) &&
+        /\baria-(?:label|labelledby)\s*=/.test(tag);
+      assert.ok(
+        hidden || named,
+        `${String(file)}: SVG needs role img with a name, or aria-hidden: ${tag}`,
+      );
+    }
+  }
+});
+
+type LabSource = NonNullable<Snapshot["lotContext"]>["sources"][number];
+
+function actionClient(data: Snapshot): Client {
+  return {
+    async request<T>(name: string, payload?: Record<string, unknown>) {
+      const hold = data.containment?.holds.find(
+        (entry) => entry.lotId === String(payload?.lotId ?? ""),
+      );
+      const source = data.lotContext?.sources.find(
+        (entry) => entry.issueId === payload?.calibrationIssueId,
+      );
+      if (name === "panelSnapshot" || name === "labSnapshot")
+        return structuredClone(data) as T;
+      if (name === "onsetCandidates")
+        return { onsetCandidates: [], checkProposals: [] } as T;
+      if (name === "holdLot") {
+        if (source && data.lotContext) {
+          Object.assign(source, { heldSource: true, approval: "awaiting", maySign: true });
+          data.lotContext.held = true;
+        } else if (hold) {
+          Object.assign(hold, { held: true, approved: false, gate: "awaiting-approval", maySign: true });
+        }
+      } else if (name === "signRelease") {
+        if (source) {
+          Object.assign(source, { approval: "current", approvedSource: true });
+        } else if (hold) {
+          Object.assign(hold, { approved: true, gate: "approved", maySign: false });
+        }
+      } else if (name === "draftNotice" && hold) {
+        Object.assign(hold, {
+          noticeIssueId: "99901",
+          noticeIssueKey: "LAB-99",
+          obsoleteNotice: { issueId: "99902", issueKey: "LAB-98", mayWithdraw: true },
+        });
+      } else if (name === "withdrawNotice" && hold) {
+        (hold.withdrawals ??= []).push({
+          issueId: String(payload?.noticeIssueId),
+          issueKey: "LAB-98",
+          customer: "Fictional Customer B",
+          original: { calibrationIssueId: "c1", hash: "a".repeat(64), revision: "r1" },
+          superseding: { calibrationIssueId: "c1", hash: "b".repeat(64), revision: "r2" },
+        });
+        delete hold.obsoleteNotice;
+      } else if (name === "clearStaleHold" && source) {
+        source.heldSource = false;
+      }
+      return {} as T;
+    },
+    async watch() {
+      return async () => {};
+    },
+    async notify() {},
+    async openIssue() {},
+    async openLab() {},
+  };
+}
+
+test("focus lands on the confirmation after Hold, Repair hold, Approve release, Draft notice and Withdraw draft", async () => {
+  const app = fixture();
+  const data = app.data;
+  const hold = data.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!;
+  Object.assign(hold, { held: false, approved: false, maySign: false, gate: "no-hold" });
+  const view = render(<App mode="panel" client={actionClient(data)} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const status = view.container.querySelector<HTMLElement>(".notebook-feedback .status")!;
+  const row = () => view.container.querySelector<HTMLElement>('tr[data-lot-id="GP-26Q4"]')!;
+
+  const holdButton = within(row()).getByRole("button", { name: "Hold lot GP-26Q4" });
+  holdButton.focus();
+  fireEvent.click(holdButton);
+  await waitFor(() => assert.ok(document.activeElement === status, "focus lands on the confirmation status"));
+  assert.match(status.textContent!, /Lot held\. Release needs second-person approval\./);
+
+  const repair = within(row()).getByRole("button", { name: "Repair hold on lot GP-26Q4" });
+  repair.focus();
+  fireEvent.click(repair);
+  await waitFor(() => assert.ok(document.activeElement === status, "focus lands on the confirmation status"));
+  assert.match(status.textContent!, /Lot held\. Release needs second-person approval\./);
+  assert.equal(repair.getAttribute("aria-disabled"), "false");
+
+  const approve = await within(row()).findByRole("button", { name: "Approve release for lot GP-26Q4" });
+  assert.equal((approve as HTMLButtonElement).disabled, false);
+  approve.focus();
+  fireEvent.click(approve);
+  await waitFor(() => assert.ok(document.activeElement === status, "focus lands on the confirmation status"));
+  assert.match(status.textContent!, /Second-person approval recorded/);
+
+  const draft = within(row()).getByRole("button", { name: "Draft notice for lot GP-26Q4" });
+  draft.focus();
+  fireEvent.click(draft);
+  await waitFor(() => assert.ok(document.activeElement === status, "focus lands on the confirmation status"));
+  assert.match(status.textContent!, /Customer notice drafted for human review and sending\./);
+
+  const withdraw = await within(row()).findByRole("button", { name: "Withdraw draft LAB-98" });
+  withdraw.focus();
+  fireEvent.click(withdraw);
+  await waitFor(() => assert.ok(document.activeElement === status, "focus lands on the confirmation status"));
+  assert.match(status.textContent!, /Customer notice withdrawn\./);
+});
+
+test("focus lands on the confirmation after Hold, Repair hold and Approve release in the lot panel", async () => {
+  const app = fixture();
+  const data = app.data;
+  const source: LabSource = {
+    issueId: "20001",
+    issueKey: "LAB-9",
+    calibrationId: SAMPLE.failureId,
+    heldSource: false,
+    approvedSource: false,
+    approval: "none",
+    hash: app.report.hash,
+    maySign: false,
+    readings: [],
+  };
+  const lotContext: NonNullable<Snapshot["lotContext"]> = {
+    lotId: "GP-26Q4",
+    held: false,
+    approval: "none",
+    holdRenewalAvailable: true,
+    fictionalHolder: false,
+    status: "Held",
+    revision: data.revision,
+    releaseBlocked: true,
+    changes: [],
+    sources: [source],
+  };
+  const view = render(
+    <App
+      mode="panel"
+      client={actionClient({ ...structuredClone(data), report: null, reports: null, lotContext })}
+    />,
+  );
+  await view.findByRole("heading", { name: "Lot GP-26Q4", level: 1 });
+  const status = view.container.querySelector<HTMLElement>(".notebook-feedback .status")!;
+
+  const hold = view.getByRole("button", { name: `Hold for ${SAMPLE.failureId} on lot GP-26Q4` });
+  hold.focus();
+  fireEvent.click(hold);
+  await waitFor(() => assert.ok(document.activeElement === status, "focus lands on the confirmation status"));
+  assert.match(status.textContent!, /Hold recorded for this source\./);
+
+  source.approval = "stale";
+  source.maySign = false;
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  const repair = await view.findByRole("button", { name: `Repair hold for ${SAMPLE.failureId} on lot GP-26Q4` });
+  repair.focus();
+  fireEvent.click(repair);
+  await waitFor(() => assert.ok(document.activeElement === status, "focus lands on the confirmation status"));
+  assert.match(status.textContent!, /Hold recorded for this source\./);
+
+  const approve = await view.findByRole("button", { name: `Approve release for ${SAMPLE.failureId} on lot GP-26Q4` });
+  assert.equal((approve as HTMLButtonElement).disabled, false);
+  approve.focus();
+  fireEvent.click(approve);
+  await waitFor(() => assert.ok(document.activeElement === status, "focus lands on the confirmation status"));
+  assert.match(status.textContent!, /Second-person approval recorded for this source\./);
+});
+
+test("confirmation focus uses preventScroll so the acted row stays in view", async () => {
+  const app = fixture();
+  const data = app.data;
+  const hold = data.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!;
+  Object.assign(hold, { held: false, approved: false, maySign: false, gate: "no-hold" });
+  const view = render(<App mode="panel" client={actionClient(data)} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const status = view.container.querySelector<HTMLElement>(".notebook-feedback .status")!;
+  const row = view.container.querySelector<HTMLElement>('tr[data-lot-id="GP-26Q4"]')!;
+  const holdButton = within(row).getByRole("button", { name: "Hold lot GP-26Q4" });
+  holdButton.focus();
+  const calls: Array<{ target: Element; options?: FocusOptions }> = [];
+  const original = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+    calls.push({ target: this, options });
+    return original.call(this, options);
+  };
+  try {
+    fireEvent.click(holdButton);
+    await waitFor(() => assert.ok(document.activeElement === status, "focus lands on the confirmation status"));
+  } finally {
+    HTMLElement.prototype.focus = original;
+  }
+  const move = calls.find(({ target }) => target === status);
+  assert.ok(move, "the confirmation status was focused through focus()");
+  assert.equal(move.options?.preventScroll, true, "the confirmation focus does not scroll the page");
+});
+
+test("a confirmation leaves focus the user moved while the action was busy", async () => {
+  const app = fixture();
+  const data = app.data;
+  const hold = data.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!;
+  Object.assign(hold, { held: false, approved: false, maySign: false, gate: "no-hold" });
+  const base = actionClient(data);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const client: Client = {
+    ...base,
+    async request<T>(name: string, payload?: Record<string, unknown>) {
+      if (name === "holdLot") await pending;
+      return base.request<T>(name, payload);
+    },
+  };
+  const view = render(<App mode="panel" client={client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const status = view.container.querySelector<HTMLElement>(".notebook-feedback .status")!;
+  const row = view.container.querySelector<HTMLElement>('tr[data-lot-id="GP-26Q4"]')!;
+  const holdButton = within(row).getByRole("button", { name: "Hold lot GP-26Q4" });
+  const picker = view.container.querySelector<HTMLSelectElement>(".measurement-picker select")!;
+  holdButton.focus();
+  fireEvent.click(holdButton);
+  picker.focus();
+  assert.ok(document.activeElement === picker, "the user moved focus to the inspection picker");
+  await act(async () => {
+    release();
+    await pending;
+  });
+  await waitFor(() => assert.match(status.textContent!, /Lot held/));
+  assert.ok(document.activeElement === picker, "focus the user moved during the action stays on the picker");
+  assert.ok(document.activeElement !== status, "the settled confirmation does not take focus back");
+});
+
+test("a Hold clicked while rejected containment feedback shows does not steal focus after Refresh", async () => {
+  const app = fixture();
+  let holds = 0;
+  let refreshes = 0;
+  const host = (busy: boolean, shown: boolean) => (
+    <div>
+      <div className="notebook-feedback">
+        <p className="status" tabIndex={-1}>Refreshing Look-back…</p>
+      </div>
+      <button type="button" onClick={() => { refreshes += 1; }}>Refresh Look-back</button>
+      <Panel
+        data={app.data}
+        openIssue={() => {}}
+        busy={busy}
+        onContainment={() => { holds += 1; }}
+        containmentFeedback={shown ? {
+          lotId: "GP-26Q3",
+          content: <p role="alert">The lot evidence changed. Refresh to check the lot. Try Hold again if needed.</p>,
+        } : undefined}
+      />
+    </div>
+  );
+  const view = render(host(false, true));
+  const status = view.container.querySelector<HTMLElement>(".notebook-feedback .status")!;
+  const row = (lotId: string) =>
+    view.container.querySelector<HTMLElement>(`tr[data-lot-id="${lotId}"]`)!;
+
+  // A rejected action's feedback is shown; the Hold click is wrapped but the unresolved action guard ignores it.
+  const second = within(row("GP-26Q1")).getByRole("button", { name: "Hold lot GP-26Q1" });
+  second.focus();
+  fireEvent.click(second);
+  assert.equal(holds, 1, "the Hold click reached the wrapped action");
+  assert.ok(within(row("GP-26Q3")).queryByRole("alert"), "the rejected action feedback remains");
+
+  // The user refreshes from the feedback button; the refresh settles, clears the feedback and lands on its section.
+  const refresh = view.getByRole("button", { name: "Refresh Look-back" });
+  refresh.focus();
+  fireEvent.click(refresh);
+  assert.equal(refreshes, 1);
+  view.rerender(host(true, true));
+  view.rerender(host(false, false));
+  assert.ok(document.activeElement !== status, "the stale Hold arm does not redirect focus to the status");
+  assert.ok(document.activeElement === refresh, "Refresh keeps focus on its own control");
+});
+
+test("a blocked no-op click does not arm confirmation focus", () => {
+  const app = fixture();
+  let holds = 0;
+  const host = (busy: boolean, shown: boolean) => (
+    <div>
+      <div className="notebook-feedback">
+        <p className="status" tabIndex={-1}>Refreshing Look-back…</p>
+      </div>
+      <Panel
+        data={app.data}
+        openIssue={() => {}}
+        busy={busy}
+        onContainment={() => { holds += 1; }}
+        containmentFeedback={shown ? {
+          lotId: "GP-26Q3",
+          content: <p role="alert">The lot evidence changed. Refresh to check the lot. Try Hold again if needed.</p>,
+        } : undefined}
+      />
+    </div>
+  );
+  const view = render(host(false, true));
+  const status = view.container.querySelector<HTMLElement>(".notebook-feedback .status")!;
+  const row = view.container.querySelector<HTMLElement>('tr[data-lot-id="GP-26Q1"]')!;
+  const hold = within(row).getByRole("button", { name: "Hold lot GP-26Q1" });
+  assert.ok(document.activeElement === document.body, "the click leaves focus on body as Safari does");
+  fireEvent.click(hold);
+  assert.equal(holds, 1, "the Hold click reached the wrapped action");
+  view.rerender(host(true, true));
+  view.rerender(host(false, false));
+  assert.ok(document.activeElement === document.body, "the no-op click does not arm focus on the status");
+  assert.ok(document.activeElement !== status, "the confirmation status is not focused");
+});
+
+test("timeline marker tracks expose named groups", async () => {
+  const app = fixture();
+  const candidates: OnsetCandidate[] = [
+    {
+      issueKey: "LAB-77",
+      date: "2026-07-14T09:00:00.000Z",
+      summary: "An adhesive asset label was applied to REF-100G.",
+      dateSource: "asfound-event",
+      source: "jira-link",
+      fingerprint: "label",
+    },
+  ];
+  const view = render(
+    <App mode="panel" client={clientFor(app.data, { candidates })} />,
+  );
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const onset = await view.findByRole("group", { name: "Onset candidates" });
+  assert.ok(
+    within(onset).getByRole("button", { name: "Pin onset to LAB-77" }),
+    "the onset group contains its candidate marker",
+  );
+  const instruments = [
+    ...new Set(app.data.report!.exposures.map((entry) => entry.instrumentId)),
+  ];
+  assert.ok(instruments.length > 0, "the look-back has instrument tracks");
+  for (const id of instruments) {
+    const group = view.getByRole("group", { name: `${id} measurements` });
+    assert.equal(
+      group.querySelectorAll(".measurement-dot").length,
+      app.data.report!.results.filter((row) => row.instrumentId === id).length,
+      `${id} measurements group contains its measurement markers`,
+    );
+  }
+});
+
+test("verdict text meets 4.5:1 contrast on every fallback surface token in both themes", () => {
+  const css = readFileSync(new URL("../../../../ui/src/styles.css", import.meta.url), "utf8");
+  const tokens = (block: string) =>
+    Object.fromEntries(
+      [...block.matchAll(/--fallback-([a-z-]+):\s*(#[0-9a-f]{3,6})/gi)].map(([, name, hex]) => [name, hex]),
+    ) as Record<string, string>;
+  const light = tokens(css.match(/:root\s*\{([^}]*)\}/)![1]);
+  const dark = tokens(css.match(/html\[data-color-mode="dark"\]\s*\{([^}]*)\}/)![1]);
+  const rgb = (hex: string) => {
+    const full = hex.length === 4
+      ? `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`
+      : hex;
+    return [1, 3, 5].map((index) => parseInt(full.slice(index, index + 2), 16));
+  };
+  const luminance = (value: number[]) => {
+    const [r, g, b] = value.map((channel) => {
+      const c = channel / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a: string, b: string) => {
+    const [high, low] = [luminance(rgb(a)), luminance(rgb(b))].sort((x, y) => y - x);
+    return (high + 0.05) / (low + 0.05);
+  };
+  for (const [palette, name] of [[light, "light"], [dark, "dark"]] as const) {
+    for (const role of ["success", "warning", "danger", "info"]) {
+      for (const background of ["surface", "sunken", "selected"]) {
+        const measure = ratio(palette[role], palette[background]);
+        assert.ok(
+          measure >= 4.5,
+          `${name} ${role} on ${background} contrast ${measure.toFixed(2)} is below 4.5:1`,
+        );
+      }
+    }
+    assert.ok(ratio(palette.focus, palette.surface) >= 3, `${name} focus ring contrast`);
+  }
+  for (const [cls, token] of [
+    ["conforms", "success"],
+    ["fails", "danger"],
+    ["rejected", "danger"],
+    ["indeterminate", "warning"],
+    ["unchanged", "info"],
+  ] as const) {
+    assert.match(
+      css,
+      new RegExp(`\\.${cls}[^{]*\\{[^}]*color:\\s*var\\(--${token}\\)`),
+      `.${cls} uses the ${token} token`,
+    );
+  }
+});
+
+test("reduced motion turns off transitions and animations for every element", () => {
+  const css = readFileSync(new URL("../../../../ui/src/styles.css", import.meta.url), "utf8");
+  const adminCss = readFileSync(new URL("../../../../static/admin.css", import.meta.url), "utf8");
+  const block =
+    css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+  assert.match(
+    block,
+    /\*[^{]*\{[^}]*transition:\s*none\s*!important/,
+    "reduced motion resets transitions for every element",
+  );
+  assert.match(
+    block,
+    /\*[^{]*\{[^}]*animation:\s*none\s*!important/,
+    "reduced motion resets animations for every element",
+  );
+  const motion = (source: string) =>
+    [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((rule) =>
+      /(?:^|[;\s])(?:transition|animation)[a-z-]*\s*:/.test(rule[2]),
+    );
+  const outside = motion(css).filter((rule) =>
+    !/@media \(prefers-reduced-motion/.test(rule[1]),
+  );
+  assert.ok(outside.length > 0, "the app stylesheet has transitions to disable");
+  assert.equal(motion(adminCss).length, 0, "the admin stylesheet adds no motion of its own");
+});
+
+test("every focus target, including programmatic status and error regions, has a visible focus ring", () => {
+  const css = readFileSync(new URL("../../../../ui/src/styles.css", import.meta.url), "utf8");
+  const adminCss = readFileSync(new URL("../../../../static/admin.css", import.meta.url), "utf8");
+  assert.match(
+    css,
+    /button:focus-visible,[\s\S]*?\[tabindex="-1"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus\)/,
+    "the app gives keyboard and programmatic focus a visible outline",
+  );
+  assert.match(
+    adminCss,
+    /a:focus-visible,[\s\S]*?\[tabindex="-1"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--ds-border-focused, var\(--focus\)\)/,
+    "Configure gives programmatic status and error focus a visible outline",
+  );
 });
