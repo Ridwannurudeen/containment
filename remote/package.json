@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Remote A2A 1.0 JSON-RPC service for the calibration look-back agent connector",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": {
     "node": ">=24"
   },

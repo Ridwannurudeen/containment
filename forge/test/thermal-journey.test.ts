@@ -15,7 +15,7 @@ import {
 import {
   ContainmentService,
   FIXTURE_HOLD_LOT,
-  RELEASE_APPROVAL_REQUIRED,
+  NATIVE_RELEASE_REFUSAL_MESSAGES,
   type ContainmentView,
 } from "../src/containment.ts";
 import {
@@ -632,7 +632,7 @@ test("a human-hold journey on the thermal sample passes through the same release
   assert.deepEqual(await releaseFor(w, lot("ST-2606").issueId!), { result: true });
   assert.deepEqual(await releaseFor(w, lot("ST-2610").issueId!), {
     result: false,
-    errorMessage: RELEASE_APPROVAL_REQUIRED,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
   });
 
   // A judge holds the flagged lot themselves; there is no fictional technician hold.
@@ -656,7 +656,7 @@ test("a human-hold journey on the thermal sample passes through the same release
     .find((hold) => hold.lotId === "ST-2610")?.maySign, true);
   assert.deepEqual(await releaseFor(w, lot("ST-2610").issueId!), {
     result: false,
-    errorMessage: RELEASE_APPROVAL_REQUIRED,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
   });
 
   // The holder cannot approve their own hold.
@@ -672,7 +672,7 @@ test("a human-hold journey on the thermal sample passes through the same release
   assert.equal(panel.containment.holds.find((hold) => hold.lotId === "ST-2610")?.gate, "awaiting-approval");
   assert.deepEqual(await releaseFor(w, lot("ST-2610").issueId!), {
     result: false,
-    errorMessage: RELEASE_APPROVAL_REQUIRED,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
   });
 
   // A second account approves the hold; the gate now permits the release.
