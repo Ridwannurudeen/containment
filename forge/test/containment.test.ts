@@ -1124,7 +1124,7 @@ test("the Jira validator refuses release without identifying a calibration corre
   const refusal = await f.release();
   assert.deepEqual(refusal, {
     result: false,
-    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["source-cleared"],
   });
   for (const identity of [f.failure.issueId, hash, reviewed.revision, current.revision])
     assert(!refusal.errorMessage?.includes(identity), "workflow refusal exposed evidence identity");
