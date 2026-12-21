@@ -212,6 +212,13 @@ export const CASE_REVIEW_LIFECYCLE: readonly CaseReviewLifecycleStep[] = [
     recovery: "Retry Check after the settling window to record that a resend is safe.",
   },
   {
+    step: "timestamp stamp",
+    flows: ["check"],
+    matches: (statement, parameters) =>
+      importedCaseUpdate(statement) && sqlContains(parameters.slice(0, 1), '"jiraSentAt":"'),
+    recovery: "Retry Check to record the first observed send time; the settling window starts from that stamp and does not restart.",
+  },
+  {
     step: "retain attempt",
     flows: ["resend"],
     matches: (statement, parameters) =>
@@ -246,6 +253,15 @@ export const CASE_REVIEW_LIFECYCLE: readonly CaseReviewLifecycleStep[] = [
       sqlContains(parameters, '"jiraAdopted":true') &&
       !sqlContains(parameters, '"jiraReceipt":true'),
     recovery: "Retry confirmation of the displayed key; the retained origin stays refused until the receipt is written.",
+  },
+  {
+    step: "retained confirm",
+    flows: ["confirm"],
+    matches: (statement, parameters) =>
+      importedCaseUpdate(statement) &&
+      sqlContains(parameters.slice(0, 1), '"jiraReceipt":true') &&
+      sqlContains(parameters.slice(0, 1), '"jiraSuperseded":true'),
+    recovery: "Retry confirmation of the displayed key; the confirmed review becomes current and any unresolved live attempt becomes the retained one.",
   },
   {
     step: "legacy reference",
@@ -990,7 +1006,7 @@ function caseReviewDescription(issue: Pick<JiraIssue, "fields">) {
 function resendSettleRemaining(review: Pick<CaseReview, "jiraSentAt">, now = Date.now()): number {
   const sentAt = review.jiraSentAt ? Date.parse(review.jiraSentAt) : Number.NaN;
   if (!Number.isFinite(sentAt)) return CASE_REVIEW_RESEND_SETTLE_MS;
-  return Math.max(0, sentAt + CASE_REVIEW_RESEND_SETTLE_MS - now);
+  return Math.max(0, Math.min(sentAt, now) + CASE_REVIEW_RESEND_SETTLE_MS - now);
 }
 
 const resendWaitMessage = (remaining: number) =>
@@ -1434,10 +1450,13 @@ export function createCaseHandlers({
             if (!current || current.jiraCreation !== "sending" || current.issueId ||
                 current.jiraReceipt || current.jiraSuperseded)
               throw appError(APP_ERROR_CODE, "The saved Jira review claim changed. Reload the case before continuing.");
-            const sentAt = current.jiraSentAt && Number.isFinite(Date.parse(current.jiraSentAt))
-              ? current.jiraSentAt
-              : new Date().toISOString();
-            const remaining = resendSettleRemaining({ jiraSentAt: sentAt });
+            const now = Date.now();
+            const existingSentAt = current.jiraSentAt;
+            const parsedSentAt = existingSentAt ? Date.parse(existingSentAt) : Number.NaN;
+            const sentAt = existingSentAt && Number.isFinite(parsedSentAt) && parsedSentAt <= now
+              ? existingSentAt
+              : new Date(now).toISOString();
+            const remaining = resendSettleRemaining({ jiraSentAt: sentAt }, now);
             if (remaining > 0) {
               if (sentAt !== current.jiraSentAt) {
                 const reviews = latest.reviews.map((entry) =>
@@ -1517,7 +1536,13 @@ export function createCaseHandlers({
               await db.rememberUnverifiedCaseReview(site, projectId, caseId, label, issueId);
             }
             const reviews = current.reviews.map((entry) => {
-              if (entry.label !== label) return entry;
+              if (entry.label !== label) {
+                if (claim.jiraSuperseded !== true || entry.jiraSuperseded || entry.issueId || entry.jiraReceipt ||
+                    entry.revision !== claim.revision || entry.calibrationId !== claim.calibrationId ||
+                    entry.reportHash !== claim.reportHash) return entry;
+                const { jiraResendReady: _resendReady, jiraSendOwner: _sendOwner, ...rest } = entry;
+                return { ...rest, jiraSuperseded: true as const };
+              }
               const {
                 jiraIdentityUnverified: _unverified, jiraCreation: _creation,
                 jiraSendOwner: _owner, jiraResendReady: _ready, jiraSentAt: _sentAt,
@@ -1633,6 +1658,10 @@ export function createCaseHandlers({
                 }
               }
             }
+            if (confirmKey && claim?.jiraSuperseded && evidenceReviews.some((entry) =>
+                entry !== claim && !entry.jiraSuperseded && (entry.issueId || entry.jiraReceipt)))
+              throw appError(APP_ERROR_CODE,
+                "Confirm the current Jira review instead. This retained attempt stays blocked on closure.");
             if (name !== "resendCaseReview" && claim?.issueId && !confirmKey &&
                 ((claim.jiraReceipt && name === "createCaseReview") ||
                   (!claim.jiraReceipt &&

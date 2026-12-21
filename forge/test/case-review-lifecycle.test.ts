@@ -42,6 +42,8 @@ const resendPayload = (view: CaseView) => ({
   caseId: view.caseId, revision: view.revision,
   calibrationId: view.calibrationId, reportHash: view.report!.hash,
 });
+const resend = (world: ReviewWorld, view: CaseView) =>
+  world.invoke<CaseView>("resendCaseReview", resendPayload(view));
 function ageSend(world: ReviewWorld, caseId: string) {
   const stored = JSON.parse(world.storedRow(caseId).case_json) as {
     reviews?: (CaseReview & { jiraSentAt?: string })[];
@@ -212,31 +214,69 @@ for (const { step, matches } of lifecycleSteps("confirm")) {
       const world = await createReviewWorld();
       const saved = await world.savePressure();
       ordinaryIssue(world);
-      world.afterCreate(lostJira);
-      await assert.rejects(world.createReview(saved));
-      const id = world.lastCreatedIssueId()!;
-      await check(world, saved);
+      let id: string;
+      let confirmKey: string;
+      if (step === "retained confirm") {
+        let parked: ReturnType<typeof world.issues.get>;
+        world.afterCreate(() => {
+          id = world.lastCreatedIssueId()!;
+          parked = world.issues.get(id);
+          world.issues.delete(id);
+          throw new Error("Jira create response timed out");
+        });
+        await assert.rejects(world.createReview(saved));
+        id = world.lastCreatedIssueId()!;
+        const waiting = await attempt(() => check(world, saved));
+        assert.equal(waiting.ok, false);
+        assert.match(waiting.error, /Check again in \d+ s/);
+        ageSend(world, saved.caseId);
+        await assert.rejects(check(world, saved), /yet to confirm/i);
+        let failedPost = false;
+        world.beforeJira((path, request) => {
+          if (!failedPost && request.method === "POST" && path === "/rest/api/3/issue") {
+            failedPost = true;
+            throw new TypeError("fetch failed");
+          }
+        });
+        await assert.rejects(resend(world, saved));
+        if (parked) world.issues.set(id, parked);
+        const attached = await attempt(() => check(world, saved));
+        assert.equal(attached.ok, false);
+        confirmKey = `LAB-${id}`;
+      } else {
+        world.afterCreate(lostJira);
+        await assert.rejects(world.createReview(saved));
+        id = world.lastCreatedIssueId()!;
+        await check(world, saved);
+        confirmKey = `LAB-${id}`;
+      }
       const execute = world.adapter.execute.bind(world.adapter);
       let interrupted = false;
       world.adapter.execute = async (statement, args) => {
-        if (interrupted || !matches(statement, args)) return execute(statement, args);
+        if (interrupted || !matches(statement, args ?? [])) return execute(statement, args);
         interrupted = true;
         if (fault !== "transient before write") await execute(statement, args);
         throw new Error(`confirm ${fault}`);
       };
-      await attempt(() => check(world, saved, `LAB-${id}`));
+      await attempt(() => check(world, saved, confirmKey));
       world.adapter.execute = execute;
       assert.equal(interrupted, true);
       const mid = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
       const midAllowed = await closes(world, id);
-      const midLab = mid.reviews?.[0]?.state;
-      assert.equal(midLab === "current" && midAllowed.includes(false), false);
+      const midLabCurrent = mid.reviews?.some((review) => review.state === "current") ?? false;
+      assert.equal(midLabCurrent && midAllowed.includes(false), false);
       assert.deepEqual(await closes(world, "900"), [true, true]);
-      const retry = await attempt(() => mid.reviews?.[0]?.canConfirm
-        ? check(world, saved, `LAB-${id}`) : check(world, saved));
-      assert.equal(retry.ok, true);
+      const retry = await attempt(() => {
+        const retainedPending = mid.reviews?.some((review) =>
+          review.retained && review.hasIssue && review.state === "pending");
+        const canConfirm = mid.reviews?.some((review) =>
+          !review.retained && review.canConfirm);
+        return retainedPending || canConfirm
+          ? check(world, saved, confirmKey) : check(world, saved);
+      });
+      assert.equal(retry.ok, true, retry.ok ? "" : retry.error);
       const end = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
-      assert.equal(end.reviews?.[0]?.state, "current");
+      assert.equal(end.reviews?.find((review) => !review.retained)?.state, "current");
       assert.deepEqual(await closes(world, id), [true, true]);
       assert.deepEqual(await closes(world, "900"), [true, true]);
       assert.equal(posts(world), 1);
@@ -247,6 +287,64 @@ for (const { step, matches } of lifecycleSteps("confirm")) {
 for (const { step, matches } of lifecycleSteps("check")) {
   for (const fault of ["transient before write", "lost reply", "timeout after commit"] as const) {
     test(`review check recovers ${step} / ${fault}`, async () => {
+      if (step === "timestamp stamp") {
+        const world = await createReviewWorld();
+        const saved = await world.savePressure();
+        ordinaryIssue(world);
+        let failed = 0;
+        world.beforeJira((path, request) => {
+          if (request.method === "POST" && path === "/rest/api/3/issue" && failed++ === 0)
+            throw new TypeError("fetch failed");
+        });
+        await assert.rejects(world.createReview(saved));
+        assert.equal(failed, 1);
+        const stored = JSON.parse(world.storedRow(saved.caseId).case_json) as {
+          reviews?: (CaseReview & { jiraSentAt?: string })[];
+        };
+        for (const review of stored.reviews ?? []) {
+          if (review.jiraCreation === "sending") delete review.jiraSentAt;
+        }
+        world.corruptStoredCase(saved.caseId, JSON.stringify(stored));
+        const execute = world.adapter.execute.bind(world.adapter);
+        let interrupted = false;
+        world.adapter.execute = async (statement, args) => {
+          if (interrupted || !matches(statement, args ?? [])) return execute(statement, args);
+          interrupted = true;
+          if (fault !== "transient before write") await execute(statement, args);
+          if (fault === "timeout after commit")
+            throw new DOMException("SQL response timed out", "TimeoutError");
+          throw new Error(`check ${fault}`);
+        };
+        const first = await attempt(() => check(world, saved));
+        world.adapter.execute = execute;
+        assert.equal(interrupted, true);
+        assert.equal(first.ok, false);
+        if (fault !== "transient before write")
+          assert.match(first.error, /Check again in \d+ s/);
+        const mid = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
+        assert.equal(mid.reviews?.[0]?.canResend ?? false, false);
+        const early = await attempt(() => resend(world, saved));
+        assert.equal(early.ok, false);
+        const stamped = await attempt(() => check(world, saved));
+        assert.equal(stamped.ok, false);
+        assert.match(stamped.error, /Check again in \d+ s/);
+        const stamp = world.storedReviews(saved.caseId).find((review) =>
+          review.jiraCreation === "sending")?.jiraSentAt;
+        assert.equal(typeof stamp, "string");
+        assert.ok(Math.abs(Date.now() - Date.parse(stamp!)) < 5_000);
+        ageSend(world, saved.caseId);
+        const ready = await attempt(() => check(world, saved));
+        assert.equal(ready.ok, false);
+        assert.match(ready.error, /yet to confirm/i);
+        const offered = await world.invoke<CaseView>("openCase", { caseId: saved.caseId });
+        assert.equal(offered.reviews?.[0]?.canResend, true);
+        const resent = await resend(world, saved);
+        assert.equal(resent.reviews?.filter((review) => review.state === "current").length, 1);
+        assert.equal(posts(world), 1);
+        assert.deepEqual(await closes(world, world.lastCreatedIssueId()!), [true, true]);
+        assert.deepEqual(await closes(world, "900"), [true, true]);
+        return;
+      }
       const world = await createReviewWorld();
       const saved = await world.savePressure();
       world.afterCreate(lostJira);

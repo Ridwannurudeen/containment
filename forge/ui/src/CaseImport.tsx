@@ -1240,11 +1240,12 @@ export function CaseImport({
                 {saved.reviews?.length ? (
                   <ul>
                     {saved.reviews.map((review, index) => {
-                      const hasCurrentReview = (saved.reviews ?? []).some((other) =>
-                        !other.retained && other.state === "current" &&
+                      const peerReview = (saved.reviews ?? []).find((other) =>
+                        !other.retained && other.hasIssue &&
                         other.revision === review.revision &&
                         other.calibrationId === review.calibrationId &&
                         other.reportHash === review.reportHash);
+                      const hasCurrentReview = peerReview?.state === "current";
                       return (
                       <li key={`${review.revision}/${review.calibrationId}/${review.reportHash}/${index}`}>
                         <p>
@@ -1259,17 +1260,19 @@ export function CaseImport({
                             <p className="field-note">
                               {hasCurrentReview
                                 ? "This retained attempt is a late duplicate of the current review. It stays blocked on closure. Delete this duplicate in Jira."
-                                : review.state === "pending"
-                                  ? reviewKeys.has(review)
-                                    ? `This retained attempt is the only saved review for this evidence. Confirm ${reviewKeys.get(review)} for closure.`
-                                    : "This retained attempt is awaiting its Jira key before it can be confirmed."
-                                  : "This retained attempt stays blocked on closure."}
+                                : peerReview
+                                  ? `This retained attempt stays blocked on closure. Confirm ${reviewKeys.get(peerReview) ?? "the other Jira review"} for closure instead.`
+                                  : review.state === "pending"
+                                    ? reviewKeys.has(review)
+                                      ? `This retained attempt is the only saved review for this evidence. Confirm ${reviewKeys.get(review)} for closure.`
+                                      : "This retained attempt is awaiting its Jira key before it can be confirmed."
+                                    : "This retained attempt stays blocked on closure."}
                             </p>
                             <div className="actions">
                               {reviewKeys.has(review) && (
                                 <span>Jira review key: <code>{reviewKeys.get(review)}</code></span>
                               )}
-                              {!hasCurrentReview && review.state === "pending" && reviewKeys.has(review) && (
+                              {!peerReview && review.state === "pending" && reviewKeys.has(review) && (
                                 <button
                                   type="button"
                                   disabled={!!busy || !!refreshError}
