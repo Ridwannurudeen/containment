@@ -1775,7 +1775,7 @@ export class Database {
        SELECT 'containment', lot_issue_id, '', state_json, '', '', '', ''
          FROM asfound_containment WHERE site_id = ?
        UNION ALL
-       SELECT 'run', issue_id, run_hash, report_json, comment_id, posting_state, '', ''
+       SELECT 'run', issue_id, run_hash, '', comment_id, posting_state, '', ''
          FROM asfound_runs WHERE site_id = ?
        UNION ALL
        SELECT 'post', issue_id, run_hash, owner, comment_id, '', '', ''

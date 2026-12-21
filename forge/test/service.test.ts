@@ -2976,12 +2976,6 @@ test("scheduled reconcile counts storage preparation and pending release guards 
     context.mock.timers.tick(7_001);
   });
   context.mock.method(Database.prototype, "listRecords", async () => records);
-  context.mock.method(Database.prototype, "reconcileProbe", async () => ({
-    fingerprint: "",
-    stamp: undefined,
-    issueIds: [],
-    calibrationIssueIds: [],
-  }));
   const runs: string[] = [];
   context.mock.method(LabService.prototype, "run", async (_site: string, issueId: string) => {
     runs.push(issueId);

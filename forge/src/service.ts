@@ -4550,10 +4550,12 @@ export class LabService {
   }
 
   async reconcile(site: string, started = Date.now()): Promise<void> {
+    if (Date.now() - started > RECONCILE_BUDGET_MS) return;
     const probe = this.db.reconcileProbe?.bind(this.db);
     const saveStamp = this.db.saveReconcileStamp?.bind(this.db);
     // Probe before listing: a record mapped after the probe differs from the stamp.
-    const state = probe && saveStamp ? await probe(site) : undefined;
+    // A probe that fails must never stop the work, so it falls back to a full tick.
+    const state = probe && saveStamp ? await probe(site).catch(() => undefined) : undefined;
     const records = await this.db.listRecords(site);
     const calibrations = records.filter(
       (entry): entry is MappedRecord & { issueId: string } =>

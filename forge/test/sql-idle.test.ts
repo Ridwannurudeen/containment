@@ -441,6 +441,65 @@ test("an open hold reconcile reruns when a Jira change lands mid tick", async (t
   }
 });
 
+test("a reconcile tick stays under the 4 MiB SQL response limit with a long run history", async (t) => {
+  const world = await configuredWorld();
+  const execute = world.sql.execute.bind(world.sql);
+  try {
+    await createSample(world);
+    assert.deepEqual((await reconcileTick(world, 1)).reply, { statusCode: 204 });
+    const [run] = world.sql.db
+      .prepare("SELECT issue_id, report_json FROM asfound_runs WHERE site_id = ?")
+      .all(SITE) as { issue_id: string; report_json: string }[];
+    const insert = world.sql.db.prepare(
+      "INSERT INTO asfound_runs (site_id, issue_id, run_hash, report_json, posting_state) VALUES (?, ?, ?, ?, 'unposted')",
+    );
+    for (let index = 0; index < 60; index++)
+      insert.run(SITE, run.issue_id, index.toString(16).padStart(64, "0"), run.report_json);
+    let largest = 0;
+    world.sql.execute = async (statement, parameters) => {
+      const result = await execute(statement, parameters);
+      largest = Math.max(largest, Buffer.byteLength(JSON.stringify(result.rows) ?? ""));
+      return result;
+    };
+    assert.deepEqual((await reconcileTick(world, 2)).reply, { statusCode: 204 });
+    assert.ok(
+      largest < 4 * 1024 * 1024,
+      `one reconcile statement returned ${largest} bytes, above 4 MiB`,
+    );
+    t.diagnostic(`largest reconcile SQL response ${largest} bytes with 61 runs`);
+  } finally {
+    world.close();
+  }
+});
+
+test("a failed reconcile probe falls back to a full tick and publishes evidence", async (t) => {
+  const world = await configuredWorld();
+  const originalProbe = Database.prototype.reconcileProbe;
+  try {
+    await createSample(world);
+    const records = await world.db.listRecords(SITE);
+    const failure = records.find(
+      (entry) =>
+        entry.record.kind === "calibration" && entry.record.data.result === "fail",
+    );
+    assert.ok(failure?.issueId);
+    const issue = world.issues.get(failure.issueId)!;
+    Database.prototype.reconcileProbe = async () => {
+      throw new Error("probe failed");
+    };
+    const tick = await reconcileTick(world, 1);
+    assert.deepEqual(tick.reply, { statusCode: 204 });
+    assert.ok(
+      issue._props.get("asfound-lookback"),
+      "the rejected probe must fall back to a full tick and publish evidence",
+    );
+    t.diagnostic(`rejected probe reconcile SQL ${tick.statements}`);
+  } finally {
+    Database.prototype.reconcileProbe = originalProbe;
+    world.close();
+  }
+});
+
 test("hourly privacy run uses at most four SQL statements when there is nothing to report", async (t) => {
   const world = await configuredWorld();
   try {
