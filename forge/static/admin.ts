@@ -635,8 +635,8 @@ async function load(preserve = false, recoverFreshSpace = false): Promise<void> 
   if (project.value && issueType.options.length <= 1) {
     const savedSpace = !!next.settings && next.settings.projectId === project.value;
     const message = `No work-item types are available to you in the ${savedSpace ? "saved" : "selected"} space. Retry or choose another space.`;
-    status.textContent = message;
-    errorText.textContent = "";
+    errorText.textContent = message;
+    status.textContent = "";
     retry.textContent = "Retry";
     retryAction = () => action(async () => {
       const selected = next.settings && next.settings.projectId === project.value
@@ -905,7 +905,9 @@ run.addEventListener("click", () => {
     try {
       result = await request("runLookBack");
     } catch (error: unknown) {
-      failure = error instanceof PlatformReplyError ? new Error(error.message) : error;
+      failure = error instanceof PlatformReplyError
+        ? new Error("Forge did not confirm the sample look-back. Choose Retry to run it again.")
+        : error;
     }
     try {
       await load(true);

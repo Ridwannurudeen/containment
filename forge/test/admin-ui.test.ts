@@ -1036,7 +1036,7 @@ for (const label of ["malformed", "lost"]) {
     await f.settled();
     assert.equal(
       r.error(),
-      "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+      "Forge did not confirm the sample look-back. Choose Retry to run it again.",
     );
     assert.equal(r.protection(), receipt);
     assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
@@ -1393,7 +1393,9 @@ for (const [name, id] of [
     assert.equal(f.results.children.length, 0);
     assert.equal(
       f.document.getElementById("error")!.textContent!,
-      "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+      name === "runLookBack"
+        ? "Forge did not confirm the sample look-back. Choose Retry to run it again."
+        : "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
     );
   });
 
@@ -4468,9 +4470,10 @@ test("SC-07: a saved space with empty types keeps settings usable and loads anot
   assert.equal(f.document.querySelector<HTMLButtonElement>("#retry")!.textContent, "Retry");
   assert.equal(f.document.querySelector<HTMLButtonElement>("#retry")!.disabled, false);
   assert.equal(
-    f.status.textContent,
+    f.document.getElementById("error")!.textContent,
     "No work-item types are available to you in the saved space. Retry or choose another space.",
   );
+  assert.equal(f.status.textContent, "");
   assert.equal(type.value, "");
   assert.equal(type.options[0].text, "No available work-item types");
   assert.equal(f.document.querySelector<HTMLButtonElement>("#save")!.disabled, true);
@@ -4507,9 +4510,10 @@ test("SC-08: a saved space with no available types keeps Create sample lab, Rese
   assert.equal(doc.querySelector<HTMLButtonElement>("#retry")!.textContent, "Retry");
   assert.equal(doc.querySelector<HTMLButtonElement>("#retry")!.disabled, false);
   assert.equal(
-    f.status.textContent,
+    doc.getElementById("error")!.textContent,
     "No work-item types are available to you in the saved space. Retry or choose another space.",
   );
+  assert.equal(f.status.textContent, "");
   assert.equal(type.value, "");
   assert.equal(type.options[0].text, "No available work-item types");
   assert.equal(save.disabled, true);
@@ -4551,8 +4555,41 @@ test("SC-10: the empty-types message shows once, not in both the alert and the s
     name === "projectDetails" ? { ok: true, value: { issueTypes: [] } } : undefined);
   const message = "No work-item types are available to you in the saved space. Retry or choose another space.";
   assert.equal(f.document.getElementById("problem")!.hidden, false);
-  assert.equal(f.status.textContent, message);
-  assert.equal(f.document.getElementById("error")!.textContent, "");
+  assert.equal(f.status.textContent, "");
+  assert.equal(f.document.getElementById("error")!.textContent, message);
+});
+
+test("SC-10: the empty-types sentence stays in the panel after typing, a link-type change and a successful look-back", async () => {
+  const message = "No work-item types are available to you in the saved space. Retry or choose another space.";
+  const cases: [string, (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>, string][] = [
+    ["typing in Release status", async (f) => {
+      const releaseStatus = f.document.querySelector<HTMLInputElement>("#release-status")!;
+      releaseStatus.value = "Shipped";
+      releaseStatus.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+    }, ""],
+    ["choosing a link type", async (f) => {
+      const linkType = f.document.querySelector<HTMLSelectElement>("#link-type")!;
+      linkType.value = "7";
+      linkType.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+      linkType.dispatchEvent(new f.dom.window.Event("change", { bubbles: true }));
+    }, ""],
+    ["a successful sample look-back", async (f) => {
+      f.document.querySelector<HTMLButtonElement>("#run")!.click();
+      await f.settled();
+    }, "Sample look-back saved."],
+  ];
+  for (const [label, act, expectedStatus] of cases) {
+    const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION }, (name) => {
+      if (name === "projectDetails") return { ok: true, value: { issueTypes: [] } };
+      if (name === "runLookBack") return LOOK_BACK_REPLY;
+    });
+    const problem = f.document.querySelector<HTMLElement>("#problem")!;
+    assert.equal(problem.hidden, false, label);
+    await act(f);
+    assert.equal(problem.hidden, false, label);
+    assert.equal(f.document.querySelector("#error")!.textContent, message, label);
+    assert.equal(f.status.textContent, expectedStatus, label);
+  }
 });
 
 test("fresh space creation remains unavailable when setup already exists or admin bootstrap is denied", async () => {
@@ -4702,8 +4739,9 @@ test("SC-10: a saved space with empty types shows a Retry that reloads its saved
   assert.equal(problem.hidden, false);
   assert.equal(retry.disabled, false);
   assert.equal(retry.textContent, "Retry");
-  assert.match(f.status.textContent!, /saved space/);
-  assert.match(f.status.textContent!, /Retry or choose another space\.$/);
+  assert.match(doc.getElementById("error")!.textContent!, /saved space/);
+  assert.match(doc.getElementById("error")!.textContent!, /Retry or choose another space\.$/);
+  assert.equal(f.status.textContent, "");
   assert.equal(type.value, "");
   assert.equal(type.options.length, 1);
   const before = f.calls.length;
@@ -4756,8 +4794,9 @@ test("SC-10: Reload recovery with empty types shows Retry and does not call it a
   assert.equal(problem.hidden, false);
   assert.equal(retry.textContent, "Retry");
   assert.equal(retry.disabled, false);
-  assert.doesNotMatch(f.status.textContent!, /saved space/);
-  assert.match(f.status.textContent!, /Retry or choose another space\.$/);
+  assert.equal(f.status.textContent, "");
+  assert.doesNotMatch(doc.getElementById("error")!.textContent!, /saved space/);
+  assert.match(doc.getElementById("error")!.textContent!, /Retry or choose another space\.$/);
   assert.equal(type.value, "");
   assert.match(createStatus.textContent!, /Work-item types unavailable/);
 
