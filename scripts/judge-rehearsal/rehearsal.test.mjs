@@ -653,7 +653,7 @@ function customPreviewFixture() {
     },
     restored: {
       caption: "Before and after the fictional exchange GP-BAL01-03 ↔ GP-BAL01-20",
-      feedback: "Canonical example restored.",
+      feedback: "Default example restored.",
       rows: PREVIEW_CORRECTION_ROWS,
       summary: CORRECTION_SUMMARY,
       evidenceText: PREVIEW_EVIDENCE,
@@ -740,13 +740,13 @@ test("preview selectors carry the exact guide and custom-preview labels", async 
   assert.equal(selectors.preview.firstReadingSelect.name, "First reading");
   assert.equal(selectors.preview.secondReadingSelect.name, "Second reading");
   assert.equal(selectors.preview.recalculateExchangeButton.name, "Recalculate exchange");
-  assert.equal(selectors.preview.useCanonicalExampleButton.name, "Use canonical example");
+  assert.equal(selectors.preview.useCanonicalExampleButton.name, "Use default example");
   const html = await readFile(new URL("../../forge/static/index.html", import.meta.url), "utf8");
   assert.ok(html.includes("Preview the investigation"));
   assert.ok(html.includes("Preview the correction"));
   assert.ok(html.includes('<div id="preview-report" hidden></div>'));
   if (html.includes("preview-exchange-template")) {
-    for (const label of ["Choose two readings", "First reading", "Second reading", "Recalculate exchange", "Use canonical example"]) {
+    for (const label of ["Choose two readings", "First reading", "Second reading", "Recalculate exchange", "Use default example"]) {
       assert.ok(html.includes(label), `index.html is missing ${label}`);
     }
   }

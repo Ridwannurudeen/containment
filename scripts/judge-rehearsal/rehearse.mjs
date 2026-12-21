@@ -834,7 +834,7 @@ export function createBrowserUi() {
       const first = await findInFrame(state.page, admin, selectors.preview.firstReadingSelect, 5000, "First reading selector");
       const second = await findInFrame(state.page, admin, selectors.preview.secondReadingSelect, 5000, "Second reading selector");
       const recalculate = await findInFrame(state.page, admin, selectors.preview.recalculateExchangeButton, 5000, "Recalculate exchange button");
-      const canonical = await findInFrame(state.page, admin, selectors.preview.useCanonicalExampleButton, 5000, "Use canonical example button");
+      const canonical = await findInFrame(state.page, admin, selectors.preview.useCanonicalExampleButton, 5000, "Use default example button");
       await waitFor(
         state.page,
         async () => (await first.locator.locator('option[value="GP-BAL01-03"]').count().catch(() => 0)) > 0,
@@ -890,20 +890,20 @@ export function createBrowserUi() {
       if (changed.error) throw new Error(`Choose two readings changed exchange failed: ${changed.error}`);
       log("Custom preview: GP-BAL01-03 and GP-BAL01-17 recalculated.");
 
-      await clickTarget(state.page, canonical, config.timeouts.action, "Use canonical example");
+      await clickTarget(state.page, canonical, config.timeouts.action, "Use default example");
       const restored = await waitFor(
         state.page,
         async () => {
           const observed = await readComparison();
           if (observed.alert) return { ...observed, error: observed.alert };
           if (!observed.caption.includes("GP-BAL01-03 ↔ GP-BAL01-20")) return null;
-          if (!observed.feedback.includes("Canonical example restored.")) return null;
+          if (!observed.feedback.includes("Default example restored.")) return null;
           return observed;
         },
         30000,
-        "Use canonical example to restore GP-BAL01-03 to GP-BAL01-20",
+        "Use default example to restore GP-BAL01-03 to GP-BAL01-20",
       );
-      if (restored.error) throw new Error(`Use canonical example failed: ${restored.error}`);
+      if (restored.error) throw new Error(`Use default example failed: ${restored.error}`);
       return { control, changed, restored };
     },
 

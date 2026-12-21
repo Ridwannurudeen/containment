@@ -31,7 +31,7 @@ Three guided picks sit beside the full picker:
 |---|---|---|
 | 03 ↔ 18 (control) | Every individual verdict and the flagged identities stay the same | B and C both remain |
 | 03 ↔ 17 | Totals stay 49 / 8 / 8; Customer B leaves review | C only |
-| 03 ↔ 20 (canonical example) | Totals stay 49 / 8 / 8; Customer B leaves review | C only |
+| 03 ↔ 20 (default example) | Totals stay 49 / 8 / 8; Customer B leaves review | C only |
 
 Beside the control the page states the census: "Of 151 exchanges, 97 keep every verdict, 52 change which readings are flagged, and 16 change the shipped customer list. The 16 are included in the 52." It also states that renewing a hold after any saved exchange other than 03 ↔ 20 needs a second person, and that the preview saves nothing. The saved investigation also offers **Preview a reading exchange** with its presets and the 151-exchange explorer.
 

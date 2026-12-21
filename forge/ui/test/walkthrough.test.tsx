@@ -701,7 +701,7 @@ test("a released lot with a saved onset needing re-approval keeps the saved-onse
   const view = render(<App mode="panel" client={app.client} />);
   const rail = await view.findByRole("region", { name: "Hero walkthrough" });
   const headline = rail.querySelector(".walkthrough-action")!.textContent!;
-  assert.match(headline, /^Saved onset: An onset is saved\. Next action: Open the failed calibration, then choose Propose restoring the unpinned assessment\./);
+  assert.match(headline, /^Saved onset: An onset is saved\. Next action: Open the failed calibration, then choose Propose unpinning onset\./);
   assert.doesNotMatch(headline, /^Step \d of 7:/);
   assert.ok(rail.querySelector('[aria-current="step"]') === null);
   fireEvent.click(within(rail).getByText("Show all steps"));

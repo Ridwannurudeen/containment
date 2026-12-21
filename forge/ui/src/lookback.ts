@@ -23,7 +23,7 @@ export const number = (value: number) => numberFormat.format(value);
 /** Reading dates as the Lab Panel shows them; shared with the Configure preview. */
 export const date = (value: string) => {
   const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? "Invalid Date" : dateFormat.format(parsed);
+  return Number.isNaN(parsed.getTime()) ? "Date unavailable" : dateFormat.format(parsed);
 };
 
 /** "A", "A and B", "A, B and C". */

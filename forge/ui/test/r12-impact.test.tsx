@@ -845,7 +845,7 @@ test("R12 impact attach refusal in the panel keeps print and download", async ()
     view.getByRole("region", { name: "Impact assessment record" }),
   );
   const attach = record.getByRole("button", {
-    name: "Attach to this work item",
+    name: "Attach record",
   }) as HTMLButtonElement;
   await waitFor(() => assert.equal(attach.disabled, false));
   fireEvent.click(attach);
@@ -876,7 +876,7 @@ test("R12 impact attach success is reported only after Jira accepts it", async (
     view.getByRole("region", { name: "Impact assessment record" }),
   );
   const attach = record.getByRole("button", {
-    name: "Attach to this work item",
+    name: "Attach record",
   }) as HTMLButtonElement;
   await waitFor(() => assert.equal(attach.disabled, false));
   fireEvent.click(attach);
@@ -970,7 +970,7 @@ test("RC-04 Impact confirms only an upload naming the submitted file", async (t)
         attachRecord={(file) => attachRecord(request, failure.issueId, file)}
       />);
       const record = within(view.getByRole("region", { name: "Impact assessment record" }));
-      fireEvent.click(record.getByRole("button", { name: "Attach to this work item" }));
+      fireEvent.click(record.getByRole("button", { name: "Attach record" }));
       if (upload === undefined) {
         await record.findByText(/Attached to this work item as an HTML file\./);
       } else {
@@ -1015,7 +1015,7 @@ test("R12 impact attachment hashes the refusal receipt and both withdrawal ident
     <Panel data={data} openIssue={() => {}} attachRecord={async (file) => { files.push(file); }} />,
   );
   const record = within(view.getByRole("region", { name: "Impact assessment record" }));
-  fireEvent.click(record.getByRole("button", { name: "Attach to this work item" }));
+  fireEvent.click(record.getByRole("button", { name: "Attach record" }));
   await waitFor(() => assert.equal(files.length, 1));
   assert(await record.findByText(new RegExp(draft.issueKey)));
   const file = await files[0].text();
@@ -1055,7 +1055,7 @@ test("R12 impact attachment omits caller-only evidence when there are no withdra
     <Panel data={data} openIssue={() => {}} attachRecord={async (file) => { files.push(file); }} />,
   );
   const record = within(view.getByRole("region", { name: "Impact assessment record" }));
-  fireEvent.click(record.getByRole("button", { name: "Attach to this work item" }));
+  fireEvent.click(record.getByRole("button", { name: "Attach record" }));
   await waitFor(() => assert.equal(files.length, 1));
   const html = await files[0].text();
   assert(!html.includes(confirmer));
@@ -1074,7 +1074,7 @@ test("R12 impact shares no instrument check source while the local download reta
     <Panel data={data} openIssue={() => {}} attachRecord={async (file) => { files.push(file); }} />,
   );
   fireEvent.click(within(view.getByRole("region", { name: "Impact assessment record" }))
-    .getByRole("button", { name: "Attach to this work item" }));
+    .getByRole("button", { name: "Attach record" }));
   await waitFor(() => assert.equal(files.length, 1));
   const shared = await files[0].text();
   assert(!shared.includes(source));
@@ -1095,7 +1095,7 @@ test("R12 impact attach is offered again once the record changes", async () => {
   );
   const attach = () =>
     record.getByRole("button", {
-      name: "Attach to this work item",
+      name: "Attach record",
     }) as HTMLButtonElement;
   fireEvent.click(attach());
   await waitFor(() => assert(record.getByText(/Attached to this work item/)));
@@ -1162,7 +1162,7 @@ test("R12 impact attach hides raw rejection text behind the fixed record failure
     view.getByRole("region", { name: "Impact assessment record" }),
   );
   const attach = record.getByRole("button", {
-    name: "Attach to this work item",
+    name: "Attach record",
   }) as HTMLButtonElement;
   await waitFor(() => assert.equal(attach.disabled, false));
   fireEvent.click(attach);

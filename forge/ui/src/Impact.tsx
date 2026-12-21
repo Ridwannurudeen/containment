@@ -350,7 +350,7 @@ export function ImpactRecord({
             }
             onClick={() => queue("attach")}
           >
-            Attach to this work item
+            Attach record
           </button>
         )}
       </div>

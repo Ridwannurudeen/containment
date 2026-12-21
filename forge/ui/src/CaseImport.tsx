@@ -1274,7 +1274,7 @@ export function CaseImport({
                       <li key={`${review.revision}/${review.calibrationId}/${review.reportHash}/${index}`}>
                         <p>
                           {review.calibrationId}, revision {review.revision}, assessment {review.reportHash.slice(0, 12)}
-                          {" · "}{review.state === "stale" ? "Stale" : review.state === "current" ? "Current" : review.retained ? "Awaiting Jira confirmation (retained attempt)" : "Awaiting Jira confirmation"}
+                          {" · "}{review.state === "stale" ? "Stale" : review.state === "current" ? "Current" : review.retained ? "Awaiting Jira confirmation (earlier review attempt)" : "Awaiting Jira confirmation"}
                           {review.jiraStalePending && (review.hasIssue
                             ? " · Jira stale label pending"
                             : review.retained ? "" : " · Awaiting Jira confirmation")}
@@ -1284,18 +1284,18 @@ export function CaseImport({
                             <p className="field-note">
                               {hasCurrentReview
                                 ? reviewKeys.has(review) || reviewKeyStates.get(review) === CASE_REVIEW_ISSUE_MOVED
-                                  ? "This retained attempt is a late duplicate of the current review. It stays blocked on closure. Delete this duplicate in Jira."
-                                  : "This retained attempt stays blocked on closure."
+                                  ? "This earlier review attempt is a late duplicate of the current review. It stays blocked on closure. Delete this duplicate in Jira."
+                                  : "This earlier review attempt stays blocked on closure. Open the current Jira review or delete the duplicate in Jira."
                                 : blockingPeer
-                                  ? `This retained attempt stays blocked on closure. ${
+                                  ? `This earlier review attempt stays blocked on closure. ${
                                       blockingPeer.canConfirm && reviewKeys.has(blockingPeer)
                                         ? `Confirm ${reviewKeys.get(blockingPeer)}`
                                         : "Check the other Jira review"} for closure instead.`
                                   : review.state === "pending"
                                     ? reviewKeys.has(review)
-                                      ? `This retained attempt is the only saved review for this evidence. Confirm ${reviewKeys.get(review)} for closure.`
-                                      : "This retained attempt is awaiting its Jira key before it can be confirmed."
-                                    : "This retained attempt stays blocked on closure."}
+                                      ? `This earlier review attempt is the only saved review for this evidence. Confirm ${reviewKeys.get(review)} for closure.`
+                                      : "This earlier review attempt is awaiting its Jira key before it can be confirmed."
+                                    : "This earlier review attempt stays blocked on closure. Open the current Jira review or delete the duplicate in Jira."}
                             </p>
                             <div className="actions">
                               {reviewKeys.has(review) && (
@@ -1380,7 +1380,7 @@ export function CaseImport({
                                 )}
                               >
                                 {review.hasIssue
-                                  ? review.jiraStalePending ? "Retry Jira stale label" : "Check Jira stale label"
+                                  ? review.jiraStalePending ? "Retry stale label" : "Check stale label"
                                   : "Check stale Jira review"}
                               </button>
                             )}

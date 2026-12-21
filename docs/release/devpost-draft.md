@@ -43,7 +43,7 @@ On the saved investigation, **Edit lab** > **CSV import** > **Preview a reading 
 | --- | --- | --- |
 | 03 ↔ 18 (control) | Every individual verdict is unchanged | B and C both remain |
 | 03 ↔ 14 | Verdicts change while the flagged IDs and shipped customers stay the same | B and C both remain |
-| 03 ↔ 20 (canonical example) | Customer B leaves review and Customer C stays | C only |
+| 03 ↔ 20 (default example) | Customer B leaves review and Customer C stays | C only |
 
 Under **Choose two readings** the Configure page shows the census and notes that renewing a hold after any saved exchange other than 03 ↔ 20 needs a second person. Of 151 exchanges, 97 keep every verdict, 2 change verdicts but not which readings are flagged, 36 change which readings are flagged but keep the same shipped customers, and 16 also change which shipped customers need review (52 change which readings are flagged in all). The preview saves nothing, and the saved investigation also offers the 151-exchange explorer.
 

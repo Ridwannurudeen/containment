@@ -1287,7 +1287,7 @@ test("a confirmed hold blocks all stale impact exports until a read-only refresh
   assert(record.getByText(/Workflow protection is unverified/i));
   assert.equal(disposition(), "No hold placed · hold and approval required");
   assert.equal(unflagged(), "No hold needed · not flagged in this look-back");
-  const exports = ["Print", "Download", "Attach to this work item"].map(
+  const exports = ["Print", "Download", "Attach record"].map(
     (name) => record.getByRole("button", { name }) as HTMLButtonElement,
   );
   app.flags.failRead = true;
@@ -1523,7 +1523,7 @@ test("exploring onset recolours dots to that model's verdict and recounts the ca
         .length;
     assert.equal(
       view.getByText(/^Under this assumption alone:/).textContent,
-      `Under this assumption alone: ${tally("conforms")} conform, ${tally("fails")} fail, ${tally("indeterminate")} undetermined`,
+      `Under this assumption alone: ${tally("conforms")} conform, ${tally("fails")} fail, ${tally("indeterminate")} indeterminate`,
     );
     assert.equal(header(), before, model);
     assert.equal(
@@ -2369,7 +2369,7 @@ test("the current investigation and full-text reads are available before additio
     { name: "storedEvidence", payload: { hash } },
     { name: "storedEvidence", payload: { hash, receipt } },
   ]);
-  fireEvent.click(view.getByRole("button", { name: "Check for more stored evidence" }));
+  fireEvent.click(view.getByRole("button", { name: "Load more evidence" }));
   assert(await view.findByText("Verified on the next page"));
   assert(view.getByText("Complete computed evidence"));
   assert.deepEqual(app.calls.filter((call) => call.name === "panelSnapshot" && call.payload), [
@@ -2395,7 +2395,7 @@ test("history failure stays with stored evidence and an older retry cannot repla
     return value;
   };
   const view = render(<App mode="panel" client={app.client} />);
-  fireEvent.click(await view.findByRole("button", { name: "Check for more stored evidence" }));
+  fireEvent.click(await view.findByRole("button", { name: "Load more evidence" }));
   const history = within(view.getByRole("region", { name: "Stored evidence" }));
   assert.match((await history.findByRole("alert")).textContent!, /temporarily unavailable/);
   assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
@@ -2426,7 +2426,7 @@ test("stored evidence can check a full filtered page without promising more visi
   const view = render(<App mode="panel" client={app.client} />);
   const history = within(await view.findByRole("region", { name: "Stored evidence" }));
   assert(!history.queryByText(/More stored evidence is available/));
-  fireEvent.click(history.getByRole("button", { name: "Check for stored evidence" }));
+  fireEvent.click(history.getByRole("button", { name: "Load stored evidence" }));
   assert(await history.findByText("No visible stored evidence found."));
   assert.deepEqual(app.calls.filter(({ payload }) => payload?.evidenceCursor).map(({ payload }) => payload!.evidenceCursor), [
     first, later,
@@ -4184,6 +4184,23 @@ test("editing a measurement sends its current revision and retains its release e
   );
 });
 
+test("a missing Record edit value names the visible field", async () => {
+  const app = fixture();
+  const view = render(<App mode="lab" client={app.client} />);
+  fireEvent.click(await view.findByRole("tab", { name: "Record edit" }));
+  const input = await view.findByLabelText("Recorded value");
+  fireEvent.change(input, { target: { value: "" } });
+  fireEvent.submit(input.closest("form")!);
+  await waitFor(() =>
+    assert.ok(
+      view.getAllByRole("alert").some((alert) =>
+        alert.textContent === "Enter a value for Recorded value.",
+      ),
+    ),
+  );
+  assert.equal(app.calls.some((call) => call.name === "saveMeasurements"), false);
+});
+
 test("a Record edit that changes no look-back points to the Look-back tab without a correction sentence", async () => {
   const app = fixture();
   const request = app.client.request.bind(app.client);
@@ -4563,14 +4580,14 @@ test("the Lab identifies a legacy guard band and explicitly repairs its lot spec
   assert.match(view.getByRole("tabpanel", { name: "Record edit" }).textContent!, /matching measurement.*renewed review/i);
   fireEvent.change(band, { target: { value: "0.15" } });
   fireEvent.change(view.getByLabelText("Guard band for BAL-RECOVERY"), { target: { value: "0.15" } });
-  fireEvent.click(view.getByRole("button", { name: "Save corrected guard band" }));
+  fireEvent.click(view.getByRole("button", { name: "Save guard band" }));
   await waitFor(() => assert.equal(saved.length, 1));
   const expected = structuredClone(mapped.record);
   expected.data.specifications[0].decisionRule = { kind: "guarded", guardBand: 0.15 };
   expected.data.specifications.at(-1)!.decisionRule = { kind: "guarded", guardBand: 0.15 };
   assert.deepEqual(saved[0], expected);
   view.rerender(<Lab {...props} data={{ ...data, lookBacks: [] }} />);
-  assert.ok(view.queryByRole("button", { name: "Save corrected guard band" }) === null);
+  assert.ok(view.queryByRole("button", { name: "Save guard band" }) === null);
   assert.ok(view.getByLabelText("Recorded value"));
 });
 
@@ -4970,7 +4987,7 @@ test("onset approval cancels queued exports and blocks new exports through delay
     await waitFor(() => assert(finishEvidence));
     fireEvent.click(approve);
     await waitFor(() => assert(finishNotify));
-    for (const name of ["Print", "Download", "Attach to this work item"])
+    for (const name of ["Print", "Download", "Attach record"])
       assert(view.getByRole("button", { name }).hasAttribute("disabled"), name);
     await act(async () => finishEvidence!({ computed: "complete prior evidence" }));
     assert.equal(printed, 0);
@@ -5282,7 +5299,7 @@ test("the second coincident calibration can restore its own saved onset", async 
     return value;
   };
   const view = render(<App mode="panel" client={app.client} />);
-  fireEvent.click(await view.findByRole("button", { name: "Propose restoring the unpinned assessment" }));
+  fireEvent.click(await view.findByRole("button", { name: "Propose unpinning onset" }));
   sendOnsetProposal(view);
   const approve = await view.findByRole("button", { name: "Approve restoration" });
   assert.deepEqual(app.calls.find(({ name }) => name === "proposeOnset")?.payload, {
@@ -5291,7 +5308,7 @@ test("the second coincident calibration can restore its own saved onset", async 
   assert(view.getByText(`Reason: ${ONSET_RATIONALE}`));
   fireEvent.click(approve);
   assert.match((await view.findByRole("alert")).textContent!, /has not confirmed/);
-  for (const name of ["Print", "Download", "Attach to this work item"])
+  for (const name of ["Print", "Download", "Attach record"])
     assert(view.getByRole("button", { name }).hasAttribute("disabled"), name);
   assert(!view.queryByText(/Unpinned assessment restored/));
   generation = "22222222-2222-4222-8222-222222222222";

@@ -1263,7 +1263,7 @@ export function LookBack({
       </fieldset>
       <p className="explore-caption" aria-live="polite">
         Under this assumption alone: {tally("conforms")} conform,{" "}
-        {tally("fails")} fail, {tally("indeterminate")} undetermined
+        {tally("fails")} fail, {tally("indeterminate")} indeterminate
       </p>
       {investigationState.preview && (
         <p className="preview-label" aria-live="polite">
@@ -1415,7 +1415,7 @@ export function LookBack({
           </p>
           {onset?.restore && !onset.busy && !onset.pending && !onset.proposal?.restore && (
             <OnsetReason
-              label="Propose restoring the unpinned assessment"
+              label="Propose unpinning onset"
               submit={onset.restore}
               disabled={investigationState.refreshing}
             />
@@ -1859,7 +1859,7 @@ export function Panel({
         {data.onsetRecovery && onset && (
           onset.proposal
             ? <OnsetProposal onset={onset} />
-            : !busy && <OnsetReason label="Propose restoring the unpinned assessment" submit={onset.restore} />
+            : !busy && <OnsetReason label="Propose unpinning onset" submit={onset.restore} />
         )}
       </section>
     );
@@ -2019,7 +2019,7 @@ export function Panel({
                     disabled={busy}
                     onClick={() => openIssue(lotKey)}
                   >
-                    Open lot {lotId} to clear its stale hold
+                    Open lot {lotId}
                   </button>
                 )}
                 {!staleClear && (

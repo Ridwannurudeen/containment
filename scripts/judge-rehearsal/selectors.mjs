@@ -134,7 +134,7 @@ export const selectors = {
     firstReadingSelect: { role: "combobox", name: "First reading", exact: true }, // feature label for preview-first-reading
     secondReadingSelect: { role: "combobox", name: "Second reading", exact: true }, // feature label for preview-second-reading
     recalculateExchangeButton: { role: "button", name: "Recalculate exchange", exact: true }, // feature template button
-    useCanonicalExampleButton: { role: "button", name: "Use canonical example", exact: true }, // feature template button
+    useCanonicalExampleButton: { role: "button", name: "Use default example", exact: true }, // feature template button
     exchangeStatus: { css: "details.preview-exchange [role='status']" },
     exchangeAlert: { css: "details.preview-exchange [role='alert']" },
   },

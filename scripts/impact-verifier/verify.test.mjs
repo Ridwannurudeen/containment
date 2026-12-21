@@ -51,7 +51,7 @@ async function exported({ report, lab, holds, evidence = [], attach = false }) {
       }),
     );
     app.fireEvent.click(
-      view.getByRole("button", { name: attach ? "Attach to this work item" : "Download" }),
+      view.getByRole("button", { name: attach ? "Attach record" : "Download" }),
     );
     await app.waitFor(() => assert.equal(files.length, 1));
   } finally {

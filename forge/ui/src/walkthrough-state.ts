@@ -306,7 +306,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     : approved === true
     ? "The release on the corrected evidence, because GP-26Q4 has a current approval."
     : "Checking Jira's release response for GP-26Q4, then a hold and a second-person approval on the corrected evidence, and the release.";
-  const restore = `${calibrationPanel ? "" : "open the failed calibration, then "}choose Propose restoring the unpinned assessment. A different person then chooses Approve restoration, and the walkthrough resumes from the restored evidence.`;
+  const restore = `${calibrationPanel ? "" : "open the failed calibration, then "}choose Propose unpinning onset. A different person then chooses Approve restoration, and the walkthrough resumes from the restored evidence.`;
   const exercise = onset === "exercise";
   const recoveries: Recovery[] = [];
   if (onsetSaved)

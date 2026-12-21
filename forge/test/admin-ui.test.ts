@@ -321,7 +321,7 @@ test("Start here explains the non-contributor install, solo decision reversal an
   assert.match(text(6), /Approve release[^.]*try the release transition\. The Containment gate now permits release\. Jira still applies its other workflow rules/);
   assert.match(text(6), /a new hold on changed evidence belongs to the person placing it/);
   assert.match(text(6), /Repairing a Jira marker on the same evidence keeps the original holder/);
-  assert.match(text(6), /Print, Download or Attach to this work item/);
+  assert.match(text(6), /Print, Download or Attach record/);
   assert.match(text(7), /^Preview 14 July\./);
   assert.match(text(7), /Clear preview/);
   assert.equal(
@@ -2836,13 +2836,13 @@ test("renders legacy lot customer conflicts from bootstrap and resolves via lega
   assert.deepEqual(requests, [{ issueId: "31" }]);
   const terms = [...section.querySelectorAll("dt")].map((term) => term.textContent);
   const values = [...section.querySelectorAll("dd")].map((value) => value.textContent);
-  assert.deepEqual(terms, ["Jira value", "SQL value", "Earlier Jira value"]);
+  assert.deepEqual(terms, ["Jira value", "Lab record value", "Earlier Jira value"]);
   assert.deepEqual(values, ['<img src=x onerror="window.injected=true">', "Fictional Customer B", "Fictional Customer A"]);
   assert.equal(section.querySelectorAll("img").length, 0);
   assert.equal((f.dom.window as unknown as { injected?: boolean }).injected, undefined);
   const [keepJira, keepSql] = [...section.querySelectorAll<HTMLButtonElement>(".actions button")];
   assert.equal(keepJira.textContent, "Keep Jira value");
-  assert.equal(keepSql.textContent, "Keep SQL value");
+  assert.equal(keepSql.textContent, "Keep lab value");
   assert.ok(f.document.activeElement === keepJira);
   assert.equal(requests.length, 1, "reviewing never resolves");
 
@@ -2996,7 +2996,7 @@ test("the Teamwork Graph probe waits for a ready sample in Jira records mode", a
 
   const storage = await fixture(true, undefined, {}, undefined, (name) =>
     name === "bootstrap" ? undefined : graphRowReply(name), undefined, { recordsMode: "forge-storage" });
-  storage.graph.reply = async () => assert.fail("Forge SQL fallback creates no Jira links to probe.");
+  storage.graph.reply = async () => assert.fail("Backup app storage creates no Jira links to probe.");
   assert.match(await graphSelfTest(storage)(), /^Teamwork Graph: not checked/);
   assert.equal(storage.graph.calls.length, 0);
 });
@@ -3325,7 +3325,7 @@ function readingChooser(f: Awaited<ReturnType<typeof fixture>>) {
   assert.ok(first && second, "two native selects manage the reading pair");
   const buttons = [...details.querySelectorAll("button")];
   const recalculate = buttons.find((entry) => entry.textContent?.trim() === "Recalculate exchange");
-  const canonical = buttons.find((entry) => entry.textContent?.trim() === "Use canonical example");
+  const canonical = buttons.find((entry) => entry.textContent?.trim() === "Use default example");
   assert.ok(recalculate && canonical, "the exchange can be recalculated or reset to the preset");
   const caption = () => report.querySelector("#preview-correction-table caption")?.textContent ?? "";
   const result = () => report.querySelector("#preview-correction-summary")?.textContent ?? "";
@@ -3340,7 +3340,7 @@ function readingChooser(f: Awaited<ReturnType<typeof fixture>>) {
 for (const [label, exchange, customers] of [
   ["03 ↔ 18 (control)", unchangedExchange, "Fictional Customer B, Fictional Customer C"],
   ["03 ↔ 17", changedExchange, "Fictional Customer C"],
-  ["03 ↔ 20 (canonical example)", previewValue.correction.exchange, "Fictional Customer C"],
+  ["03 ↔ 20 (default example)", previewValue.correction.exchange, "Fictional Customer C"],
 ] as const) {
   test(`Exchange amendment shortcut ${label} selects readings for live recalculation`, async () => {
     const requests: unknown[] = [];
@@ -3393,7 +3393,7 @@ test("Exchange amendment explains the scope and overlap of the independent censu
     /Of 151 exchanges, 97 keep every verdict, 52 change which readings are flagged, and 16 change the shipped customer list\. The 16 are included in the 52\./);
 });
 
-test("Exchange amendment explains who renews the hold after a saved exchange outside the canonical example", async () => {
+test("Exchange amendment explains who renews the hold after a saved exchange outside the default example", async () => {
   const f = await fixture(false, undefined, {}, { count: 0, ready: false, id: "mass-v3" });
   (f.document.getElementById("preview-correction-button") as HTMLButtonElement).click();
   await f.settled();
@@ -4293,7 +4293,7 @@ test("fresh space creation stays opt-in, disables double clicks and continues th
   assert.ok(button, "fresh-space creation is offered as an explicit button");
   const project = f.document.querySelector<HTMLSelectElement>("#project")!;
   const status = f.document.querySelector("#create-space-status")!;
-  assert.equal(button.textContent!.trim(), "Create a fresh software space");
+  assert.equal(button.textContent!.trim(), "Create Jira space");
   assert.equal(button.disabled, false);
   assert.equal(button.hidden, false);
   assert.equal(button.classList.contains("primary"), false);

@@ -69,7 +69,7 @@ modules:
       name: Run look-back
       function: lab-agent-lookback
       actionVerb: GET
-      description: Compute current evidence by failed Calibration Jira key using the saved onset policy. Return the key, revision, readings and continuationHash for follow-up tools.
+      description: Compute current evidence for a failed Calibration Jira key using the saved policy. Returns the key, evidence revision, readings, and a continuationHash (evidence fingerprint token) for follow up tools.
       inputs:
         issueId:
           title: Calibration issue ID
@@ -91,7 +91,7 @@ modules:
           title: Evidence hash
           type: string
           required: false
-          description: Current continuationHash from run_lookback. Required for every page after the initial page.
+          description: Evidence fingerprint token (continuationHash) from run_lookback. Required for every page after the first.
         offset:
           title: Result offset
           type: string
@@ -112,7 +112,7 @@ modules:
           title: Evidence hash
           type: string
           required: true
-          description: Current continuationHash returned by run_lookback.
+          description: Evidence fingerprint token (continuationHash) returned by run_lookback.
         measurementId:
           title: Measurement ID
           type: string

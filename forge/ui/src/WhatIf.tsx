@@ -468,11 +468,11 @@ export function WhatIf({
     setOpen(false);
     trigger.current?.focus();
   }
-  function numeric(form: FormData, name: string) {
+  function numeric(form: FormData, name: string, label: string) {
     const raw = String(form.get(name) ?? "").trim();
-    if (!raw) throw new Error(`Enter ${name}.`);
+    if (!raw) throw new Error(`Enter a value for ${label}.`);
     const value = Number(raw);
-    if (!Number.isFinite(value)) throw new Error(`Enter a finite ${name}.`);
+    if (!Number.isFinite(value)) throw new Error(`Enter a normal number for ${label}.`);
     return value;
   }
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -484,7 +484,7 @@ export function WhatIf({
       const onset = String(form.get("pinnedOnset") ?? "").trim();
       const point = String(form.get("point") ?? "").trim();
       const input = parseWhatIf({
-        ...(error ? { error: numeric(form, "error") } : {}),
+        ...(error ? { error: numeric(form, "error", "As-found error") } : {}),
         ...(onset ? { pinnedOnset: onset } : {}),
         ...(includeCheck
           ? {
@@ -493,12 +493,12 @@ export function WhatIf({
                 instrumentId,
                 referenceId: form.get("referenceId"),
                 at: form.get("at"),
-                value: numeric(form, "value"),
-                U: numeric(form, "U"),
-                k: numeric(form, "k"),
-                lower: numeric(form, "lower"),
-                upper: numeric(form, "upper"),
-                ...(point ? { point: numeric(form, "point") } : {}),
+                value: numeric(form, "value", "Check error"),
+                U: numeric(form, "U", "Check U"),
+                k: numeric(form, "k", "Coverage factor k"),
+                lower: numeric(form, "lower", "Lower check limit"),
+                upper: numeric(form, "upper", "Upper check limit"),
+                ...(point ? { point: numeric(form, "point", "Comparison point") } : {}),
               },
             }
           : {}),

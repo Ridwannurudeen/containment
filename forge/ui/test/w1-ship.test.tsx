@@ -189,7 +189,7 @@ test("W1 ship: downloaded and attached records carry the corrected shipment and 
     fireEvent.click(region.getByRole("button", { name: "Download" }));
     await waitFor(() => assert.equal(files.length, 1));
     fireEvent.click(
-      region.getByRole("button", { name: "Attach to this work item" }),
+      region.getByRole("button", { name: "Attach record" }),
     );
     await waitFor(() => assert.equal(files.length, 2));
   } finally {

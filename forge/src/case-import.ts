@@ -225,7 +225,7 @@ export const CASE_REVIEW_LIFECYCLE: readonly CaseReviewLifecycleStep[] = [
     flows: ["resend"],
     matches: (statement, parameters) =>
       importedCaseUpdate(statement) && sqlContains(parameters.slice(0, 1), '"jiraSuperseded":true'),
-    recovery: "Reload the case and use the offered action; a retained attempt or prepared claim recovers without an implicit second create.",
+    recovery: "Reload the case and use the offered action; an earlier review attempt or prepared claim recovers without an implicit second create.",
   },
   {
     step: "record receipt",
@@ -1677,7 +1677,7 @@ export function createCaseHandlers({
               for (const entry of evidenceReviews) {
                 if (entry === claim || entry.jiraSuperseded) continue;
                 if (entry.jiraReceipt) throw appError(APP_ERROR_CODE,
-                  "Confirm the current Jira review instead. This retained attempt stays blocked on closure.");
+                  "Confirm the current Jira review instead. This earlier review attempt stays blocked on closure.");
                 if (!entry.issueId) continue;
                 let gone = false;
                 try {
@@ -1689,7 +1689,7 @@ export function createCaseHandlers({
                   gone = error instanceof JiraError && error.status === 404;
                 }
                 if (!gone) throw appError(APP_ERROR_CODE,
-                  "Confirm the other Jira review instead. This retained attempt stays blocked on closure.");
+                  "Confirm the other Jira review instead. This earlier review attempt stays blocked on closure.");
               }
             }
             if (name !== "resendCaseReview" && claim?.issueId && !confirmKey &&

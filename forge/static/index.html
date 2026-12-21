@@ -49,7 +49,7 @@
             <div class="actions" role="group" aria-label="Example exchanges">
               <button type="button" data-partner="GP-BAL01-18">03 ↔ 18 (control)</button>
               <button type="button" data-partner="GP-BAL01-17">03 ↔ 17</button>
-              <button type="button" data-partner="GP-BAL01-20">03 ↔ 20 (canonical example)</button>
+              <button type="button" data-partner="GP-BAL01-20">03 ↔ 20 (default example)</button>
             </div>
             <div class="preview-exchange-fields">
               <div class="field">
@@ -63,7 +63,7 @@
             </div>
             <div class="actions">
               <button type="button" id="preview-exchange-recalculate">Recalculate exchange</button>
-              <button type="button" id="preview-exchange-reset" class="link">Use canonical example</button>
+              <button type="button" id="preview-exchange-reset" class="link">Use default example</button>
             </div>
             <p class="subtle">
               Of 151 exchanges, 97 keep every verdict, 52 change which readings are
@@ -86,7 +86,7 @@
               <option value="">Choose a software space</option>
             </select>
             <button id="create-space" type="button" aria-describedby="create-space-status" hidden disabled>
-              Create a fresh software space
+              Create Jira space
             </button>
             <p id="create-space-status" class="subtle"></p>
           </div>
@@ -209,8 +209,8 @@
             is approved.
           </p>
           <p id="storage-note" class="subtle" hidden>
-            Forge SQL fallback is enabled. Only failed calibrations and lots are
-            mirrored into Jira.
+            Backup app storage is active. Only failed calibrations and lots are
+            copied to Jira.
           </p>
           <div class="actions">
             <button id="save" type="submit">Save settings</button>
@@ -259,7 +259,7 @@
             Open investigation
           </button>
           <button id="create" type="button" disabled>Create sample lab</button>
-          <button id="run" type="button" disabled>Run sample look-back</button>
+          <button id="run" type="button" disabled>Run look-back</button>
           <button id="open-failure" class="link" type="button" hidden>
             Open failed calibration
           </button>
@@ -348,7 +348,7 @@
             to the person placing it. Repairing a Jira marker on the same
             evidence keeps the original holder. A different person approves a
             new human hold. Use Impact record to see the withdrawal and both
-            revisions. Choose Print, Download or Attach to this work item.
+            revisions. Choose Print, Download or Attach record.
           </li>
           <li>
             <strong>Preview 14 July.</strong> On the measurement timeline,

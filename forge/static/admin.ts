@@ -386,11 +386,11 @@ function reviewConflict(
       details.append(name, text);
     };
     entry("Jira value", found.jiraCustomer);
-    entry("SQL value", found.sqlCustomer);
+    entry("Lab record value", found.sqlCustomer);
     if (found.previous) entry("Earlier Jira value", found.previous.jiraCustomer);
     const choices = document.createElement("div");
     choices.className = "actions";
-    for (const [use, text] of [["jira", "Keep Jira value"], ["sql", "Keep SQL value"]] as const) {
+    for (const [use, text] of [["jira", "Keep Jira value"], ["sql", "Keep lab value"]] as const) {
       const choice = document.createElement("button");
       choice.type = "button";
       choice.textContent = text;
@@ -1361,7 +1361,7 @@ function matchesExchange(
 async function requestCanonicalPreview(): Promise<InvestigationPreview> {
   const preview = await request("previewInvestigation");
   if (!matchesExchange(preview.report, preview.correction, ["GP-BAL01-03", "GP-BAL01-20"]))
-    throw new Error("The returned preview did not match the canonical example. Retry the preview.");
+    throw new Error("The preview did not match the default example. Choose Retry to run it again.");
   return preview;
 }
 
@@ -1450,7 +1450,7 @@ function exchangeChooser(
   second.addEventListener("change", clearComparison);
   reset.addEventListener("click", () => {
     restoreCanonical();
-    feedback.textContent = "Canonical example restored.";
+    feedback.textContent = "Default example restored.";
   });
   recalculate.addEventListener("click", async () => {
     if (!chooser.isConnected || prepare.hidden || !first.value || !second.value) return;
