@@ -1071,6 +1071,7 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
     db,
     prepareStorage: (feature) => storageDb.ensureSchema(feature),
     containment,
+    jira: appJira,
     service,
     labPath: labPathFor,
   });

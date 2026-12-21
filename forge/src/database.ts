@@ -77,6 +77,7 @@ export interface ReleaseGuard {
 
 // Non-numeric containment keys cannot collide with Jira lot issue IDs.
 const RELEASE_GUARD_PREFIX = "release-guard:";
+const RELEASE_SWEEP_CURSOR_KEY = "release-sweep:cursor";
 const FRESH_SPACE_CLAIM = "space-create:v1";
 
 function legacyReleaseGuardKey(issueId: string, changeId: string): string {
@@ -1673,6 +1674,58 @@ export class Database {
     await this.adapter.execute(
       "DELETE FROM asfound_containment WHERE site_id = ? AND lot_issue_id = ?",
       [site, legacyReleaseGuardKey(issueId, changeId)],
+    );
+  }
+
+  /**
+   * Numeric lot containment keys after `after`, in key order, for the
+   * scheduled release sweep. Other containment rows use letter-prefixed keys
+   * that sort after Jira issue ids; non-numeric keys are never returned.
+   */
+  async listReleaseSweepIds(
+    site: string,
+    after: string,
+    limit: number,
+  ): Promise<string[]> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw appError(APP_ERROR_CODE, "Release sweep limit must be between 1 and 100.");
+    const rows = await this.rows<{ lot_issue_id: string }>(
+      `SELECT lot_issue_id FROM asfound_containment
+       WHERE site_id = ? AND lot_issue_id > ?
+       ORDER BY lot_issue_id LIMIT ${limit}`,
+      [site, after],
+    );
+    return rows
+      .map((row) => row.lot_issue_id)
+      .filter((issueId) => /^\d+$/.test(issueId));
+  }
+
+  /** The next containment key for the scheduled release sweep, "" at the start of a cycle. */
+  async getReleaseSweepCursor(site: string): Promise<string> {
+    const [row] = await this.rows<{ state_json: string }>(
+      "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id = ?",
+      [site, RELEASE_SWEEP_CURSOR_KEY],
+    );
+    if (!row) return "";
+    try {
+      const value: unknown = JSON.parse(row.state_json);
+      return value &&
+        typeof value === "object" &&
+        "cursor" in value &&
+        typeof value.cursor === "string"
+        ? value.cursor
+        : "";
+    } catch {
+      return "";
+    }
+  }
+
+  async putReleaseSweepCursor(site: string, cursor: string): Promise<void> {
+    await this.ensureSchema();
+    await this.adapter.execute(
+      `INSERT INTO asfound_containment (site_id, lot_issue_id, state_json) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE state_json = VALUES(state_json)`,
+      [site, RELEASE_SWEEP_CURSOR_KEY, JSON.stringify({ cursor })],
     );
   }
 

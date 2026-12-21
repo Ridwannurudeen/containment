@@ -29,6 +29,12 @@ import {
   type ReleaseCheckTarget,
 } from "./containment.ts";
 import { onsetKey } from "./onset-key.ts";
+import {
+  sweepReleasedLots,
+  type ReleaseSweepContainment,
+  type ReleaseSweepJira,
+  type ReleaseSweepStore,
+} from "./release-sweep.ts";
 import { WorkflowSetup, type WorkflowPreflight, type WorkflowSetupInput } from "./workflow.ts";
 import { ReleaseValidatorPayloadError, releaseValidatorIds } from "./jira-shapes.ts";
 import { configuredSample, sampleInputsReady, SetupSelfTest, type SetupResult } from "./setup.ts";
@@ -1781,9 +1787,11 @@ export async function reportPrivacy(_event: unknown, context: unknown): Promise<
 
 export function createReconcile(dependencies: {
   appContext(): InstallationContext;
-  db: Pick<Database, "ensureSchema">;
+  db: Pick<Database, "ensureSchema"> & ReleaseSweepStore;
   prepareStorage(feature: "core" | "cases"): Promise<void>;
-  containment: Pick<ContainmentService, "reconcileReleases">;
+  containment: Pick<ContainmentService, "reconcileReleases"> &
+    ReleaseSweepContainment;
+  jira: ReleaseSweepJira;
   service: Pick<LabService, "reconcile">;
   labPath(projectKey: string): string;
 }) {
@@ -1807,6 +1815,13 @@ export function createReconcile(dependencies: {
     }
     try {
       await dependencies.containment.reconcileReleases(site, dependencies.labPath);
+      await sweepReleasedLots({
+        db: dependencies.db,
+        jira: dependencies.jira,
+        containment: dependencies.containment,
+        site,
+        labPath: dependencies.labPath,
+      });
     } finally {
       await dependencies.service.reconcile(site, started);
     }
@@ -1829,6 +1844,7 @@ export const reconcile = createReconcile({
   db,
   prepareStorage: (feature) => storagePreparation.ensureSchema(feature),
   containment,
+  jira,
   service,
   labPath,
 });

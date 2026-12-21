@@ -774,6 +774,97 @@ export class Jira {
     return normalized as unknown as JiraIssue;
   }
 
+  /**
+   * The status id the work item moved from into its current status, read from
+   * Jira's changelog. Used by the scheduled release sweep when the
+   * issue-updated event was not delivered.
+   */
+  async previousStatusId(issueId: string): Promise<string | undefined> {
+    const read = jiraReader("issue history", "Reload the work item and retry.");
+    const raw = read.object(
+      await this.json<unknown>(
+        `/rest/api/3/issue/${segment(issueId)}?fields=status&expand=changelog`,
+      ),
+      "issue",
+    );
+    const fields = read.object(raw.fields, "issue.fields");
+    const status = read.optionalObject(fields.status, "issue.fields.status");
+    const currentName =
+      status === undefined
+        ? undefined
+        : read.optionalText(status.name, "issue.fields.status.name");
+    const currentId =
+      status === undefined
+        ? undefined
+        : read.optionalIdentifier(status.id, "issue.fields.status.id");
+    const changelog = read.optionalObject(raw.changelog, "issue.changelog");
+    if (!changelog) return undefined;
+    const histories = read.optionalObjects(
+      changelog.histories,
+      "issue.changelog.histories",
+    );
+    const statusId = (value: unknown) => {
+      if (typeof value === "string" && value.length > 0 && value.length <= 128)
+        return value;
+      if (
+        typeof value === "number" &&
+        Number.isSafeInteger(value) &&
+        value > 0
+      )
+        return String(value);
+      return undefined;
+    };
+    const matches: {
+      from: string;
+      created?: number;
+      current: boolean;
+      order: number;
+    }[] = [];
+    for (const [historyIndex, history] of histories.entries()) {
+      const created =
+        typeof history.created === "string"
+          ? Date.parse(history.created)
+          : NaN;
+      const items = read.optionalObjects(
+        history.items,
+        `issue.changelog.histories[${historyIndex}].items`,
+      );
+      for (const item of items) {
+        if (item.field !== "status" && item.fieldId !== "status") continue;
+        const from = statusId(item.from);
+        if (from === undefined) continue;
+        const to = statusId(item.to);
+        const toString =
+          Object.hasOwn(item, "toString") &&
+          typeof item["toString"] === "string"
+            ? item["toString"].trim()
+            : undefined;
+        const current =
+          (currentId !== undefined && to === currentId) ||
+          (currentName !== undefined &&
+            toString !== undefined &&
+            toString.toLowerCase() === currentName.trim().toLowerCase());
+        matches.push({
+          from,
+          ...(Number.isFinite(created) ? { created } : {}),
+          current,
+          order: matches.length,
+        });
+      }
+    }
+    if (!matches.length) return undefined;
+    const ordered = [...matches].sort((left, right) => {
+      if (
+        left.created !== undefined &&
+        right.created !== undefined &&
+        left.created !== right.created
+      )
+        return right.created - left.created;
+      return right.order - left.order;
+    });
+    return (ordered.find((entry) => entry.current) ?? ordered[0]).from;
+  }
+
   async findSample(
     projectId: string,
     identityLabel: string,
