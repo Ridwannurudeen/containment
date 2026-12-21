@@ -263,7 +263,7 @@ function markerKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
 function useConfirmationFocus(busy: boolean, blocked: boolean) {
   const state = useRef(0);
   const origin = useRef<Element | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!state.current) return;
     if (busy) state.current = 2;
     else {
