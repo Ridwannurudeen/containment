@@ -1,5 +1,5 @@
 {
-  "pin": "ca5c75c",
+  "pin": "135afdf",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|342": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -22,7 +22,7 @@
     "Best Marketplace published app|docs/release/bonus-writeups.md|31,142-155": "3f479b22d045c738e111ea87ddc18cff7e6f8baf06917b52d57b800954be8b82",
     "Build reference matched.|forge/static/admin.ts|1108": "30ed60b20fd6e1630f401b73fee2984f4c8f73503ee02227c6b89004126a8bd3",
     "CORRECTION_NOTICE|forge/static/admin.ts|1151-1152": "4fb4aef6135eb2070bf23607831e639ee0967bd1985f5e95df8123ce8aee1232",
-    "CSV import|forge/ui/src/Lab.tsx|24,939,948,975,1007": "2a2df095200c3409142a4cf85da1d246e4aca672451da670ae7d6acd2403feed",
+    "CSV import|forge/ui/src/Lab.tsx|24,939,948,976,1006": "b66a6d73aa90bc2a5128ddb1b87a9a580d760a0f7cdde8091d757760f297e10e",
     "Check Self-test's optional|docs/release/checklist.md|48,113": "9b6bba2670ed55214d2ca416be55087127c1115a4c029012c08be2198008ff9e",
     "Clear preview|forge/ui/src/WhatIf.tsx|560": "88e6addd48ace71cef81437dbc01a7d43111f30ca7cc1fb7fd3c6eb293f85f51",
     "Comparison with the application|docs/validation/comparison.md|1-20": "2c0da385cf9d6126d8febf64f59417eb3182db4413d5c9b6b0e1508c70e22ab6",
@@ -261,7 +261,7 @@
     "empty state contains no fictitious chain, timeline or containment action|forge/ui/test/components.test.tsx|1878-1891": "c2d19b06b610375e88d68e86790d103b340059974a2d559cbe67bb1944ec59ae",
     "errorMessage: setupRefusal ?? RELEASE_APPROVAL_REQUIRED|forge/src/index.ts|1558": "7e69cddf83e0e329fb1bd4c066552487caf79cfd66c342761c8a6c29d062c745",
     "explain_verdict checks additionalHolds and never reports current while a second failed standard lacks current approval|forge/test/actions.test.ts|298": "14872d24ba1a8062864c2149caf40d1fef9648b8b676d9a83e971dfa6dd025d5",
-    "fills Case JSON and previews real engine verdicts without writing|forge/ui/test/case-import.test.tsx|2053": "296d3bf0284f19260114639ee1e6a032ce897b692d2cd0e6ccc2f7d6813fe22e",
+    "fills Case JSON and previews real engine verdicts without writing|forge/ui/test/case-import.test.tsx|2081": "296d3bf0284f19260114639ee1e6a032ce897b692d2cd0e6ccc2f7d6813fe22e",
     "hold(old.hash)|forge/test/containment.test.ts|766": "bdf91888bcece46f9a71d9ee243fb0a2036d7b65f1bf53b018faf0954f92157c",
     "hold(run.hash)|forge/test/containment.test.ts|842": "1de09ac59ab610a9ee5a8ab09aefbf261a6dff4ea6f1ec2d598123c54922f594",
     "if (!data.report)|forge/ui/src/Panel.tsx|1800-1806": "30cf4baca32809f7937dfd151e95f44eece044606d73443c0986c268fd163658",
