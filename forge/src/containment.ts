@@ -82,6 +82,7 @@ export type ReleaseRefusalContext =
   | "human-hold"
   | "other-source"
   | "hold-marker"
+  | "source-cleared"
   | "unverifiable";
 
 const CASE_REVIEW_REFUSALS = {
@@ -93,13 +94,15 @@ export const RELEASE_APPROVAL_REQUIRED =
   "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
 const HUMAN_HOLD_REQUIRED = "This evidence requires a human hold. Use Repair hold.";
 const AWAITING_APPROVAL_REFUSAL =
-  "Second-person approval of the current evidence is still needed. Review the lot panel and ask a different person to approve it.";
+  "No approval covers a current hold yet. Place or repair the hold if the lot panel asks, then ask a different person to approve it.";
 const STALE_APPROVAL_REFUSAL =
   "The recorded approval covers earlier evidence. Use Repair hold on the current evidence, then ask a different person to approve it.";
 const OTHER_SOURCE_REFUSAL =
   "Another source still holds or flags this lot without a current approved hold. Review every listed source in the lot panel.";
 const HOLD_MARKER_REFUSAL =
-  "This lot carries a Jira hold marker without a recorded hold. Reconcile the hold in Jira or the lot panel before release.";
+  "This lot still carries a Jira hold marker. Reconcile the hold in Jira or the lot panel before release.";
+const SOURCE_CLEARED_REFUSAL =
+  "The held source has no current failure report. Review it in the lot panel and use Clear stale hold if it no longer flags this lot.";
 
 export const NATIVE_RELEASE_REFUSAL_MESSAGES = {
   "awaiting-approval": RELEASE_APPROVAL_REQUIRED + " " + AWAITING_APPROVAL_REFUSAL,
@@ -107,6 +110,7 @@ export const NATIVE_RELEASE_REFUSAL_MESSAGES = {
   "human-hold": RELEASE_APPROVAL_REQUIRED + " " + HUMAN_HOLD_REQUIRED,
   "other-source": RELEASE_APPROVAL_REQUIRED + " " + OTHER_SOURCE_REFUSAL,
   "hold-marker": RELEASE_APPROVAL_REQUIRED + " " + HOLD_MARKER_REFUSAL,
+  "source-cleared": RELEASE_APPROVAL_REQUIRED + " " + SOURCE_CLEARED_REFUSAL,
   "unverifiable": RELEASE_APPROVAL_REQUIRED,
 } as const;
 
@@ -2669,13 +2673,18 @@ export class ContainmentService {
     const getImportedCase = this.db.getImportedCase?.bind(this.db);
     const hasUnresolvedCaseReview = this.db.hasUnresolvedCaseReview?.bind(this.db);
     if (!getCaseReviewTarget || !getImportedCase) return undefined;
+    let marked = false;
     const decision = await caseReviewDecision(
-      { getCaseReviewTarget, getImportedCase, hasUnresolvedCaseReview }, site, issueId, readIssue, verifyHold,
+      { getCaseReviewTarget, getImportedCase, hasUnresolvedCaseReview },
+      site,
+      issueId,
+      readIssue,
+      verifyHold && ((issue) => (marked = verifyHold(issue))),
     );
     if (!decision) return undefined;
     if (decision === "current") return true;
     if (decision === "native-refusal") {
-      onStale?.(RELEASE_APPROVAL_REQUIRED, "hold-marker");
+      onStale?.(RELEASE_APPROVAL_REQUIRED, marked ? "hold-marker" : "unverifiable");
       return false;
     }
     const context = decision === "stale" ? "review-stale" : "review-unavailable";
@@ -2916,7 +2925,7 @@ export class ContainmentService {
       true,
     ).catch((error: unknown) => {
       if (!onStale || !(error instanceof NoCurrentFailure)) throw error;
-      onStale(`${upgradeReason}${staleApprovalGuidance(error.snapshot)}`, "approval-stale");
+      onStale(`${upgradeReason}${staleApprovalGuidance(error.snapshot)}`, "source-cleared");
     });
     if (!current) return false;
     const { snapshot, issue } = current;

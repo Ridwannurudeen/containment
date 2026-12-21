@@ -4,6 +4,7 @@ import { SAMPLES } from "../../shared/sample-lab.ts";
 import {
   caseReviewRefusalMessage,
   FIXTURE_HOLD_LOT,
+  HELD_LABEL,
   RELEASE_APPROVAL_REQUIRED,
   type ReleaseRefusalContext,
 } from "../src/containment.ts";
@@ -22,7 +23,7 @@ import {
 const BASE =
   "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
 const AWAITING =
-  `${BASE} Second-person approval of the current evidence is still needed. Review the lot panel and ask a different person to approve it.`;
+  `${BASE} No approval covers a current hold yet. Place or repair the hold if the lot panel asks, then ask a different person to approve it.`;
 const STALE =
   `${BASE} The recorded approval covers earlier evidence. Use Repair hold on the current evidence, then ask a different person to approve it.`;
 const HUMAN_HOLD =
@@ -30,7 +31,9 @@ const HUMAN_HOLD =
 const OTHER_SOURCE =
   `${BASE} Another source still holds or flags this lot without a current approved hold. Review every listed source in the lot panel.`;
 const HOLD_MARKER =
-  `${BASE} This lot carries a Jira hold marker without a recorded hold. Reconcile the hold in Jira or the lot panel before release.`;
+  `${BASE} This lot still carries a Jira hold marker. Reconcile the hold in Jira or the lot panel before release.`;
+const SOURCE_CLEARED =
+  `${BASE} The held source has no current failure report. Review it in the lot panel and use Clear stale hold if it no longer flags this lot.`;
 
 const SIGNER_ACCOUNT = "account-signer";
 const OPTIONS: WorldOptions = {
@@ -188,6 +191,67 @@ test("refusal reasons follow the canonical journey phase by phase", async () => 
   }
 });
 
+test("a flagged lot with no hold refuses with the awaiting reason", async () => {
+  const prepared = await preparedWorld();
+  const { world, lot } = prepared;
+  try {
+    const state = structuredClone((await world.db.getContainment(SITE, lot.issueId!))!);
+    assert.ok(state.hold);
+    delete state.hold;
+    await world.db.putContainment(SITE, state);
+    const issue = world.issues.get(lot.issueId!)!;
+    issue.fields.labels = issue.fields.labels.filter((label) => label !== HELD_LABEL);
+    issue._props.delete("asfound-containment");
+    assert.equal(await refusal(prepared), AWAITING, "no hold");
+  } finally {
+    world.close();
+  }
+});
+
+test("a correction saved before approval refuses with the awaiting reason and blocks a later approval", async () => {
+  const prepared = await preparedWorld();
+  const { world, failure } = prepared;
+  try {
+    const ext = { project: { id: PROJECT_ID }, issue: { id: failure.issueId! } };
+    const opening = await snapshot(world, failure.issueId!);
+    const corrected = await swapEvidence(prepared, opening);
+    assert.equal(await refusal(prepared), AWAITING, "correction before approval");
+    const signed = await world.invokeLab(
+      "signRelease",
+      { lotId: FIXTURE_HOLD_LOT, hash: corrected.report.hash, revision: corrected.revision },
+      ext,
+      SIGNER_ACCOUNT,
+    );
+    assert.equal(signed.ok, false, "a different person cannot approve the uncorrected hold");
+    assert.match(
+      signed.error ?? "",
+      /Reload the source Look-back and confirm a current hold before second-person approval/,
+    );
+  } finally {
+    world.close();
+  }
+});
+
+test("a hold that needs repair refuses with the awaiting reason", async () => {
+  const prepared = await preparedWorld();
+  const { world, lot } = prepared;
+  try {
+    const saved = structuredClone((await world.db.getContainment(SITE, lot.issueId!))!);
+    assert.ok(saved.hold);
+    const notReady = structuredClone(saved);
+    notReady.hold!.ready = false;
+    await world.db.putContainment(SITE, notReady);
+    assert.equal(await refusal(prepared), AWAITING, "not ready");
+    const selfApproved = structuredClone(saved);
+    selfApproved.hold!.ready = true;
+    selfApproved.hold!.signer = selfApproved.hold!.by;
+    await world.db.putContainment(SITE, selfApproved);
+    assert.equal(await refusal(prepared), AWAITING, "self-approved");
+  } finally {
+    world.close();
+  }
+});
+
 test("a human hold that no longer matches the sample refuses with the repair reason", async () => {
   const prepared = await preparedWorld();
   const { world, failure, lot } = prepared;
@@ -269,6 +333,7 @@ test("every native refusal message keeps the existing sentence and carries no id
     ["human-hold", HUMAN_HOLD],
     ["other-source", OTHER_SOURCE],
     ["hold-marker", HOLD_MARKER],
+    ["source-cleared", SOURCE_CLEARED],
     ["unverifiable", BASE],
     ["setup-check", undefined],
     [undefined, undefined],

@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { reportForCalibration } from "../src/core.ts";
 import {
+  caseReviewRefusalMessage,
   ContainmentService,
   draftNoticeText,
   finishFixtureHold,
@@ -19,6 +20,7 @@ import {
   placeFixtureOnsetProposal,
   RELEASE_APPROVAL_REQUIRED,
   UNAPPROVED_LABEL,
+  type ReleaseRefusalContext,
   type WorkflowProtection,
 } from "../src/containment.ts";
 import {
@@ -4917,6 +4919,21 @@ test("clearStaleHold releases a lot when NoCurrentFailure clears its sole cause,
   assert.equal(secondaryOnly.f.states.get(secondaryOnly.lotIssueId)!.additionalHolds, undefined);
   assert.deepEqual(secondaryOnly.f.issues.get(secondaryOnly.lotIssueId)!.properties?.["asfound-containment"], primaryMirror);
   assert.equal(await secondaryOnly.release(), true);
+});
+
+test("validateRelease reports source-cleared when the held source has no current failure report", async () => {
+  const t = twoCauses();
+  await t.hold(t.first, HOLDER);
+  await t.sign(t.first, JUDGE);
+  t.passed.add(t.first);
+  const seen: { reason: string; context: ReleaseRefusalContext | undefined }[] = [];
+  const allowed = await t.service.validateRelease(SITE, t.lotIssueId, "Done", (reason, context) => {
+    seen.push({ reason, context });
+  });
+  assert.equal(allowed, false);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].context, "source-cleared");
+  assert.equal(caseReviewRefusalMessage(seen[0].context), NATIVE_RELEASE_REFUSAL_MESSAGES["source-cleared"]);
 });
 
 test("RL-25: two stale holds clear in either order without approval after both flags are gone", async () => {

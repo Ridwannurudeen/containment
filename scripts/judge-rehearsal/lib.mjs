@@ -94,11 +94,12 @@ export function siteFromUrl(value) {
 export const VALIDATOR_REFUSAL =
   "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
 export const VALIDATOR_REFUSAL_REASONS = [
-  "Second-person approval of the current evidence is still needed. Review the lot panel and ask a different person to approve it.",
+  "No approval covers a current hold yet. Place or repair the hold if the lot panel asks, then ask a different person to approve it.",
   "The recorded approval covers earlier evidence. Use Repair hold on the current evidence, then ask a different person to approve it.",
   "This evidence requires a human hold. Use Repair hold.",
   "Another source still holds or flags this lot without a current approved hold. Review every listed source in the lot panel.",
-  "This lot carries a Jira hold marker without a recorded hold. Reconcile the hold in Jira or the lot panel before release.",
+  "This lot still carries a Jira hold marker. Reconcile the hold in Jira or the lot panel before release.",
+  "The held source has no current failure report. Review it in the lot panel and use Clear stale hold if it no longer flags this lot.",
 ];
 
 // The gate's catch path (forge/src/index.ts:1411-1417): an internal error, timeout or permission failure

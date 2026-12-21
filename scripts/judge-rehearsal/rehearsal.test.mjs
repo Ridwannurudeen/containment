@@ -206,7 +206,7 @@ test("classifyRefusal accepts only the validator's exact errorMessage as a valid
   assert.equal(classifyRefusal(`Error: ${VALIDATOR_SENTENCE}`), "validator");
   assert.equal(classifyRefusal(`  ${VALIDATOR_SENTENCE.replace(/ /g, "  ")}  `), "validator");
   assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Retry later.`), "other");
-  assert.equal(VALIDATOR_REFUSAL_REASONS.length, 5);
+  assert.equal(VALIDATOR_REFUSAL_REASONS.length, 6);
   for (const reason of VALIDATOR_REFUSAL_REASONS) {
     const message = `${VALIDATOR_SENTENCE} ${reason}`;
     assert.equal(classifyRefusal(message), "validator", reason);
@@ -218,6 +218,24 @@ test("classifyRefusal accepts only the validator's exact errorMessage as a valid
   for (const line of PANEL_GATE_LINES) assert.equal(classifyRefusal(line), "other", line);
   assert.equal(classifyRefusal(APPROVAL_COMMENT), "other");
   for (const line of ROVO_AND_MODULE_LINES) assert.equal(classifyRefusal(line), "other", line);
+});
+
+test("VALIDATOR_REFUSAL_REASONS matches the native refusal tails in containment.ts", async () => {
+  const source = await readFile(new URL("../../forge/src/containment.ts", import.meta.url), "utf8");
+  for (const reason of VALIDATOR_REFUSAL_REASONS) {
+    assert.ok(source.includes(`"${reason}"`), `containment.ts is missing the quoted literal: ${reason}`);
+  }
+  const start = source.indexOf("export const NATIVE_RELEASE_REFUSAL_MESSAGES = {");
+  assert.ok(start >= 0, "NATIVE_RELEASE_REFUSAL_MESSAGES is declared");
+  const end = source.indexOf("} as const;", start);
+  assert.ok(end > start, "NATIVE_RELEASE_REFUSAL_MESSAGES is closed");
+  const keys = [...source.slice(start, end).matchAll(/^\s*"([a-z-]+)":/gm)].map((match) => match[1]);
+  assert.ok(keys.includes("unverifiable"), "the map includes unverifiable");
+  assert.equal(
+    VALIDATOR_REFUSAL_REASONS.length,
+    keys.filter((key) => key !== "unverifiable").length,
+    "every fixed reason has one mapped context",
+  );
 });
 
 test("classifyRefusal allows only a short Jira prefix before the gate sentence", () => {
