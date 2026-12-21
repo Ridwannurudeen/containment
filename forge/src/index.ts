@@ -20,6 +20,7 @@ import { Jira, JiraError, PRIVATE_LOT_CUSTOMER } from "./jira.ts";
 import { createPrivacyHandler } from "./privacy.ts";
 import { createFreshSpace, recoverFreshSpaceReceipt, type FreshSpaceDependencies } from "./space-create.ts";
 import {
+  caseReviewRefusalMessage,
   ContainmentService,
   FIXTURE_HOLDER,
   FIXTURE_HOLD_LOT,
@@ -1541,12 +1542,14 @@ export function createReleaseValidator(dependencies: {
       const target = await dependencies.jira.status(targetId);
       step = "validate";
       let setupRefusal: string | undefined;
+      let reviewRefusal: string | undefined;
       const result = await dependencies.containment.validateRelease(
         site,
         issueId,
         target.name,
         (reason, context) => {
           if (context === "setup-check") setupRefusal = reason;
+          else reviewRefusal = caseReviewRefusalMessage(context);
         },
         targetId,
         started,
@@ -1555,7 +1558,7 @@ export function createReleaseValidator(dependencies: {
         ? { result: true }
         : {
             result: false,
-            errorMessage: setupRefusal ?? RELEASE_APPROVAL_REQUIRED,
+            errorMessage: setupRefusal ?? reviewRefusal ?? RELEASE_APPROVAL_REQUIRED,
           };
     } catch (error: unknown) {
       const keys = (value: unknown) => {
