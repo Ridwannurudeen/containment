@@ -51,10 +51,10 @@ R2 to R16 are one continuous OBS recording on site B, with a marker dropped at e
 
 #### R0. Setup on a fresh site (optional insert O3)
 
-- **Prerequisite state.** Fresh judged Jira site (site B for recording; rehearse on site A) with the app installed and Chrome framed on Configure. Fields per P4: `Software space` selected, `Work-item type` and `Work-item link type` chosen, `Saved policy` set to `Step change`, `Summary comment` set to `Post as the app`, `Release status` set to `Done`, `QA approver group (optional)` and `Additional release statuses (optional)` blank. Site C stays prepared to R0 as the spare.
+- **Prerequisite state.** Fresh judged Jira site (site B for recording; rehearse on site A) with the app installed and Chrome framed on Configure. Fields per P4: `Software space` selected, `Work-item type` and `Work-item link type` chosen, and `Release status` set to `Done`. Leave the Advanced settings defaults (under `Advanced settings`): `Saved policy` `Step change`, `Summary comment` `Post as the app`, `QA approver group (optional)` and `Additional release statuses (optional)` blank. Site C stays prepared to R0 as the spare.
 - **Click path.**
   1. Open `Manage apps`, then choose `Configure` for this app to open its `Lab settings` page (`forge/static/index.html`).
-  2. Confirm the fields above. Click `Run guided setup`.
+  2. For the shot, open `Advanced settings` briefly to show the defaults, then close it. Confirm the fields above. Click `Run guided setup`.
   3. Hold as the four `Guided setup steps` reach `Done`: `Save settings`, `Create mass-v3 sample & fictional hold`, `Install release gate`, `Verify Jira refusal on held GP-26Q4`.
   4. Wait for the status `Guided setup ready. Open the failed calibration to begin.`
   5. Off camera: click `Self-test`. Wait for `Reference arithmetic: passed` with `71 of 71 reference rows match.` and `Workflow protection: ready`. If `Workflow protection is unverified. Run guided setup (install) again to record the release status ids.` appears, click `Run guided setup` again and rerun `Self-test`. Confirm `Investigation ready. Core setup self-test passed.`

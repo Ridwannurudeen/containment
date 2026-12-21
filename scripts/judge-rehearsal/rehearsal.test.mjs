@@ -1341,6 +1341,52 @@ test("rehearsal selectors and app-text regexes match their source", async (t) =>
   );
 });
 
+test("judge rehearsal opens Advanced settings before using controls inside it", async () => {
+  const { selectors } = await import("./selectors.mjs");
+  const root = new URL("../../", import.meta.url);
+  const require = createRequire(new URL("forge/package.json", root));
+  const { JSDOM } = require("jsdom");
+  const html = await readFile(new URL("forge/static/index.html", root), "utf8");
+  const { document } = new JSDOM(html).window;
+  const advanced = document.querySelector("#advanced-settings");
+  assert.ok(advanced, "index.html has #advanced-settings");
+  const labels = new Map(
+    [...advanced.querySelectorAll("label[for]")].map((label) => [label.textContent.replace(/\s+/g, " ").trim(), label.getAttribute("for")]),
+  );
+  const controls = new Map([...advanced.querySelectorAll("select, textarea, input")].map((control) => [control.id, control]));
+  const hiddenKeys = Object.entries(selectors.admin).flatMap(([key, value]) => {
+    const matchers = Array.isArray(value) ? value : [value];
+    const inside = matchers.some((matcher) => {
+      if (matcher.role && typeof matcher.name === "string") {
+        const id = labels.get(matcher.name);
+        return id !== undefined && controls.has(id);
+      }
+      return false;
+    });
+    return inside ? [key] : [];
+  });
+  assert.ok(hiddenKeys.includes("policySelect"), "selectors.admin.policySelect is inside #advanced-settings");
+  assert.ok(hiddenKeys.includes("writeBackSelect"), "selectors.admin.writeBackSelect is inside #advanced-settings");
+  for (const [file, opener] of [
+    ["scripts/judge-rehearsal/offline.mjs", 'await admin({ css: "#advanced-settings" }).evaluate((details) => { details.open = true; });'],
+    ["scripts/judge-rehearsal/rehearse.mjs", 'await q(admin, { css: "#advanced-settings" }).evaluate((details) => { details.open = true; });'],
+  ]) {
+    const lines = (await readFile(new URL(file, root), "utf8")).split(/\r?\n/);
+    const openLine = lines.findIndex((line) => line.trim() === opener);
+    assert.ok(openLine >= 0, `${file} opens #advanced-settings with open = true`);
+    for (const key of hiddenKeys) {
+      const useLines = lines.flatMap((line, index) => (line.includes(`selectors.admin.${key}`) ? [index] : []));
+      assert.ok(useLines.length > 0, `${file} uses ${key}`);
+      for (const useLine of useLines) {
+        assert.ok(
+          openLine < useLine,
+          `${file}:${useLine + 1} uses ${key} inside #advanced-settings before the open step at line ${openLine + 1}`,
+        );
+      }
+    }
+  }
+});
+
 test("formatCounts summarises the counts recorded at each step", () => {
   const text = formatCounts({
     verdicts: { stillConforms: 49, nowFails: 8, indeterminate: 8 },

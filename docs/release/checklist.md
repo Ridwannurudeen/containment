@@ -2,6 +2,16 @@
 
 For the release integrator and owner. Attach evidence to the exact candidate commit and Forge environment/version. Record each result with the tester, date, and receipt or sanitized evidence. Keep unfinished items open. The 28-point audit below follows §4.4 of the release plan.
 
+## Owner before paste
+
+Owner note, keep out of the submitted Devpost: the Rovo agent path is present in the current build. The lot panel wording is conditional on the esc-lot and esc-cal changes being merged into the judged build; add a lot panel sentence only after confirming the judged build renders that wording. The film includes this step only as an optional insert captured live with the exact wording.
+
+The public video, final privacy policy, end-user terms, support details and the judged installation link are confirmed before the owner explicitly approves submission.
+
+### Before entering the submission
+
+Confirm the developer-console application identifier, actual project start date, eligible-period Forge work, category explanation, Forge feedback, tool-use disclosure, survey responses, entrant eligibility and team invitations. Verify the judged installation link and configuration guide, the public YouTube demo and its playback check, final privacy policy, end-user terms and support details. Confirm ownership and distribution readiness against the [release checklist](checklist.md) before the owner explicitly approves submission.
+
 ## Freeze and rehearse in staging
 
 - [ ] Integrate the source lanes and independently review the merged diff. Recheck [data flows](../data-flows.md), [policy](../privacy-policy-draft.md), [terms](../terms-draft.md), [manifest status](manifest-truth.md) and [fixture numbers](../numbers.md) against the release build.
@@ -32,7 +42,7 @@ For the release integrator and owner. Attach evidence to the exact candidate com
 
 - [ ] Run ten independently observed rehearsals covering fresh, populated and interrupted setups, including optional Rovo, Graph, MCP and Realtime unavailability. Exercise 300 or more randomized interruption/recovery sequences locally. Record zero unresolved failures for the final candidate. Keep timing and infrastructure results internal.
 - [ ] Use a fresh installation with an empty lab for the untouched v3 numbers. On a populated upgrade, verify Self-test and compare the existing sample identity, settings, Jira mappings, measurements and evidence before and after the upgrade, without Reset or reseeding.
-- [ ] Verify Configure saves and restores additional release statuses, the optional QA group and extra fit-for-use refusal statuses. In two tabs, save a change in one, make an edit in the stale tab and confirm both **Save settings** and **Run guided setup** refuse with "Settings changed in another tab. Reload before saving." A clean **Run guided setup** skips the save step. **Reload** must fetch current settings without saving the stale draft or resuming the walkthrough. Confirm a save without a settings version (an outdated cached Configure page) is refused with "Configure was updated. Reload the page before saving." Confirm settings changes stale outstanding release approvals.
+- [ ] Verify Configure saves and restores additional release statuses, the optional QA group and extra fit-for-use refusal statuses (under **Advanced settings**). In two tabs, save a change in one, make an edit in the stale tab and confirm both **Save settings** and **Run guided setup** refuse with "Settings changed in another tab. Reload before saving." A clean **Run guided setup** skips the save step. **Reload** must fetch current settings without saving the stale draft or resuming the walkthrough. Confirm a save without a settings version (an outdated cached Configure page) is refused with "Configure was updated. Reload the page before saving." Confirm settings changes stale outstanding release approvals.
 - [ ] Verify **Preview the investigation** on the Configure page before setup and when the release workflow preflight refuses it. It shows the fictional mass-v3 look-back computed in memory (71 measurements, 65 in scope, 49 conforming, 8 failing, 8 indeterminate and 16 needing review, with the affected lots and customers) with zero Jira or SQL writes, labelled as fictional data not held in Jira that does not enforce release, with real setup named as the next step.
 - [ ] Verify **Lot customer conflicts** in Configure: **Review customer** reads without resolving, **Keep Jira value** and **Keep SQL value** save only the reviewed version, and a changed conflict requires reload and renewed review. Check Administer Jira, Browse and lot Edit denial before a populated rollout.
 - [ ] Check Self-test's optional **Rovo/MCP handlers** row separately from Rovo chat and MCP Connected apps. The row probes only the app's own read-only `run_lookback` handler. With a ready sample in Jira records mode, the **Teamwork Graph** row queries in the browser as the current user. Empty results leave Graph unconfirmed; errors and timeouts need attention without failing core investigation readiness. Verify consent, caller differences and direct linked Jira fallback. [VERIFY LIVE]

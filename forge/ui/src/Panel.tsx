@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { decimalSumText } from "../../../shared/decimal.ts";
 import type {
   Lab,
@@ -271,6 +271,9 @@ function Timeline({
   const headingId = useId();
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
+  useLayoutEffect(() => {
+    if (ref.current?.clientWidth) setWidth(ref.current.clientWidth);
+  }, []);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) =>
       setWidth(entry.contentRect.width),

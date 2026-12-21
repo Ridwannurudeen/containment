@@ -349,14 +349,67 @@ test("first open collapses the Start here guide, hides the release gate, gates S
   assert.equal(f.calls.includes("selfTest"), false, "a first-open click does not run Self-test");
   assert.equal(f.results.hidden, true);
   assert.equal(doc.getElementById("problem")!.hidden, true);
-  const primary = [...doc.querySelectorAll("button.primary")].filter((b) => !b.closest("[hidden]"));
   assert.deepEqual(
-    primary.map((b) => b.id),
+    primaryActions(f),
     ["prepare-walkthrough"],
     "the guided setup action is the single primary action on first open",
   );
   assert.equal((doc.getElementById("save") as HTMLButtonElement).classList.contains("primary"), false);
   assert.equal((doc.getElementById("create") as HTMLButtonElement).classList.contains("primary"), false);
+});
+
+function primaryActions(f: Awaited<ReturnType<typeof fixture>>): string[] {
+  return [...f.document.querySelectorAll("button.primary")]
+    .filter((button) => !button.closest("[hidden]"))
+    .map((button) => button.id);
+}
+
+test("admin footer includes relative Privacy and Terms placeholders", async () => {
+  const f = await fixture(false);
+  assert.deepEqual(
+    [...f.document.querySelectorAll("footer a[href]")].map((link) => [
+      link.textContent,
+      link.getAttribute("href"),
+    ]),
+    [["Privacy", "./privacy.html"], ["Terms", "./terms.html"]],
+  );
+});
+
+test("guided setup offers fresh-space recovery advice", async () => {
+  const f = await fixture(false);
+  assert.match(f.document.getElementById("setup-rail-help")!.textContent!, /If setup stalls, use a fresh space\./);
+});
+
+test("a ready mass-v3 sample keeps one primary until Jira refusal is verified", async () => {
+  let verified = false;
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3" }, (name) => {
+    if (name === "installReleaseGate")
+      return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured." } };
+    if (name === "verifyReleaseGate")
+      return verified ? verifiedReply : { ok: true, value: { verified: false, message: "Workflow protection is unverified." } };
+  });
+  const r = rail(f);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  verified = true;
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+  assert.ok(f.document.activeElement === r.openFailure);
+
+  const release = f.document.getElementById("release-status") as HTMLInputElement;
+  release.value = "Dispatch";
+  release.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+});
+
+test("alternative sample paths retain a single primary action", async () => {
+  const ready = await fixture(true);
+  assert.deepEqual(primaryActions(ready), ["open-investigation"]);
+  const empty = await fixture(false, undefined, {}, { count: 0, ready: false }, undefined, undefined, { defaultSample: "thermal" });
+  assert.deepEqual(primaryActions(empty), ["save"]);
 });
 
 test("saved settings without a sample reveal the release gate with Install enabled and Verify disabled", async () => {
@@ -804,21 +857,306 @@ test("reopened Setup points an administrator to the saved refusal after sample a
   const protection = f.document.getElementById("gate-protection")!;
   assert.match(protection.textContent!, /Run Self-test.*recorded Jira refusal/i);
   assert.doesNotMatch(protection.textContent!, /install/i);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
   f.button.click();
   await f.settled();
   assert.equal(protection.textContent, receipt);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
   f.mutation.run = async (name) => {
     assert.equal(name, "runLookBack");
     return { ok: true, value: { counts: previewValue.report.counts, policy: "step", hash: previewValue.report.hash } };
   };
   (f.document.getElementById("run") as HTMLButtonElement).click();
   await f.settled();
-  assert.match(protection.textContent!, /Run Self-test.*recorded Jira refusal/i);
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.equal(protection.textContent, receipt);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
   f.button.click();
   await f.settled();
   assert.equal(protection.textContent, receipt);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
   assert.equal(f.calls.filter((name) => name === "selfTest").length, 2);
   assert.equal(f.calls.includes("verifyReleaseGate"), false);
+});
+
+type ProbeSample = {
+  count: number;
+  ready: boolean;
+  optionalSetup?: boolean;
+  resetRequired?: boolean;
+  id?: string;
+  generation?: string;
+};
+
+const LOOK_BACK_REPLY = {
+  ok: true,
+  value: {
+    counts: previewValue.report.counts,
+    policy: "step",
+    hash: previewValue.report.hash,
+  },
+};
+
+async function verifiedGuidedSetup(
+  respond: (name: string, payload?: unknown) => unknown | Promise<unknown>,
+  sample: ProbeSample = { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION },
+  bootstrapExtra: Record<string, unknown> = {},
+) {
+  const f = await fixture(true, undefined, {}, sample, (name, payload) =>
+    name === "installReleaseGate"
+      ? { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate configured on 1 transition." } }
+      : name === "verifyReleaseGate"
+        ? verifiedReply
+        : respond(name, payload),
+  undefined, bootstrapExtra);
+  const r = rail(f);
+  r.prepare.click();
+  await f.settled();
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+  return { f, r };
+}
+
+test("sample look-back after guided setup keeps the Jira receipt, Done rail and open-failure primary", async () => {
+  const { f, r } = await verifiedGuidedSetup((name) =>
+    name === "runLookBack" ? LOOK_BACK_REPLY : undefined,
+  );
+  const receipt = r.protection();
+  assert.match(receipt, /^Workflow protection verified\. Recorded Jira refusal/);
+  assert.equal(r.openFailure.textContent, "Open failed calibration DEMO-4");
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.equal(r.protection(), receipt);
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+  assert.equal((f.document.getElementById("look-back") as HTMLElement).hidden, false);
+});
+
+test("refused sample look-back on an unchanged setup keeps the verified setup and a successful Retry keeps it too", async () => {
+  let attempts = 0;
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    attempts += 1;
+    return attempts === 1
+      ? { ok: false, error: "Lab setup or another operation is running; retry shortly." }
+      : LOOK_BACK_REPLY;
+  });
+  const receipt = r.protection();
+  assert.match(receipt, /^Workflow protection verified\. Recorded Jira refusal/);
+  assert.equal(r.openFailure.textContent, "Open failed calibration DEMO-4");
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(r.error(), "Lab setup or another operation is running; retry shortly.");
+  assert.equal(r.protection(), receipt);
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(attempts, 2);
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.equal(r.protection(), receipt);
+  assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+});
+
+for (const [label, change] of [
+  ["loses ready", (sample: ProbeSample) => { sample.ready = false; }],
+  ["gains resetRequired", (sample: ProbeSample) => { sample.ready = false; sample.resetRequired = true; }],
+  ["gains optionalSetup", (sample: ProbeSample) => { sample.optionalSetup = true; }],
+] as const) {
+  test(`sample look-back does not restore the verified setup when the same generation ${label}`, async () => {
+    const sample: ProbeSample = { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION };
+    const { f, r } = await verifiedGuidedSetup((name) => {
+      if (name !== "runLookBack") return;
+      change(sample);
+      return LOOK_BACK_REPLY;
+    }, sample);
+    (f.document.getElementById("run") as HTMLButtonElement).click();
+    await f.settled();
+    assert.match(f.status.textContent!, /Sample look-back saved/);
+    assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+    assert.match(r.protection(), /Run Self-test to check workflow protection/);
+    assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+  });
+}
+
+test("successful sample look-back moves focus to the visible result, including after Retry", async () => {
+  const direct = await verifiedGuidedSetup((name) =>
+    name === "runLookBack" ? LOOK_BACK_REPLY : undefined,
+  );
+  const output = direct.f.document.getElementById("look-back") as HTMLElement;
+  (direct.f.document.getElementById("run") as HTMLButtonElement).click();
+  await direct.f.settled();
+  assert.equal(output.hidden, false);
+  assert.ok(
+    direct.f.document.activeElement === output,
+    "a successful look-back moves focus to its visible result",
+  );
+
+  let attempts = 0;
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    attempts += 1;
+    return attempts === 1
+      ? { ok: false, error: "Lab setup or another operation is running; retry shortly." }
+      : LOOK_BACK_REPLY;
+  });
+  const retried = f.document.getElementById("look-back") as HTMLElement;
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(f.document.activeElement?.id, "error");
+  assert.equal(r.error(), "Lab setup or another operation is running; retry shortly.");
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(attempts, 2);
+  assert.equal(retried.hidden, false);
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.ok(
+    f.document.activeElement === retried,
+    "a successful look-back Retry moves focus to its visible result",
+  );
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+});
+
+for (const label of ["malformed", "lost"]) {
+  test(`verified setup survives a ${label} runLookBack reply through Retry`, async () => {
+    let attempts = 0;
+    const { f, r } = await verifiedGuidedSetup((name) => {
+      if (name !== "runLookBack") return;
+      if (++attempts === 1) {
+        if (label === "lost") throw new Error("bridge lost");
+        return { ok: true, value: { nonsense: 1 } };
+      }
+      return LOOK_BACK_REPLY;
+    });
+    const receipt = r.protection();
+    const output = f.document.getElementById("look-back") as HTMLElement;
+    (f.document.getElementById("run") as HTMLButtonElement).click();
+    await f.settled();
+    assert.equal(
+      r.error(),
+      "Forge did not confirm the sample look-back. Choose Retry to run it again.",
+    );
+    assert.equal(r.protection(), receipt);
+    assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+    assert.deepEqual(primaryActions(f), ["open-failure"]);
+    const retry = f.document.getElementById("retry") as HTMLButtonElement;
+    assert.equal(retry.textContent, "Retry");
+    retry.click();
+    await f.settled();
+    assert.equal(attempts, 2);
+    assert.equal(r.protection(), receipt);
+    assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+    assert.deepEqual(primaryActions(f), ["open-failure"]);
+    assert.equal(output.hidden, false);
+    assert.match(f.status.textContent!, /Sample look-back saved/);
+  });
+}
+
+test("sample look-back after another tab removes the sample falls back to guided setup", async () => {
+  const sample: ProbeSample = { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION };
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    Object.assign(sample, { count: 0, ready: false, generation: undefined });
+    return { ok: false, error: "Create the sample lab before running its look-back." };
+  }, sample);
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(r.error(), "Create the sample lab before running its look-back.");
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  assert.equal(r.openFailure.hidden, true);
+  assert.match(r.protection(), /Run Self-test to check workflow protection/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
+
+test("sample look-back reporting success after another tab replaces the sample drops the deleted key", async () => {
+  const sample: ProbeSample = { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION };
+  const extra: Record<string, unknown> = {
+    settingsVersion: "a".repeat(64),
+    failure: { id: "4", key: "DEMO-4" },
+  };
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    sample.generation = REPLACEMENT_GENERATION;
+    extra.failure = { id: "9", key: "DEMO-9" };
+    return LOOK_BACK_REPLY;
+  }, sample, extra);
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  assert.equal(r.openFailure.textContent, "Open failed calibration DEMO-9");
+  assert.match(r.protection(), /Run Self-test to check workflow protection/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
+
+test("sample look-back after another tab changes settings demotes the verified setup", async () => {
+  const extra: Record<string, unknown> = { settingsVersion: "a".repeat(64) };
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    extra.settingsVersion = "b".repeat(64);
+    return LOOK_BACK_REPLY;
+  }, undefined, extra);
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  assert.match(r.protection(), /Run Self-test to check workflow protection/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
+
+test("sample look-back after another tab changes the failed calibration key falls back to guided setup", async () => {
+  const extra: Record<string, unknown> = {
+    settingsVersion: "a".repeat(64),
+    failure: { id: "4", key: "DEMO-4" },
+  };
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    extra.failure = null;
+    return LOOK_BACK_REPLY;
+  }, undefined, extra);
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  assert.equal(r.openFailure.hidden, true);
+  assert.match(r.protection(), /Run Self-test to check workflow protection/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
+
+test("sample look-back whose settings reload fails does not promote the cached failed calibration", async () => {
+  const { f, r } = await verifiedGuidedSetup((name) =>
+    name === "runLookBack" ? LOOK_BACK_REPLY : undefined,
+  );
+  f.flags.loadError = "SQL";
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(r.error(), "SQL could not be read.");
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  assert.equal(r.openFailure.disabled, true);
+  assert.match(r.protection(), /Run Self-test to check workflow protection/);
+  assert.deepEqual(r.states(), ["Not started", "Not started", "Not started", "Not started"]);
+});
+
+test("Self-test cannot promote a saved refusal after settings change during its refresh", async () => {
+  const extra = { settingsVersion: "a".repeat(64) };
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3" }, (name) => {
+    if (name !== "selfTest") return;
+    extra.settingsVersion = "b".repeat(64);
+    return {
+      ok: true,
+      value: {
+        ok: true, sampleReady: true, checks: [], reference: passedReference,
+        optional: [{ name: "Workflow protection", ok: true, checked: true, message: "Prior verified refusal." }],
+      },
+    };
+  }, undefined, extra);
+  f.button.click();
+  await f.settled();
+  assert.match(f.status.textContent!, /Settings changed.*run Self-test again/i);
+  assert.doesNotMatch(f.document.getElementById("gate-protection")!.textContent!, /Prior verified refusal/);
+  assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
 });
 
 test("saved settings are restored rather than preselected", async () => {
@@ -1055,7 +1393,9 @@ for (const [name, id] of [
     assert.equal(f.results.children.length, 0);
     assert.equal(
       f.document.getElementById("error")!.textContent!,
-      "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+      name === "runLookBack"
+        ? "Forge did not confirm the sample look-back. Choose Retry to run it again."
+        : "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
     );
   });
 
@@ -2148,6 +2488,7 @@ function settingsPayloads(f: Awaited<ReturnType<typeof fixture>>, payloads: unkn
     additional: field<HTMLTextAreaElement>("additional-release-statuses"),
     group: field<HTMLInputElement>("approver-group"),
     refusal: field<HTMLTextAreaElement>("refusal-statuses"),
+    release: field<HTMLInputElement>("release-status"),
     form: field<HTMLFormElement>("settings-form"),
     edit(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
       element.value = value;
@@ -2239,6 +2580,8 @@ test("stale settings show Reload from both save entry points and do not resubmit
     Object.assign(saved, { additionalReleaseStatuses: ["Shipped"], approverGroup: "QA" });
     extra.settingsVersion = current;
     s.edit(s.group, "Local draft");
+    const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+    if (advanced) advanced.open = false;
     (f.document.getElementById(buttonId) as HTMLButtonElement).click();
     await f.settled();
     assert.equal(f.document.getElementById("error")!.textContent, message);
@@ -2251,6 +2594,7 @@ test("stale settings show Reload from both save entry points and do not resubmit
     reload.click();
     await f.settled();
     assert.equal(payloads.length, 1, "Reload does not save or resume the walkthrough");
+    assert.equal(advanced?.open, true, "Reload reveals the current saved advanced settings");
     assert.equal(s.group.value, "QA");
     assert.equal(s.additional.value, "Shipped");
     assert.ok(f.document.activeElement?.id === "save");
@@ -2258,6 +2602,120 @@ test("stale settings show Reload from both save entry points and do not resubmit
     assert.equal(fresh!.settingsVersion, current);
     assert.equal(fresh!.approverGroup, "QA");
     assert.deepEqual(fresh!.additionalReleaseStatuses, ["Shipped"]);
+  }
+});
+
+test("Configure keeps Release status and the revision warning available when advanced settings are closed", async () => {
+  const f = await fixture(false);
+  const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+  assert.ok(advanced);
+  assert.equal(advanced.open, false);
+  for (const id of ["policy", "write-back", "additional-release-statuses", "approver-group", "refusal-statuses"]) {
+    assert.equal(f.document.getElementById(id)!.closest("details")?.id, advanced.id);
+  }
+  for (const id of ["release-status", "revision-note"]) {
+    const control = f.document.getElementById(id)!;
+    assert.ok(!control.closest("details, [hidden]"));
+    advanced.open = true;
+    assert.ok(!control.closest("[hidden]"));
+    advanced.open = false;
+  }
+});
+
+test("an invalid hidden status opens Configure and focuses the field before any resolver call", async () => {
+  const f = await fixture(true, undefined, { additionalReleaseStatuses: ["Shipped"] },
+    { count: 18, ready: true, id: "mass-v3" });
+  const s = settingsPayloads(f, []);
+  const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+  assert.ok(advanced);
+  for (const id of ["save", "check-workflow", "prepare-walkthrough"]) {
+    advanced.open = false;
+    s.edit(s.release, "Shipped");
+    const calls = [...f.calls];
+    (f.document.getElementById(id) as HTMLButtonElement).click();
+    assert.equal(advanced.open, true, id);
+    assert.ok(f.document.activeElement === s.additional, id);
+    assert.deepEqual(f.calls, calls, id);
+    s.edit(s.release, "Released");
+  }
+
+  advanced.open = false;
+  s.edit(s.release, "Shipped");
+  const type = f.document.getElementById("issue-type") as HTMLSelectElement;
+  type.value = "";
+  type.focus();
+  (f.document.getElementById("prepare-walkthrough") as HTMLButtonElement).click();
+  assert.equal(advanced.open, true);
+  assert.ok(f.document.activeElement === type, "a later hidden error does not steal focus");
+});
+
+for (const [id, resolver] of [
+  ["save", "saveSettings"],
+  ["check-workflow", "preflightWorkflow"],
+  ["prepare-walkthrough", "preflightWorkflow"],
+]) {
+  test(`Retry after ${id} opens Configure and focuses a newly invalid hidden status without sending requests`, async () => {
+    const message = "The action failed. Retry the action.";
+    const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3" },
+      (name) => name === resolver ? { ok: false, error: message } : undefined);
+    const s = settingsPayloads(f, []);
+    const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+    assert.ok(advanced);
+    advanced.open = true;
+    s.edit(s.additional, "Shipped");
+    advanced.open = false;
+
+    const before = f.calls.length;
+    (f.document.getElementById(id) as HTMLButtonElement).click();
+    await f.settled();
+    assert.deepEqual(f.calls.slice(before), [resolver]);
+    assert.equal(f.document.getElementById("error")!.textContent, message);
+    assert.equal(advanced.open, false);
+
+    s.edit(s.release, "Shipped");
+    const retry = f.document.getElementById("retry") as HTMLButtonElement;
+    assert.equal(retry.textContent, "Retry");
+    retry.click();
+    await f.settled();
+    assert.deepEqual(f.calls.slice(before), [resolver]);
+    assert.equal(advanced.open, true);
+    assert.ok(f.document.activeElement === s.additional);
+  });
+}
+
+test("guided setup Retry still reloads after uncertain verification when the draft is invalid", async () => {
+  const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3" }, (name) => {
+    if (name === "installReleaseGate")
+      return { ok: true, value: { installed: true, transitionCount: 1, message: "Release gate installed." } };
+    if (name === "verifyReleaseGate")
+      return { ok: false, error: "Transition outcome unavailable. Inspect the fictional lot." };
+  });
+  const s = settingsPayloads(f, []);
+  const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+  assert.ok(advanced);
+  (f.document.getElementById("prepare-walkthrough") as HTMLButtonElement).click();
+  await f.settled();
+  assert.match(f.document.getElementById("error")!.textContent!, /Transition outcome unavailable/);
+
+  advanced.open = true;
+  s.edit(s.additional, "Shipped");
+  advanced.open = false;
+  s.edit(s.release, "Shipped");
+  assert.equal(s.additional.validity.valid, false);
+  const before = f.calls.length;
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.deepEqual(f.calls.slice(before), ["bootstrap"]);
+});
+
+test("a saved policy or comment choice opens the Configure disclosure", async () => {
+  for (const saved of [{ policy: "linear" }, { writeBack: "none" }]) {
+    const f = await fixture(true, undefined, saved);
+    const advanced = f.document.querySelector<HTMLDetailsElement>("#advanced-settings");
+    assert.ok(advanced);
+    assert.equal(advanced.open, true);
+    const id = "policy" in saved ? "policy" : "write-back";
+    assert.equal((f.document.getElementById(id) as HTMLSelectElement).value, Object.values(saved)[0]);
   }
 });
 
@@ -2269,6 +2727,7 @@ test("saved optional settings are restored into Configure on a fresh load", asyn
     refusalStatuses: ["Bench hold"],
   });
   const s = settingsPayloads(f, []);
+  assert.equal(f.document.querySelector<HTMLDetailsElement>("#advanced-settings")?.open, true);
   assert.equal(s.additional.value, "Shipped\nCustomer release");
   assert.equal(s.group.value, "Quality approvers");
   assert.equal(s.refusal.value, "Bench hold");
@@ -3750,7 +4209,9 @@ for (const configured of [false, true]) {
     ["#setup-rail-help", [`
             Runs these steps in order with the fictional mass-v3 sample and
             stops at the first one that needs attention.
-          `, ` You can check the workflow before saving. Running guided setup checks it before making changes.`]],
+          `, ` You can check the workflow before saving. Running guided setup checks it before making changes.
+            If setup stalls, use a fresh space.
+          `]],
     ["#gate-title + p", [`
           Install the second-person check on every transition to the saved
           release statuses in this space's selected workflow. Existing workflow
@@ -4009,9 +4470,10 @@ test("SC-07: a saved space with empty types keeps settings usable and loads anot
   assert.equal(f.document.querySelector<HTMLButtonElement>("#retry")!.textContent, "Retry");
   assert.equal(f.document.querySelector<HTMLButtonElement>("#retry")!.disabled, false);
   assert.equal(
-    f.status.textContent,
+    f.document.getElementById("error")!.textContent,
     "No work-item types are available to you in the saved space. Retry or choose another space.",
   );
+  assert.equal(f.status.textContent, "");
   assert.equal(type.value, "");
   assert.equal(type.options[0].text, "No available work-item types");
   assert.equal(f.document.querySelector<HTMLButtonElement>("#save")!.disabled, true);
@@ -4048,9 +4510,10 @@ test("SC-08: a saved space with no available types keeps Create sample lab, Rese
   assert.equal(doc.querySelector<HTMLButtonElement>("#retry")!.textContent, "Retry");
   assert.equal(doc.querySelector<HTMLButtonElement>("#retry")!.disabled, false);
   assert.equal(
-    f.status.textContent,
+    doc.getElementById("error")!.textContent,
     "No work-item types are available to you in the saved space. Retry or choose another space.",
   );
+  assert.equal(f.status.textContent, "");
   assert.equal(type.value, "");
   assert.equal(type.options[0].text, "No available work-item types");
   assert.equal(save.disabled, true);
@@ -4085,6 +4548,48 @@ test("SC-08: a saved space with no available types keeps Create sample lab, Rese
   assert.equal(check.disabled, false);
   assert.equal(rail(f).prepare.disabled, false);
   assert.deepEqual(f.calls, ["bootstrap", "projectDetails", "projectDetails"]);
+});
+
+test("SC-10: the empty-types message shows once, not in both the alert and the status", async () => {
+  const f = await fixture(true, undefined, {}, { count: 0, ready: false }, (name) =>
+    name === "projectDetails" ? { ok: true, value: { issueTypes: [] } } : undefined);
+  const message = "No work-item types are available to you in the saved space. Retry or choose another space.";
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
+  assert.equal(f.status.textContent, "");
+  assert.equal(f.document.getElementById("error")!.textContent, message);
+});
+
+test("SC-10: the empty-types sentence stays in the panel after typing, a link-type change and a successful look-back", async () => {
+  const message = "No work-item types are available to you in the saved space. Retry or choose another space.";
+  const cases: [string, (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>, string][] = [
+    ["typing in Release status", async (f) => {
+      const releaseStatus = f.document.querySelector<HTMLInputElement>("#release-status")!;
+      releaseStatus.value = "Shipped";
+      releaseStatus.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+    }, ""],
+    ["choosing a link type", async (f) => {
+      const linkType = f.document.querySelector<HTMLSelectElement>("#link-type")!;
+      linkType.value = "7";
+      linkType.dispatchEvent(new f.dom.window.Event("input", { bubbles: true }));
+      linkType.dispatchEvent(new f.dom.window.Event("change", { bubbles: true }));
+    }, ""],
+    ["a successful sample look-back", async (f) => {
+      f.document.querySelector<HTMLButtonElement>("#run")!.click();
+      await f.settled();
+    }, "Sample look-back saved."],
+  ];
+  for (const [label, act, expectedStatus] of cases) {
+    const f = await fixture(true, undefined, {}, { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION }, (name) => {
+      if (name === "projectDetails") return { ok: true, value: { issueTypes: [] } };
+      if (name === "runLookBack") return LOOK_BACK_REPLY;
+    });
+    const problem = f.document.querySelector<HTMLElement>("#problem")!;
+    assert.equal(problem.hidden, false, label);
+    await act(f);
+    assert.equal(problem.hidden, false, label);
+    assert.equal(f.document.querySelector("#error")!.textContent, message, label);
+    assert.equal(f.status.textContent, expectedStatus, label);
+  }
 });
 
 test("fresh space creation remains unavailable when setup already exists or admin bootstrap is denied", async () => {
@@ -4234,8 +4739,9 @@ test("SC-10: a saved space with empty types shows a Retry that reloads its saved
   assert.equal(problem.hidden, false);
   assert.equal(retry.disabled, false);
   assert.equal(retry.textContent, "Retry");
-  assert.match(f.status.textContent!, /saved space/);
-  assert.match(f.status.textContent!, /Retry or choose another space\.$/);
+  assert.match(doc.getElementById("error")!.textContent!, /saved space/);
+  assert.match(doc.getElementById("error")!.textContent!, /Retry or choose another space\.$/);
+  assert.equal(f.status.textContent, "");
   assert.equal(type.value, "");
   assert.equal(type.options.length, 1);
   const before = f.calls.length;
@@ -4288,8 +4794,9 @@ test("SC-10: Reload recovery with empty types shows Retry and does not call it a
   assert.equal(problem.hidden, false);
   assert.equal(retry.textContent, "Retry");
   assert.equal(retry.disabled, false);
-  assert.doesNotMatch(f.status.textContent!, /saved space/);
-  assert.match(f.status.textContent!, /Retry or choose another space\.$/);
+  assert.equal(f.status.textContent, "");
+  assert.doesNotMatch(doc.getElementById("error")!.textContent!, /saved space/);
+  assert.match(doc.getElementById("error")!.textContent!, /Retry or choose another space\.$/);
   assert.equal(type.value, "");
   assert.match(createStatus.textContent!, /Work-item types unavailable/);
 
