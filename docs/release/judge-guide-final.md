@@ -1,6 +1,6 @@
 # Containment judge guide
 
-Containment helps calibration and quality teams decide which results, customers and release approvals need another look when measurement evidence changes. Run the fictional sample walkthrough in an isolated Jira software space, about 10 minutes; expected figures are in `docs/numbers.md`. A second fictional sample, **Sterilisation temperature chain (fictional)**, is described under Go deeper. The **Get started** link opening the **Lab settings** page is pending live check on the judged build; if it does not open that page, use **Manage apps** > **Containment** > **Configure**.
+Containment helps calibration and quality teams decide which results, customers and release approvals need another look when measurement evidence changes. Run the fictional sample walkthrough in an isolated Jira software space; expected figures are in `docs/numbers.md`. A second fictional sample, **Sterilisation temperature chain (fictional)**, is described under Go deeper. The **Get started** link opening the **Lab settings** page is pending live check on the judged build; if it does not open that page, use **Manage apps** > **Containment** > **Configure**.
 
 ## Quickstart
 

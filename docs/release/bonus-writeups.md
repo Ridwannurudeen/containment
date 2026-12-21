@@ -123,7 +123,7 @@ Run the Teamwork Graph live-check list (steps 1 to 12 in the Graph change's buil
 6. Record latency and check that Self-test's **Teamwork Graph** row reads `ready` inside its 10 s timeout (step 9). Self-test probes access without a second hop. Use the investigation panel for the two-hop evidence. An empty answer leaves access unconfirmed [7][14].
 7. Missing consent: the panel says Graph returned nothing and any direct candidates still show; restoring consent brings the clue back (step 10).
 8. Reset removes all four event tickets with no orphan link; recreating shows the clue exactly once (step 12).
-9. The privacy policy's Teamwork Graph section matches the merged wording (query shapes, 200-id cap, four fictional sample work items) [20].
+9. The privacy policy's Teamwork Graph section matches the merged wording (query shapes and page-memory candidate lists); its sample section records the four fictional dated work items [20].
 10. The video shows the Graph-only clue on the judged build.
 
 Conditional sentences:
