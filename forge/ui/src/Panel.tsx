@@ -23,13 +23,18 @@ import type {
   OnsetView,
   WorkflowProtection,
 } from "../../src/containment.ts";
-import { ONSET_REAPPROVAL, type OnsetCalibration } from "../../src/records.ts";
+import { ONSET_REAPPROVAL, isReleaseStatus, type OnsetCalibration } from "../../src/records.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
 import { UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
 import { Challenge, challengeApplies } from "./Challenge.tsx";
 import { CorrectionChanges } from "./Reversal.tsx";
-import { decisionDelta } from "./DecisionDelta.tsx";
+import {
+  decisionDelta,
+  type DecisionDeltaSummary,
+  type CurrentEvidence,
+} from "./DecisionDelta.tsx";
+import { RELEASE_ESCALATION, reportFlagsLot, reviewGuidance } from "./escalation.ts";
 import { consequence, date, modelAgreement, needsReview, number, ONSETS } from "./lookback.ts";
 import {
   WhatIf,
@@ -88,6 +93,17 @@ const GATE_TEXT: Record<GateStatus, string> = {
   stale:
     "The hold or approval is for older evidence. Renew the hold before release.",
   repair: "Repair the hold before release.",
+};
+
+/** What the saved evidence requires once the lot is already in a release status. */
+const RELEASED_GATE_TEXT: Record<GateStatus, string> = {
+  clear: GATE_TEXT.clear,
+  "no-hold":
+    "This flagged lot has no hold. Place a hold and have a different person approve the current evidence.",
+  "awaiting-approval": "A different person must approve the hold.",
+  approved: GATE_TEXT.approved,
+  stale: RELEASE_ESCALATION,
+  repair: "Repair the hold.",
 };
 
 const VERDICTS: Overall[] = [
@@ -333,7 +349,7 @@ function Timeline({
                       }`
                     : graph === "unchecked"
                       ? "Teamwork Graph items could not be checked; Jira links only."
-                      : "Teamwork Graph unavailable; Jira links only."}
+                      : "The investigation is complete using Jira links. Teamwork Graph adds hierarchy context when available."}
               </p>
             )}
             {graphHierarchyUnavailable && (
@@ -1071,7 +1087,7 @@ export function LookBack({
   imported?: boolean;
   onset?: OnsetAction;
   /** Saved correction decision summary shown under the consequence line. */
-  decision?: { headline: string; renew?: string };
+  decision?: Pick<DecisionDeltaSummary, "headline" | "renew" | "escalation">;
   /** Orientation shown under the consequence headline. */
   intro?: ReactNode;
 }) {
@@ -1124,11 +1140,23 @@ export function LookBack({
         <Heading>Look-back: {report.failure.instrumentId}</Heading>
         <p className="consequence">{consequence(report)}</p>
         {decision && (
-          <p className="decision-headline">
-            {decision.headline}
-            {decision.renew ? ` ${decision.renew}` : ""}{" "}
-            <a href="#correction-record">See what the correction changed</a>
-          </p>
+          <>
+            <p className="decision-headline">
+              {decision.headline}
+              {decision.renew ? ` ${decision.renew}` : ""}{" "}
+              <a href="#correction-record">See what the correction changed</a>
+            </p>
+            {decision.escalation?.map((message) => (
+              <p
+                key={message}
+                className="decision-escalation advisory"
+                role="note"
+                data-state="released-stale"
+              >
+                {message}
+              </p>
+            ))}
+          </>
         )}
         <p className="model-agreement">{modelAgreement(report)}</p>
         {intro}
@@ -1199,7 +1227,14 @@ export function LookBack({
           selectedId={selected?.measurementId ?? ""}
           onSelect={setSelectedId}
           candidates={investigationState.context?.onsetCandidates}
-          graph={investigationState.graph}
+          graph={
+            investigationState.graph === "unavailable" &&
+            (!investigationState.context ||
+              investigationState.refreshing ||
+              investigationState.contextError)
+              ? undefined
+              : investigationState.graph
+          }
           graphHierarchyUnavailable={
             investigationState.graphHierarchyUnavailable
           }
@@ -1480,26 +1515,44 @@ export function Panel({
   if (data.lotContext) {
     const lot = data.lotContext;
     const source = lot.sources.find((entry) => entry.heldSource);
-    const review = lot.sources.some(({ readings }) => readings.length > 0)
-      ? "Review the current sources below."
-      : "Ask a qualified person to review the recorded hold before release.";
+    // Observed from the lot issue's current Jira status, by name or by stored status id.
+    const released = isReleaseStatus(data.settings, lot.status, lot.statusId);
+    const restricted = lot.revision === undefined ||
+      lot.releaseBlocked === undefined ||
+      lot.sources.some(({ readingsUnavailable, approval }) => readingsUnavailable || approval === undefined);
+    // Missing or hidden sources leave a released lot's complete approval state unknown.
+    const unknownReview = released && restricted;
+    const review = released
+      ? "Ask a qualified person to review the recorded hold against the corrected evidence."
+      : lot.sources.some(({ readings }) => readings.length > 0)
+        ? "Review the current sources below."
+        : "Ask a qualified person to review the recorded hold before release.";
     // Actions bind to the displayed evidence, which only a viewer of every source receives.
     const actionable = Boolean(onLotAction && lot.revision);
+    const staleGuidance = lot.blocked
+      ? `Containment actions on this lot are blocked. ${review}`
+      : !lot.holdRenewalAvailable
+        ? `The evidence changed since the hold or approval was recorded. Renewal is unavailable from the historical source. ${review}`
+        : actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
+          ? released
+            ? "Review the current evidence below and use Repair hold to place a new hold."
+            : "The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval."
+          : actionable && lot.sources.some(({ clearable }) => clearable)
+            ? "The held source no longer flags this lot. Use Clear stale hold below once every other cause that still flags the lot has current approval."
+            : released
+              ? "Ask someone who can view every source calibration for this lot to review the hold against the current evidence."
+              : "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval.";
     const approval = {
       none: "No second-person approval is visible in this view.",
       awaiting: "The hold needs approval from a different person.",
       current:
         "Second-person approval is current for the held source calibration.",
-      stale: lot.holdRenewalAvailable
-        ? actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
-          ? "The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval."
-          : actionable && lot.sources.some(({ clearable }) => clearable)
-            ? "The held source no longer flags this lot. Use Clear stale hold below once every other cause that still flags the lot has current approval."
-            : "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval."
-        : `The evidence changed since the hold or approval was recorded. Renewal is unavailable from the historical source. ${review}`,
-      repair: actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
-        ? "The Jira hold needs repair. Use Repair hold below."
-        : "The Jira hold needs repair. Open the source calibration and use Repair hold.",
+      stale: staleGuidance,
+      repair: lot.blocked
+        ? undefined
+        : actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
+          ? "The Jira hold needs repair. Use Repair hold below."
+          : "The Jira hold needs repair. Open the source calibration and use Repair hold.",
       "resume-approval": actionable
         ? "Your approval was interrupted. Finish it: use Approve release below."
         : "Your approval was interrupted. Open the source calibration and use Approve release to finish.",
@@ -1528,15 +1581,37 @@ export function Panel({
                 ? "Review required."
                 : "No hold is visible in this view."}
           </p>
+          {lot.blocked && (
+            <section className="advisory" role="note" data-state="blocked">
+              <p>{lot.blocked}</p>
+            </section>
+          )}
+          {unknownReview && (
+            <section className="advisory" role="note" data-state="unknown">
+              <p>
+                <strong>This lot is already in {lot.status}.</strong> Some source
+                calibrations could not be checked in this view, so whether every
+                affected source has current approval cannot be confirmed.
+              </p>
+              <p>
+                Ask someone who can view every source calibration for this lot
+                to review the hold against the current evidence.
+              </p>
+            </section>
+          )}
           {lot.fictionalHolder && (
             <p>Held by the fictional sample technician.</p>
           )}
-          {(lot.approval !== "none" || (!lot.releaseBlocked && !lot.held)) && <p>{approval}</p>}
+          {approval && (lot.approval !== "none" || (!lot.releaseBlocked && !lot.held)) && <p>{approval}</p>}
           {lot.releaseBlocked !== undefined && (
             <p className="gate">
-              {lot.releaseBlocked
-                ? "Release requirements are outstanding."
-                : "The current evidence satisfies the release requirements."}
+              {released
+                ? lot.releaseBlocked
+                  ? "The current evidence does not have valid approval for every source calibration."
+                  : "The current evidence has valid approval for every source calibration."
+                : lot.releaseBlocked
+                  ? "Release requirements are outstanding."
+                  : "The current evidence satisfies the release requirements."}
             </p>
           )}
           {lot.changes.length > 0 && (
@@ -1555,7 +1630,17 @@ export function Panel({
             {ONSETS[data.settings.policy]}.
           </p>
         )}
-        {lot.sources.map((entry) => (
+        {lot.sources.map((entry) => {
+          const sourceGuidance = reviewGuidance({
+            released,
+            flagged: entry.readings.length > 0 && !entry.clearable,
+            evidence: entry.approval === "stale" ? "stale" : "current",
+            signed: entry.priorApproval === true,
+            approved: entry.approval === "current",
+            markerMismatch: entry.markerMismatch === true,
+          });
+          const sourceEscalates = released && sourceGuidance.escalate;
+          return (
           <section
             key={entry.issueId}
             data-lot-id={lot.lotId}
@@ -1569,13 +1654,19 @@ export function Panel({
               : `${entry.readings.length} readings require review under the saved policy, ${ONSETS[data.settings.policy]}.`}</p>
             <p>
               {entry.clearable
-                ? "This source no longer flags the lot. Clear its stale hold once every other cause that still flags the lot has current approval."
+                ? lot.blocked
+                  ? "This source no longer flags the lot, but its stale hold cannot be cleared while Containment actions on this lot are blocked."
+                  : sourceEscalates
+                    ? "This source no longer flags the lot, but its Jira hold marker differs from the saved hold or the lot is otherwise in release review."
+                    : "This source no longer flags the lot. Clear its stale hold once every other cause that still flags the lot has current approval."
+                : released && entry.approval === "stale"
+                ? "Repair the hold on the current evidence, then a different person approves it."
                 : entry.approval ? {
                 none: "Place a hold and ask a different person to approve this source.",
                 awaiting: "A different person needs to approve this source.",
                 current: "Current approval covers this source.",
                 stale: "Review this source again. Its hold or approval is for older evidence.",
-                repair: "Repair this source's hold before approval.",
+                repair: lot.blocked ? "" : "Repair this source's hold before approval.",
                 "resume-approval": actionable
                   ? "Use Approve release to finish."
                   : "Open this source and use Approve release to finish.",
@@ -1594,9 +1685,9 @@ export function Panel({
             >
               Open source calibration {entry.issueKey}
             </button>
-            {actionable && (entry.clearable || entry.hash) && (
+            {actionable && !lot.blocked && (entry.clearable || entry.hash) && (
               <div className="actions">
-                {entry.clearable ? (
+                {entry.clearable && !sourceEscalates ? (
                   <button
                     type="button"
                     aria-label={`Clear stale hold from ${entry.calibrationId} on lot ${lot.lotId}`}
@@ -1682,11 +1773,13 @@ export function Panel({
               </table>
             )}
           </section>
-        ))}
+          );
+        })}
         {lot.releaseBlocked !== undefined && (
           <p className="muted">
-            Every outstanding cause needs current second-person approval. If the gate cannot
-            verify a hold against current evidence, it refuses release pending manual review.
+            {released
+              ? "Every source needing action needs current second-person approval on the corrected evidence. If the gate cannot verify a hold against current evidence, it needs manual review."
+              : "Every outstanding cause needs current second-person approval. If the gate cannot verify a hold against current evidence, it refuses release pending manual review."}
           </p>
         )}
       </>
@@ -1723,16 +1816,23 @@ export function Panel({
         />
       </>
     );
+  const currentEvidence: CurrentEvidence = {
+    hash: data.report.hash,
+    revision: data.revision,
+    staleHolds: (data.containment?.holds ?? [])
+      .filter((hold) => hold.evidenceStale === true || hold.gate === "stale")
+      .map(({ lotId, generation, released, priorApproval }) => ({
+        lotId,
+        generation,
+        released,
+        flagged: reportFlagsLot(data.report!, lotId),
+        signed: priorApproval === true,
+      })),
+  };
   const latestCorrection = data.containment?.corrections?.at(-1);
   const latestDecision =
     latestCorrection && latestCorrection.after.hash === data.report.hash
-      ? decisionDelta(latestCorrection, {
-          hash: data.report.hash,
-          revision: data.revision,
-          staleHolds: (data.containment?.holds ?? [])
-            .filter((hold) => hold.gate === "stale")
-            .map((hold) => ({ lotId: hold.lotId, generation: hold.generation })),
-        })
+      ? decisionDelta(latestCorrection, currentEvidence)
       : undefined;
   return (
     <>
@@ -1764,25 +1864,73 @@ export function Panel({
           const state = data.containment?.holds.find(
             (entry) => entry.lotId === lotId,
           );
+          const released = state?.released === true;
+          const guidance = state ? reviewGuidance({
+            released,
+            flagged: reportFlagsLot(data.report!, lotId),
+            evidence: state.evidenceStale === true || state.gate === "stale" ? "stale" : "current",
+            signed: state.priorApproval === true,
+            approved: state.approved === true,
+            markerMismatch: state.markerMismatch === true,
+          }) : undefined;
+          const releasedStale = released && guidance?.escalate === true;
+          const staleClear = guidance?.clear === true;
+          const lotKey = staleClear && data.lots.find(({ id }) => id === lotId)?.issueKey;
+          const gateText = state?.gate
+            ? releasedStale
+              ? RELEASE_ESCALATION
+              : staleClear
+                ? `This source no longer flags the lot. Clear its stale hold from lot ${lotId}.`
+                : (released ? RELEASED_GATE_TEXT : GATE_TEXT)[state.gate]
+            : undefined;
           const clearedDraft = state?.obsoleteNotice?.mayWithdraw || state?.obsoleteNotice?.resumeRevision ||
             (!state?.noticeIssueId && state?.withdrawals?.length &&
               !data.report!.customers.some((group) => group.lots.includes(lotId)));
           return (
             <>
               {state?.gate && (
-                <p className="gate" data-gate={state.gate}>
-                  {GATE_TEXT[state.gate]}
+                <p
+                  className={releasedStale ? "gate advisory" : "gate"}
+                  data-gate={state.gate}
+                  data-state={releasedStale ? "released-stale" : undefined}
+                >
+                  {gateText}
                 </p>
+              )}
+              {(releasedStale || staleClear) && (
+                <>
+                  {releasedStale && (
+                    <p className="muted">Source needing action: {data.calibrationId}.</p>
+                  )}
+                  {state?.noticeIssueKey && (
+                    <p className="muted">
+                      Customer draft {state.noticeIssueKey} is on record. Review it
+                      against the corrected evidence.
+                    </p>
+                  )}
+                  {state?.obsoleteNotice && (
+                    <p className="muted">
+                      Customer draft {state.obsoleteNotice.issueKey} was written for older evidence.{" "}
+                      {state.obsoleteNotice.mayWithdraw || state.obsoleteNotice.resumeRevision
+                        ? "Review it and withdraw it if it no longer applies."
+                        : "Review it."}
+                    </p>
+                  )}
+                </>
               )}
               {state?.held && (
                 <p>
-                  {state.approved
-                    ? "Held · second-person approval recorded"
-                    : state.gate === "stale"
-                      ? "Held · older evidence, a new hold is needed"
-                      : state.gate === "repair"
-                        ? "Held · hold needs repair"
-                        : "Held · awaiting second-person approval"}
+                  {releasedStale
+                    ? "Hold recorded."
+                    : staleClear
+                      ? "Held · source no longer flags this lot"
+                      : state.approved
+                        ? "Held · second-person approval recorded"
+                        : state.gate === "stale"
+                          ? "Held · older evidence, a new hold is needed"
+                          : state.gate === "repair"
+                            ? "Held · hold needs repair"
+                            : "Held · awaiting second-person approval"}
                 </p>
               )}
               {state?.fictionalHolder && (
@@ -1798,17 +1946,29 @@ export function Panel({
                 </p>
               )}
               <div className="actions">
-                <button
-                  type="button"
-                  aria-label={`${state?.held ? "Repair hold on" : "Hold"} lot ${lotId}`}
-                  disabled={!onContainment || !state}
-                  aria-disabled={actionsBlocked || !onContainment || !state}
-                  onClick={() => {
-                    if (!actionsBlocked) onContainment?.("holdLot", lotId);
-                  }}
-                >
-                  {state?.held ? "Repair hold" : "Hold"}
-                </button>
+                {staleClear && lotKey && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={busy}
+                    onClick={() => openIssue(lotKey)}
+                  >
+                    Open lot {lotId} to clear its stale hold
+                  </button>
+                )}
+                {!staleClear && (
+                  <button
+                    type="button"
+                    aria-label={`${state?.held ? "Repair hold on" : "Hold"} lot ${lotId}`}
+                    disabled={!onContainment || !state}
+                    aria-disabled={actionsBlocked || !onContainment || !state}
+                    onClick={() => {
+                      if (!actionsBlocked) onContainment?.("holdLot", lotId);
+                    }}
+                  >
+                    {state?.held ? "Repair hold" : "Hold"}
+                  </button>
+                )}
                 {!clearedDraft && state?.noticeUnresolved !== "unknown" && <button
                   type="button"
                   aria-label={`Draft notice for lot ${lotId}`}
@@ -1829,7 +1989,7 @@ export function Panel({
                     }
                     aria-disabled={actionsBlocked || !onContainment || !state.maySign}
                     aria-describedby={
-                      !state.maySign && !state.approved && state.reason
+                      !staleClear && !state.maySign && !state.approved && state.reason
                         ? `${reasonId}-${lotId}`
                         : undefined
                     }
@@ -1854,6 +2014,7 @@ export function Panel({
                 {state && noticeHistory(state)}
               </div>
               {state?.held &&
+                !staleClear &&
                 !state.maySign &&
                 !state.approved &&
                 state.reason && (
@@ -1881,13 +2042,7 @@ export function Panel({
         <CorrectionChanges
           corrections={data.containment.corrections}
           truncated={data.containment.correctionsTruncated}
-          current={{
-            hash: data.report.hash,
-            revision: data.revision,
-            staleHolds: data.containment.holds
-              .filter((hold) => hold.gate === "stale")
-              .map((hold) => ({ lotId: hold.lotId, generation: hold.generation })),
-          }}
+          current={currentEvidence}
         />
       ) : null}
       {looseFeedback}

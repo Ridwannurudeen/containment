@@ -1440,7 +1440,7 @@ test("R12 a hierarchy GraphQL error still shows linked candidates and reports Gr
 });
 
 for (const failure of ["graph", "merged"] as const)
-  test(`R12 a ${failure} failure keeps the Jira-link candidates and says the graph is unavailable`, async () => {
+  test(`R12 a ${failure} failure keeps the Jira-link candidates and shows the matching fallback note`, async () => {
     const app = fixture();
     const standard = standardIssueId(app);
     const { graph } = testGraph({
@@ -1462,11 +1462,15 @@ for (const failure of ["graph", "merged"] as const)
     const view = render(<App mode="panel" client={client} />);
     await view.findByText(
       failure === "graph"
-        ? "Teamwork Graph unavailable; Jira links only."
+        ? "The investigation is complete using Jira links. Teamwork Graph adds hierarchy context when available."
         : "Teamwork Graph items could not be checked; Jira links only.",
     );
     assert(
       view.getByRole("button", { name: `Pin onset to ${app.tag.issueKey}` }),
+    );
+    assert.doesNotMatch(
+      view.container.textContent!,
+      /Teamwork Graph unavailable; Jira links only\./,
     );
     assert.ok(view.queryByText(/Fictional merged context failure/) === null);
     assert.ok(view.queryByText(/· Teamwork Graph/) === null);
