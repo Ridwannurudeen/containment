@@ -562,6 +562,61 @@ test("a live claim is judged by its sentence content, not by a receipt id alone"
   }
 });
 
+test("every Pending live proof item and unbacked item claimed seen live is red", () => {
+  const readme = read("README.md");
+  const lines = readme.split(/\r?\n/);
+  const start = lines.findIndex((line) => line === "## Pending live proof");
+  assert.ok(start >= 0, "README has a Pending live proof section");
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (/^## /.test(lines[index])) { end = index; break; }
+  }
+  const bullets = lines.slice(start + 1, end)
+    .filter((line) => line.startsWith("- "))
+    .map((line) => line.slice(2).replace(/\.$/, ""));
+  assert.ok(bullets.length > 0, "the Pending live proof list has bullets");
+  for (const bullet of bullets) {
+    const sentence = `${bullet} was seen live on the judged build (receipt \`L1-guided-setup\`, guided setup).`;
+    const result = verifyAll({ overlays: new Map([["README.md", `${readme}\n\n${sentence}\n`]]) });
+    assert.equal(result.ok, false, `pending item claimed seen live must be red: ${bullet}`);
+    assert.ok(
+      result.violations.some((violation) => violation.source === "README.md" && violation.kind === "live-receipts"),
+      `pending item claimed seen live reports live-receipts: ${result.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+  const unbacked = [
+    "Validator refusal of a stale approval was seen live on the judged build (receipt `L1-guided-setup`, during guided setup).",
+    "Atlassian MCP invocation through Rovo was seen live on the judged build (receipt `L5-rovo-answer`).",
+    "The full walkthrough with Draft notice and Withdraw draft was seen live on the judged build (receipt `L1-guided-setup`, guided setup).",
+    "MCP enablement was seen live on the judged build (receipt `L5-rovo-answer`), no longer pending.",
+    "MCP enablement was seen live on candidate 18.",
+    "Restricted-user refusal by Rovo was confirmed live on the judged build (receipt `L5-rovo-answer`).",
+  ];
+  for (const sentence of unbacked) {
+    const result = verifyAll({ overlays: new Map([["README.md", `${readme}\n\n${sentence}\n`]]) });
+    assert.equal(result.ok, false, `unbacked seen-live claim must be red: ${sentence}`);
+    assert.ok(
+      result.violations.some((violation) => violation.source === "README.md" && violation.kind === "live-receipts"),
+      `unbacked seen-live claim reports live-receipts: ${result.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+  const honest = [
+    "Validator refusal of a stale approval is covered by tests; live receipt pending at C19.",
+    "Atlassian MCP invocation through Rovo is covered by tests; live receipt pending at C19.",
+    "The full walkthrough with Draft notice and Withdraw draft is covered by tests; live receipt pending at C19.",
+    "MCP enablement is covered by tests; live receipt pending at C19.",
+    "Restricted-user refusal by Rovo is covered by tests; live receipt pending at C19.",
+  ];
+  for (const sentence of honest) {
+    const result = verifyAll({ overlays: new Map([["README.md", `${readme}\n\n${sentence}\n`]]) });
+    assert.deepEqual(
+      result.violations,
+      [],
+      `honest pending wording must be green: ${result.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+});
+
 test("guided setup duration is checked against the L1 judged-build receipt", () => {
   const receipts = read("docs/release/live-receipts.md");
   const l1Row = receipts.split(/\r?\n/).find((line) => line.startsWith("| L1-guided-setup |"));
@@ -582,8 +637,8 @@ test("guided setup duration is checked against the L1 judged-build receipt", () 
 test("an up to first-open bound is a promise, not a measured time", () => {
   const judgeGuide = read("docs/release/judge-guide.md");
   assert.ok(
-    judgeGuide.includes("The first open after install or an update can take up to 30 seconds. First open of the Look-back on the judged build took about 35 seconds live"),
-    "judge-guide.md:26 keeps the up to 30 seconds sentence beside the judged-build receipt",
+    judgeGuide.includes("The on-screen message says the first open after install or an update can take up to 30 seconds. First open of the Look-back on the judged build took about 35 seconds live"),
+    "judge-guide.md:26 attributes the up to 30 seconds bound to the on-screen message beside the judged-build receipt",
   );
   const live = verifyAll();
   assert.deepEqual(
@@ -619,13 +674,9 @@ test("a judged-build receipt version is accepted only after app version", () => 
 
 test("judged-build receipts must match the single judged build key and not mix builds", () => {
   const facts = JSON.parse(read("scripts/submission-facts.json"));
-  assert.deepEqual(facts.judgedBuild, {
-    candidate: 18,
-    commit: "49bbf3f",
-    version: "4.1.0",
-    date: "21 Dec 2026",
-  });
-  assert.equal(RECEIPT_BUILD, "production candidate 18, 21 Dec 2026", "one build constant names the receipt build");
+  assert.equal(RECEIPT_BUILD, `production candidate ${facts.judgedBuild.candidate}, ${facts.judgedBuild.date}`);
+  assert.match(facts.judgedBuild.commit, /^[0-9a-f]{7,40}$/);
+  assert.match(facts.judgedBuild.version, /^\d+\.\d+\.\d+$/);
   const live = verifyAll();
   assert.ok(live.ok, live.violations.map((violation) => violation.message).join("\n"));
   for (const row of live.runtime.liveReceipts.judgedBuild.values()) {
@@ -634,11 +685,15 @@ test("judged-build receipts must match the single judged build key and not mix b
   const receipts = read("docs/release/live-receipts.md");
   const l2 = receipts.split(/\r?\n/).find((line) => line.startsWith("| L2-self-test |"));
   assert.ok(l2, "the L2-self-test row exists");
+  const { candidate, commit, version, date } = facts.judgedBuild;
+  const nextVersion = version.replace(/(\d+)$/, (digits) => String(Number(digits) + 1));
+  const otherDate = date === "21 Dec 2026" ? "22 Dec 2026" : "21 Dec 2026";
+  const otherCommit = commit === "1234567" ? "7654321" : "1234567";
   const mismatches = [
-    ["candidate", "| candidate 18 |", "| candidate 19 |"],
-    ["commit", "| 49bbf3f |", "| 1234567 |"],
-    ["version", "| 4.1.0 |", "| 4.1.1 |"],
-    ["date", "| 21 Dec 2026 |", "| 22 Dec 2026 |"],
+    ["candidate", `| candidate ${candidate} |`, `| candidate ${Number(candidate) + 1} |`],
+    ["commit", `| ${commit} |`, `| ${otherCommit} |`],
+    ["version", `| ${version} |`, `| ${nextVersion} |`],
+    ["date", `| ${date} |`, `| ${otherDate} |`],
   ];
   for (const [name, from, to] of mismatches) {
     assert.ok(l2.includes(from), `the L2 row carries ${from}`);

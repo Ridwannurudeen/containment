@@ -61,7 +61,7 @@ const PENDING_ITEM_PATTERNS = new Map([
   ["rovo-answer", /\brovo (?:agent )?(?:live )?answers?\b/i],
   ["first-open", /\bcold first-open timing\b/i],
 ]);
-const LIVE_CLAIM_ANY = /\b(?:seen|observed|verified|confirmed|measured)\s+live\s+on\s+(?:the\s+judged\s+build|production)\b/i;
+const LIVE_CLAIM_ANY = /\b(?:seen|observed|verified|confirmed|measured)\s+live\s+on\s+(?:the\s+judged\s+build|production|candidate\s+\d+)\b/i;
 const CLAIM_ITEM_PATTERNS = new Map([
   ["guided-setup", /guided setup/i],
   ["self-test", /self-test/i],
@@ -70,7 +70,7 @@ const CLAIM_ITEM_PATTERNS = new Map([
   ["rovo-answer", /rovo/i],
   ["first-open", /first open/i],
 ]);
-const UNRECEIPTED_ITEMS = /\b(?:MCP enablement|two-account|reconciler|guard recovery|Teamwork Graph|phone layout|upgrade|distribution link|stale-approval refusal)\b/i;
+const UNRECEIPTED_ITEMS = /\b(?:MCP|two-account|second-person rule|reconciler|guard recovery|Teamwork Graph|Graph candidate|phone layout|upgrade|distribution link|Get started|fresh software space|stale[- ]approv\w*|renewed approval|walkthrough|Draft notice|Withdraw draft|restricted-user|escalation|app\.rovo|metrologist|practitioner)\b/i;
 
 // Parses docs/release/live-receipts.md. Judged-build rows (L<n>-item) need
 // candidate, commit, version, environment "production", date, tester and an
@@ -3169,7 +3169,7 @@ function verifyLiveReceipts(documents, reader, runtime, result) {
           const pattern = CLAIM_ITEM_PATTERNS.get(entry.item);
           return !pattern || !pattern.test(sentence);
         });
-        const reason = unreceipted && !/\bpending\b/i.test(sentence)
+        const reason = unreceipted
           ? `the sentence claims "${unreceipted[0]}" live; that item has no judged-build receipt and must stay pending`
           : ids.length === 0
             ? "the sentence names no receipt id (L<n>-item)"
