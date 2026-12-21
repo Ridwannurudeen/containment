@@ -10,8 +10,11 @@ candidate worktree's local `forge/node_modules` and Node 24.
 From the repository that contains `scripts/soak`:
 
 ```bash
-node scripts/soak/run-soak.mjs ../app-w3-soak --minutes 10
+node scripts/soak/run-soak.mjs ../app-w3-soak --minutes 12
 ```
+
+Compile and the one lifecycle run take about 4 to 7 minutes before the first seed,
+so a useful soak needs `--minutes 12` or more. Overnight, use `--minutes 300`.
 
 Useful options:
 
@@ -19,7 +22,7 @@ Useful options:
 --minutes N     Time budget in minutes. Compile and lifecycle count inside it.
 --seconds N     Time budget in seconds. Compile and lifecycle count inside it.
 --seed N        First fuzz seed (unsigned 32-bit integer). Default: fresh from the clock.
---runs N        FUZZ_RUNS for each fuzz batch, 1 to 400. Default: 50.
+--runs N        FUZZ_RUNS for each fuzz batch, 1 to 150. Default: 50.
 --out DIR       Output base directory. Default: <runner repo>/soak-results.
 ```
 
@@ -29,7 +32,7 @@ the next batch starts at `firstSeed + N`. Batches never overlap, so every seed
 is tested once and a failure is reported once per failing batch. Each `runs`
 entry records the batch range as `firstSeed`, `runs` and `lastSeed`. The
 default `--runs 50` keeps process startup overhead low so the budget goes to
-seeds. `--runs` above 400 is rejected with exit code 2 so a single batch stays
+seeds. `--runs` above 150 is rejected with exit code 2 so a single batch stays
 inside the fuzz test's timeout.
 
 Before the loop the runner compiles the candidate once with the same two
@@ -162,7 +165,7 @@ Top-level fields:
   "budget-before-first-seed"`, even when a batch started and was interrupted).
 - `2`: bad arguments or setup error (missing worktree, `forge/package.json`,
   `forge/node_modules/typescript` or another thrown error, including `--runs`
-  above 400).
+  above 150).
 - `130`: stopped by `SIGINT`; summary written with `stoppedBy: "aborted"`.
 - `143`: stopped by `SIGTERM`, `SIGBREAK` or the `STOP` file; summary written
   with `stoppedBy: "aborted"`.

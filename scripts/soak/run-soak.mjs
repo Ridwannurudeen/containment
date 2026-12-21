@@ -23,7 +23,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DEFAULT_SEED = 0x52454300;
 export const DEFAULT_RUNS = 50;
-export const MAX_RUNS = 400;
+export const MAX_RUNS = 150;
 export const FUZZ_WORKERS = 1;
 export const LIFECYCLE_WORKERS = 2;
 const MIN_START_MS = 2000;
@@ -50,7 +50,7 @@ function usage() {
       "  --minutes N     Time budget in minutes (compile and lifecycle count inside it).",
       "  --seconds N     Time budget in seconds (compile and lifecycle count inside it).",
       "  --seed N        First fuzz seed (unsigned 32-bit integer). Default: fresh from the clock.",
-      "  --runs N        FUZZ_RUNS per batch (1 to 400); the next batch advances the seed by N. Default: 50.",
+      "  --runs N        FUZZ_RUNS per batch (1 to 150); the next batch advances the seed by N. Default: 50.",
       "  --out DIR       Output base directory. Default: <runner repo>/soak-results.",
       "  --help          Show this message.",
       "",

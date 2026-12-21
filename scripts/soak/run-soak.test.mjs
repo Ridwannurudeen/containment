@@ -87,16 +87,16 @@ test("repro commands are exact and single-quote the worktree path", () => {
   assert.equal(shellQuote("/tmp/it's"), "'/tmp/it'\\''s'");
   assert.ok(!fuzzRepro("C:\\a b\\forge", 1, 2).includes('"'));
   assert.equal(DEFAULT_RUNS, 50);
-  assert.equal(MAX_RUNS, 400);
+  assert.equal(MAX_RUNS, 150);
   assert.equal(FUZZ_WORKERS, 1);
   assert.equal(LIFECYCLE_WORKERS, 2);
   assert.throws(
-    () => parseArgs(["/tmp/worktree", "--seconds", "5", "--runs", "401"]),
-    /at most 400/,
+    () => parseArgs(["/tmp/worktree", "--seconds", "5", "--runs", "151"]),
+    /at most 150/,
   );
   assert.equal(
-    parseArgs(["/tmp/worktree", "--seconds", "5", "--runs", "400"]).runs,
-    400,
+    parseArgs(["/tmp/worktree", "--seconds", "5", "--runs", "150"]).runs,
+    150,
   );
   assert.deepEqual(
     parseFailingSeeds(
@@ -449,7 +449,7 @@ test("--runs above the safe cap is rejected with exit code 2", () => {
       { cwd: REPO, encoding: "utf8", timeout: 10000, env: cleanEnv() },
     );
     assert.equal(result.status, 2, result.stderr);
-    assert.match(result.stderr, /at most 400/);
+    assert.match(result.stderr, /at most 150/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
