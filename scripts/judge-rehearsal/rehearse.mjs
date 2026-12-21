@@ -944,6 +944,7 @@ export function createBrowserUi() {
         if (!match) throw new Error(`REHEARSAL_ISSUE_TYPE "${config.issueType}" did not match. Choices: ${issueTypes.map((option) => option.label).join("; ")}`);
         await q(admin, selectors.admin.issueTypeSelect).selectOption({ label: match.label });
       }
+      await q(admin, { css: "#advanced-settings" }).evaluate((details) => { details.open = true; });
       await q(admin, selectors.admin.policySelect).selectOption("step");
       await q(admin, selectors.admin.writeBackSelect).selectOption("system");
       await q(admin, selectors.admin.releaseStatusInput).fill(config.releaseStatus);

@@ -159,7 +159,7 @@ button.danger:active {
   );
   color: var(--danger-hover, var(--ds-text-danger, var(--danger)));
 }
-button.link {
+button.link:not(.primary) {
   padding-inline: 0;
   background: transparent;
   color: var(--ds-link, var(--blue));
@@ -173,6 +173,7 @@ textarea:disabled {
   cursor: default;
   opacity: 0.7;
 }
+a:focus-visible,
 button:focus-visible,
 select:focus-visible,
 input:focus-visible,
@@ -234,6 +235,18 @@ section {
 .evidence {
   margin: 24px 0 0;
 }
+.legal-links {
+  display: flex;
+  gap: 16px;
+  margin-top: 8px;
+}
+.legal-links a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  color: var(--ds-link, var(--blue));
+  text-underline-offset: 3px;
+}
 #problem {
   margin-bottom: 20px;
   padding: 12px;
@@ -259,6 +272,9 @@ section {
 }
 details {
   margin-top: 24px;
+}
+#advanced-settings {
+  margin: 0 0 16px;
 }
 summary {
   width: fit-content;
