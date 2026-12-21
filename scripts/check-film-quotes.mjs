@@ -38,9 +38,10 @@ const PRODUCT_ROOTS = [
   "forge/src",
   "shared",
   "forge/manifest.yml",
-  "forge/agent",
-  "forge/skills",
 ];
+// Prompt and skill markdown is searched only for double-quoted strings, never
+// for bold control labels or backticked on-screen strings.
+const PROMPT_QUOTE_ROOTS = ["forge/agent", "forge/skills"];
 const PRODUCT_DIFF_ROOTS = [
   "forge/ui/src",
   "forge/static/index.html",
@@ -109,21 +110,33 @@ function decodeEntities(text) {
     .replace(/&nbsp;/g, " ");
 }
 
-function buildProductIndex(reader) {
-  const entries = collectFiles(reader, PRODUCT_ROOTS).map((file) => {
+function indexEntries(reader, roots) {
+  return collectFiles(reader, roots).map((file) => {
     const raw = reader.read(file);
     const text = normalizeSpace(raw);
     return { file, text, decoded: file.endsWith(".html") ? normalizeSpace(decodeEntities(raw)) : text };
   });
+}
+
+function findInEntries(entries, needle) {
+  const target = normalizeSpace(needle);
+  if (!target) return null;
+  for (const entry of entries) {
+    if (entry.text.includes(target) || entry.decoded.includes(target)) return entry.file;
+  }
+  return null;
+}
+
+function buildProductIndex(reader) {
+  const entries = indexEntries(reader, PRODUCT_ROOTS);
+  const quoteEntries = indexEntries(reader, [...PRODUCT_ROOTS, ...PROMPT_QUOTE_ROOTS]);
   return {
     entries,
     findLiteral(needle) {
-      const target = normalizeSpace(needle);
-      if (!target) return null;
-      for (const entry of entries) {
-        if (entry.text.includes(target) || entry.decoded.includes(target)) return entry.file;
-      }
-      return null;
+      return findInEntries(entries, needle);
+    },
+    findQuoteLiteral(needle) {
+      return findInEntries(quoteEntries, needle);
     },
     contains(file, snippet) {
       if (!reader.exists(file)) return false;
@@ -201,6 +214,18 @@ const REFERENCE_QUOTES = new Map([
   ["03 with 20: B leaves review, C stays.", "fallback F4 caption"],
   ["Nothing saved.", "fallback F4 caption"],
   ["So why doesn't the approval count any more?", "fallback F1 narration sentence"],
+  ["The totals didn't change: 49, 8, 8. So why doesn't the approval count any more?", "fallback F1 question card wording in the demo-script F1 row"],
+  ["...Containment knows the evidence did, and asks for a new hold and approval.", "fallback F1 closing narration sentence in the demo-script F1 row"],
+  ["Preview exchanges. 03 with 18 keeps B and C. 03 with 14 also keeps B and C. 03 with 20: B leaves review, C stays. Nothing saved.", "fallback F4 narration sentence [27] in the demo-script F4 row"],
+  ["The video shows the agent answering on the judged build.", "Best Agents inclusion gate 6, quoted in docs/release/bonus-writeups.md:69"],
+  ["block the release", "fragment of the S04 question card line in film-kit copy.json"],
+  ["Jira blocks the release", "fragment of the B9 caption cue in film-kit copy.json"],
+  ["Jira blocks the release, and the status stays put", "B9 caption cue in film-kit copy.json, quoted without its closing full stop in the F1 row"],
+  ["This time, Jira lets the transition through", "B11 caption cue in film-kit copy.json, quoted without its closing full stop in the F1 row"],
+  ["seven to eight", "spoken number phrase in the B8 caption cue in film-kit copy.json"],
+  ["State 2: corrected evidence", "suffix of the S45 Rovo lower third in film-kit copy.json"],
+  ["State 3: renewed approval", "suffix of the S46 Rovo lower third in film-kit copy.json"],
+  ["Caught in Jira.", "first line of the closing caption cue in film-kit copy.json"],
 ]);
 
 // Rendered-template proofs: a quoted string is produced by the named source
@@ -409,7 +434,8 @@ function isNonLabelBold(value) {
   return false;
 }
 
-const SPEECH_LINE = /\b(?:narration|voiceover|fallback captions?|srt|audio cue|caption rules?)\b/i;
+const SPEECH_LABEL_LINE = /^\s*[-*]?\s*\*\*(?:Narration|Voiceover|Fallback captions?|SRT|Audio cue|Caption rules?)[^*]*\*\*/i;
+const NARRATION_SEGMENT = /\b(?:Narration(?: adds)?|Voiceover|Caption cue[^:"]*|SRT[^:"]*)\s*:?\s*"[^"\n]*"(?:\s*\[\d+\])?/gi;
 
 function extractDocStrings(docLabel, text) {
   const items = [];
@@ -430,8 +456,9 @@ function extractDocStrings(docLabel, text) {
       ticked.add(value);
       items.push({ kind: "tick", value, line: lineNumber, text: line });
     }
-    if (SPEECH_LINE.test(line)) return;
-    for (const match of line.matchAll(/"([^"\n]{2,400})"/g)) {
+    if (SPEECH_LABEL_LINE.test(line)) return;
+    const quotedLine = line.replace(NARRATION_SEGMENT, "");
+    for (const match of quotedLine.matchAll(/"([^"\n]{2,400})"/g)) {
       const value = match[1].trim();
       if (!value || /^https?:/.test(value) || ticked.has(value)) continue;
       items.push({ kind: "double", value, line: lineNumber, text: line });
@@ -724,15 +751,16 @@ export function verifyFilmQuotes(options = {}) {
     if (evidence.length > 0) return evidence[0];
     return null;
   };
-  const resolveQuote = (rawValue) => {
+  const resolveQuote = (rawValue, kind) => {
     const value = normalizeSpace(rawValue.replace(/\*\*/g, ""));
     if (REFERENCE_QUOTES.has(value)) return { ok: true, proof: `recorded reference: ${REFERENCE_QUOTES.get(value)}` };
     const ellipsisPrefix = value.endsWith("...") ? value.replace(/\.\.\.$/, "").trim() : null;
     const candidates = ellipsisPrefix ? [value, ellipsisPrefix] : [value];
+    const findQuoteLiteral = kind === "double" ? product.findQuoteLiteral : product.findLiteral;
     for (const candidate of candidates) {
-      const copyHit = copyStrings.find((text) => text === candidate || text.includes(candidate));
+      const copyHit = copyStrings.find((text) => text === candidate);
       if (copyHit) return { ok: true, proof: "film-kit copy.json" };
-      const literalFile = product.findLiteral(candidate);
+      const literalFile = findQuoteLiteral(candidate);
       if (literalFile) return { ok: true, proof: `product literal in ${literalFile}` };
     }
     for (const proof of proofs) {
@@ -766,7 +794,7 @@ export function verifyFilmQuotes(options = {}) {
         }
       } else {
         result.counts.quotes += 1;
-        const outcome = resolveQuote(item.value);
+        const outcome = resolveQuote(item.value, item.kind);
         if (outcome.ok) {
           result.proven.push({ kind: "quote", source: docLabel, line: item.line, claim: item.value, proof: outcome.proof });
         } else {

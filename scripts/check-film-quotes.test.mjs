@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyFilmQuotes } from "./check-film-quotes.mjs";
@@ -123,6 +123,63 @@ test("[LIVE] markers must map to a live-proof row or a live receipt row", () => 
     ]),
   });
   assert.deepEqual(onlyViolations(accepted, "live-marker"), []);
+});
+
+test("an on-screen quote on a line that also mentions narration is still checked", () => {
+  const demo = verifyFilmQuotes({
+    overlays: overlay(DEMO, (text) => text.replace(/^\| O1 \|.*$/m, (row) => row.replace("check whether it shipped", "check if it shipped"))),
+  });
+  assert.equal(demo.ok, false);
+  assert.ok(
+    onlyViolations(demo, "quote").some((violation) => violation.source === DEMO && violation.line === 187 && /check if it shipped/.test(violation.claim)),
+    demo.violations.map((violation) => `${violation.source}:${violation.line ?? ""} ${violation.claim}`).join("\n"),
+  );
+  const shots = verifyFilmQuotes({
+    overlays: overlay(SHOTS, (text) => text.replace(/^\| O1a \|.*$/m, (row) => row.replace("check whether it shipped", "check if it shipped"))),
+  });
+  assert.equal(shots.ok, false);
+  assert.ok(
+    onlyViolations(shots, "quote").some((violation) => violation.source === SHOTS && violation.line === 285 && /check if it shipped/.test(violation.claim)),
+    shots.violations.map((violation) => `${violation.source}:${violation.line ?? ""} ${violation.claim}`).join("\n"),
+  );
+  const narrationOnly = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace('"Held, with no approval, the transition is blocked."', '"Held, with no approval, the change is refused."')) });
+  assert.deepEqual(onlyViolations(narrationOnly, "quote"), []);
+});
+
+test("a UI label rename is not kept green by the Rovo prompt or skills text", () => {
+  const overlays = new Map();
+  for (const file of ["forge/ui/src/Panel.tsx", "forge/ui/src/walkthrough-state.ts", "forge/static/index.html", "forge/src/actions.ts"]) {
+    const original = read(file);
+    assert.ok(original.includes("Approve release"), `${file} mentions Approve release`);
+    overlays.set(file, original.replaceAll("Approve release", "Approve and release"));
+  }
+  const baseline = verifyFilmQuotes();
+  const baselineLabels = baseline.proven.filter((entry) => entry.kind === "label" && entry.claim === "Approve release").length;
+  assert.ok(baselineLabels >= 10, `the docs carry the Approve release control label (got ${baselineLabels})`);
+  const renamed = verifyFilmQuotes({ overlays });
+  assert.equal(renamed.ok, false);
+  const labels = onlyViolations(renamed, "label").filter((violation) => violation.claim === "Approve release");
+  assert.equal(labels.length, baselineLabels, "every bold Approve release label must fail when the UI and source rename it");
+});
+
+test("a quoted string that is only a substring of film-kit copy is rejected", () => {
+  const result = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace('"16 of 151 exchanges change which shipped customers need review."', '"change which shipped customers need review. The 16 are included"')) });
+  assert.equal(result.ok, false);
+  assert.ok(onlyViolations(result, "quote").some((violation) => violation.source === DEMO && violation.claim === "change which shipped customers need review. The 16 are included"));
+});
+
+test("film-kit QA output carries no absolute local path", () => {
+  const filmKitRoot = path.resolve(repositoryRoot, "..", "film-kit");
+  const files = [
+    path.join(filmKitRoot, "qa", "check-report.json"),
+    path.join(filmKitRoot, "qa", "render-all.log"),
+    ...readdirSync(path.join(filmKitRoot, "qa", "ffprobe")).map((entry) => path.join(filmKitRoot, "qa", "ffprobe", entry)),
+    ...readdirSync(path.join(filmKitRoot, "gallery", "qa", "ffprobe")).map((entry) => path.join(filmKitRoot, "gallery", "qa", "ffprobe", entry)),
+  ];
+  for (const file of files) {
+    const text = readFileSync(file, "utf8");
+    assert.equal(/[A-Za-z]:\\\\|\/Users\/|\bgudma\b/i.test(text), false, `absolute local path in ${path.relative(filmKitRoot, file)}`);
+  }
 });
 
 test("stale film-kit check output is rejected", () => {
