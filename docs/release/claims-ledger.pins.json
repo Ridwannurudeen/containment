@@ -1,5 +1,5 @@
 {
-  "pin": "080ce93",
+  "pin": "c1e0420",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|342": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -188,7 +188,7 @@
     "The current lab contains the imported readings.|forge/ui/src/App.tsx|486": "c0ae261558341218f36a619bc215e57709d1b5f997f7ca9f1b3c8c02ab25c9e2",
     "The evidence changed since the hold or approval was recorded.|forge/ui/src/Panel.tsx|1539,1613": "198eaa95ba120a12fbefc84ae29bc3a37ebf5f7466dfd96e01276b5d79810d66",
     "The evidence changed. Review the refreshed lot.|forge/ui/src/App.tsx|1034,1079,1259-1260": "7002ab1818672eddc7547ac2eb4e262aad5a756a5802fb4d387c44984b569124",
-    "The first open after install or an update can take up to 30 seconds|docs/release/judge-guide.md|26": "d001f3202272ee3c84d682dc5141dc416372a654d56239e906522d8403ce668f",
+    "The first open after install or an update can take up to 30 seconds|docs/release/judge-guide.md|26": "de6183935426f1d943f2e56e48bcfdd2b9afc887dd3918c2d340ae0ce3f25431",
     "The native Rovo agent and MCP tools use|docs/release/manifest-truth.md|7": "24bad966415505578d662df7f54c43a112183cb58f819324b78efde646365f50",
     "The native Rovo agent and MCP tools use|docs/release/manifest-truth.md|7,23-27": "efeda53ac586aeb52f7fb9626be764cbb05241a18885f80d378c6e736f05adb5",
     "The onset proposal could not be confirmed. Review the current onset before continuing.|forge/ui/src/App.tsx|1160": "91217ddc5e1d23b8d3959f50f49a1037e7d1945616cd336dad1c61735a4f6bf9",
