@@ -10,7 +10,9 @@ import type { Client } from "../src/client.ts";
 import type { ImpactRecordData } from "../src/impact-record.ts";
 import { uncertaintyNotes } from "../src/CaseImport.tsx";
 import { Panel, type PanelData } from "../src/Panel.tsx";
-import { PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError } from "../src/platform-reply.ts";
+import { ReleaseBlockers } from "../src/ReleaseBlockers.tsx";
+import { labReplies } from "../src/lab-replies.ts";
+import { decodeReply, PLATFORM_READ_ERROR, PLATFORM_WRITE_ERROR, PlatformReplyError } from "../src/platform-reply.ts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
 class TestResizeObserver implements ResizeObserver {
@@ -675,3 +677,189 @@ for (const [sample, lotId] of [["mass-v3", "GP-26Q4"], ["thermal", "ST-2610"]] a
     }
   }
 }
+
+test("the lot snapshot contract accepts only the explicit authorized correction, staleness and approval flags", () => {
+  const snapshot = data();
+  const reply = { ok: true, value: snapshot };
+  assert.deepEqual(decodeReply(labReplies, "panelSnapshot", reply, undefined), reply);
+  const [source] = snapshot.lotContext!.sources;
+  Object.assign(source, { heroCorrectionApplied: true, priorApproval: true });
+  snapshot.containment = {
+    holds: [{
+      lotId: "GP-26Q4", held: true, approved: false, maySign: true, gate: "repair",
+      released: true, evidenceStale: true, priorApproval: true,
+    }],
+  };
+  assert.deepEqual(decodeReply(labReplies, "panelSnapshot", reply, undefined), reply);
+
+  for (const field of ["heroCorrectionApplied", "priorApproval"] as const)
+    for (const invalid of [false, "true"]) {
+      Object.assign(source, { [field]: invalid });
+      assert.throws(
+        () => decodeReply(labReplies, "panelSnapshot", reply, undefined),
+        { name: "PlatformReplyError", message: PLATFORM_READ_ERROR },
+      );
+      Object.assign(source, { [field]: true });
+    }
+  for (const field of ["evidenceStale", "priorApproval"] as const)
+    for (const invalid of [false, "true"]) {
+      Object.assign(snapshot.containment!.holds[0], { [field]: invalid });
+      assert.throws(
+        () => decodeReply(labReplies, "panelSnapshot", reply, undefined),
+        { name: "PlatformReplyError", message: PLATFORM_READ_ERROR },
+      );
+      Object.assign(snapshot.containment!.holds[0], { [field]: true });
+    }
+});
+
+test("App uses the latest observed lot status, including a localized release ID and delayed refreshes", async () => {
+  const done = data();
+  const lot = done.lotContext!;
+  done.settings.releaseStatus = "Done";
+  done.settings.releaseStatusIds = ["10005"];
+  Object.assign(lot, { status: "Termin\u00e9", statusId: "10005", revision: "a".repeat(64), releaseBlocked: true });
+  Object.assign(lot.sources[0], { approval: "stale", hash: "c".repeat(64) });
+  const held = structuredClone(done);
+  Object.assign(held.lotContext!, { status: "Held", statusId: "10003", approval: "awaiting", changes: [] });
+  Object.assign(held.lotContext!.sources[0], { approval: "awaiting" });
+  let read = Promise.resolve(done);
+  let invalidate!: () => void;
+  const calls: string[] = [];
+  const client: Client = {
+    async request<T>(name: string) {
+      calls.push(name);
+      assert.equal(name, "panelSnapshot");
+      return await read as T;
+    },
+    async watch(onChange) { invalidate = onChange; return async () => {}; },
+    async notify() { assert.fail("reading lot guidance must not publish"); },
+    async openIssue() { assert.fail("reading lot guidance must not open another work item"); },
+    async openLab() { assert.fail("reading lot guidance must not open the lab"); },
+  };
+  const view = render(<App mode="panel" client={client} />);
+  const region = await view.findByRole("region", { name: /Release readiness for lot/ });
+  assert.match(region.textContent!, /Jira status Termin\u00e9\./);
+  assert.equal(
+    Array.from(region.querySelectorAll("p")).find((p) => p.textContent?.includes("Escalate to Quality"))?.textContent,
+    "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.",
+  );
+  assert.equal((view.container.textContent!.match(/Escalate to Quality/g) ?? []).length, 1);
+  assert.deepEqual(calls, ["panelSnapshot"]);
+
+  let finishOldRead!: (value: PanelData) => void;
+  read = new Promise((resolve) => { finishOldRead = resolve; });
+  await act(async () => invalidate());
+  read = Promise.resolve(held);
+  await act(async () => invalidate());
+  await act(async () => finishOldRead(done));
+  const refreshed = await view.findByRole("region", { name: /Release readiness for lot/ });
+  assert.match(refreshed.textContent!, /Jira status Held/);
+  assert.doesNotMatch(refreshed.textContent!, /Termin\u00e9|Escalate to Quality|moved back|reopened/i);
+  assert.deepEqual(calls, ["panelSnapshot", "panelSnapshot", "panelSnapshot"]);
+
+  const restricted = structuredClone(done);
+  Object.assign(restricted.lotContext!, {
+    revision: undefined, releaseBlocked: false, approval: "current", changes: [],
+  });
+  Object.assign(restricted.lotContext!.sources[0], {
+    approval: "current", approvedSource: true, readingsUnavailable: true, readings: [], hash: undefined,
+  });
+  read = Promise.resolve(restricted);
+  await act(async () => invalidate());
+  assert.match(view.getByRole("region", { name: /Release readiness for lot/ }).textContent!, /Not confirmed/);
+  assert.doesNotMatch(view.container.textContent!, /current evidence satisfies the release requirements|Escalate to Quality/);
+});
+
+
+for (const [action, verb, confirmation] of [
+  ["signRelease", "Approve release for", "Second-person approval recorded for the current evidence."],
+  ["holdLot", "Repair hold on", "Hold recorded. Jira shows a release status. A different person must approve the current evidence."],
+] as const) {
+  test(`App confirmation for ${verb} follows the refreshed observation of the lot`, async () => {
+    const before = calibrationData();
+    const lotId = "GP-26Q4";
+    before.containment!.holds = [{ lotId, held: true, approved: false, maySign: action === "signRelease" }];
+    const after = structuredClone(before);
+    Object.assign(after.containment!.holds[0], { approved: action === "signRelease", maySign: false, released: true });
+    let snapshot = before;
+    const calls: string[] = [];
+    const client: Client = {
+      async request<T>(name: string) {
+        if (name === "onsetCandidates") return { onsetCandidates: [], checkProposals: [] } as T;
+        calls.push(name);
+        if (name === "panelSnapshot") return snapshot as T;
+        assert.equal(name, action);
+        snapshot = after;
+        return {} as T;
+      },
+      async watch() { return async () => {}; },
+      async notify() {},
+      async openIssue() {},
+      async openLab() {},
+    };
+    const view = render(<App mode="panel" client={client} />);
+    fireEvent.click(await view.findByRole("button", { name: `${verb} lot ${lotId}` }));
+    const notice = await waitFor(() => {
+      const line = view.container.querySelector(".status");
+      assert.match(line?.textContent ?? "", /^(?:Second-person approval recorded|Hold recorded|Lot held)[. ]/);
+      return line!;
+    });
+    assert.equal(notice.textContent, confirmation);
+    assert.deepEqual(calls, ["panelSnapshot", action, "panelSnapshot"]);
+  });
+}
+
+test("a released lot whose only stale source no longer flags it does not escalate in the App lot view", () => {
+  const done = data();
+  const lot = done.lotContext!;
+  done.settings.releaseStatus = "Done";
+  Object.assign(lot, { status: "Done", approval: "stale", revision: "a".repeat(64), releaseBlocked: true, holdRenewalAvailable: true });
+  const [source] = lot.sources;
+  Object.assign(source, { approval: "stale", hash: undefined, clearable: true, readings: [], approvedSource: false });
+  const view = render(
+    <>
+      <ReleaseBlockers lot={lot} released />
+      <Panel data={done} openIssue={() => {}} onLotAction={() => {}} />
+    </>,
+  );
+  assert.ok(!view.container.querySelector('.advisory[data-state="released-stale"]'), "element is absent");
+  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality|This lot is in a release status/);
+  assert.match(view.container.textContent!, /no longer flags this lot/);
+  assert.equal((view.container.querySelector('[data-readiness]') as HTMLElement | null)?.dataset.readiness, "blocked");
+  assert.match(view.container.textContent!, /Clear the stale hold from CAL-/);
+  assert.ok(view.getByRole("button", { name: `Clear stale hold from ${source.calibrationId} on lot GP-26Q4` }));
+});
+
+test("App confirmation for Repair hold uses a retained second-person approval", async () => {
+  const before = calibrationData();
+  const lotId = "GP-26Q2";
+  before.containment!.holds = [{
+    lotId, held: true, approved: true, maySign: false, gate: "approved", released: true,
+  }];
+  const after = structuredClone(before);
+  let snapshot = before;
+  const calls: string[] = [];
+  const client: Client = {
+    async request<T>(name: string) {
+      if (name === "onsetCandidates") return { onsetCandidates: [], checkProposals: [] } as T;
+      calls.push(name);
+      if (name === "panelSnapshot") return snapshot as T;
+      assert.equal(name, "holdLot");
+      snapshot = after;
+      return {} as T;
+    },
+    async watch() { return async () => {}; },
+    async notify() {},
+    async openIssue() {},
+    async openLab() {},
+  };
+  const view = render(<App mode="panel" client={client} />);
+  fireEvent.click(await view.findByRole("button", { name: `Repair hold on lot ${lotId}` }));
+  const notice = await view.findByText(/^Hold recorded\. Jira shows a release status\./);
+  assert.equal(
+    notice.textContent,
+    "Hold recorded. Jira shows a release status. Second-person approval is recorded for the current evidence.",
+  );
+  assert.doesNotMatch(view.container.textContent!, /A different person must approve the current evidence/);
+  assert.deepEqual(calls.slice(0, 3), ["panelSnapshot", "holdLot", "panelSnapshot"]);
+});

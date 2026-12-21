@@ -1021,8 +1021,15 @@ function decisionForCorrection(
     hash: panel.report.hash,
     revision: panel.revision,
     staleHolds: panel.containment.holds
-      .filter((hold) => hold.gate === "stale")
-      .map(({ lotId, generation }) => ({ lotId, generation })),
+      .filter((hold) => hold.evidenceStale === true || hold.gate === "stale")
+      .map(({ lotId, generation, released, priorApproval }) => ({
+        lotId,
+        generation,
+        released,
+        flagged: panel.report.held.includes(lotId) ||
+          panel.report.customers.some(({ lots }) => lots.includes(lotId)),
+        signed: priorApproval === true,
+      })),
   };
   return { summary: decisionDelta(correction, current), current };
 }

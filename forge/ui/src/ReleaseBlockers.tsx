@@ -1,5 +1,6 @@
 import { useId } from "react";
 import type { LotContext } from "../../src/service.ts";
+import { RELEASE_ESCALATION_LABEL, RELEASE_ESCALATION_SUMMARY, reviewGuidance } from "./escalation.ts";
 
 type Source = LotContext["sources"][number];
 
@@ -46,9 +47,10 @@ function sourceStep(lot: LotContext, source: Source): { kind: Kind; step: Releas
         "A different person then approves the current evidence.",
       );
     case "repair":
+      if (lot.blocked) return step("repair", lot.blocked, EDITOR);
       return step("repair", `Repair the hold for ${name} before approval.`, EDITOR);
     case "stale":
-      if (lot.revision === undefined)
+      if (!lot.revision)
         return step(
           "stale",
           `Review the hold for ${name}. It is for older evidence, or its source no longer flags lot ${lot.lotId}.`,
@@ -56,9 +58,9 @@ function sourceStep(lot: LotContext, source: Source): { kind: Kind; step: Releas
         );
       return step(
         "stale",
-        `Repair the hold for ${name}. Its approval on lot ${lot.lotId} is for older evidence, not the current evidence.`,
+        `Repair the hold for ${name}. It covers older evidence.`,
         EDITOR,
-        "A different person then approves the current evidence again.",
+        "A different person then approves the current evidence.",
       );
     case "resume-approval":
       return step("resume", `Finish the interrupted approval for ${name}.`, "You, because you started it.");
@@ -80,11 +82,21 @@ function sourceStep(lot: LotContext, source: Source): { kind: Kind; step: Releas
   }
 }
 
+function sourcesUnchecked(lot: LotContext): boolean {
+  return !lot.revision || lot.sources.some(({ readingsUnavailable }) => readingsUnavailable);
+}
+
+export function lotApprovalUnknown(lot: LotContext): boolean {
+  return sourcesUnchecked(lot) || lot.releaseBlocked === undefined ||
+    lot.sources.some(({ approval }) => approval === undefined);
+}
+
 /** Every visible source calibration as one ordered checklist, and what it adds up to. */
-export function releaseReadiness(lot: LotContext): { readiness: Readiness; steps: ReleaseStep[] } {
+export function releaseReadiness(lot: LotContext, released = false): { readiness: Readiness; steps: ReleaseStep[] } {
+  const unknown = lotApprovalUnknown(lot);
+  if (released && unknown) return { readiness: "unchecked", steps: [] };
   const entries = lot.sources.map((source, index) => ({ index, ...sourceStep(lot, source) }));
-  const unchecked = lot.revision === undefined || lot.sources.some(({ readingsUnavailable }) => readingsUnavailable);
-  if (unchecked)
+  if (sourcesUnchecked(lot))
     entries.push({
       index: -1,
       kind: "unchecked",
@@ -120,11 +132,7 @@ export function releaseReadiness(lot: LotContext): { readiness: Readiness; steps
     });
   entries.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || a.index - b.index);
   const blocked = lot.releaseBlocked === true || entries.some(({ kind }) => kind !== "done" && kind !== "unchecked");
-  const readiness: Readiness = blocked
-    ? "blocked"
-    : unchecked || lot.releaseBlocked === undefined || lot.sources.some(({ approval }) => approval === undefined)
-      ? "unchecked"
-      : "met";
+  const readiness: Readiness = blocked ? "blocked" : unknown ? "unchecked" : "met";
   return { readiness, steps: entries.map(({ step }) => step) };
 }
 
@@ -152,19 +160,37 @@ const STATUS_CLASS: Record<ReleaseStep["status"], string> = {
   "Not checked": "indeterminate",
 };
 
-export function ReleaseBlockers({ lot }: { lot: LotContext }) {
+export function ReleaseBlockers({ lot, released = false }: { lot: LotContext; released?: boolean }) {
   const id = useId();
-  const { readiness, steps } = releaseReadiness(lot);
+  const { readiness, steps } = releaseReadiness(lot, released);
+  const escalate = released && readiness === "blocked" && lot.sources.some((source) =>
+    reviewGuidance({
+      released,
+      flagged: source.readings.length > 0 && !source.clearable,
+      evidence: source.approval === "stale" ? "stale" : "current",
+      signed: source.priorApproval === true,
+      approved: source.approval === "current",
+      markerMismatch: source.markerMismatch === true,
+    }).escalate);
   const headline = HEADLINE[readiness];
-  const summary = readiness === "met" && lot.sources.length === 0
-    ? "No source calibration flags this lot, and no hold is recorded for it."
-    : headline.text;
+  const label = escalate ? RELEASE_ESCALATION_LABEL : headline.label;
+  let summary = headline.text;
+  if (escalate)
+    summary = RELEASE_ESCALATION_SUMMARY;
+  else if (released && readiness === "blocked")
+    summary = "Review the outstanding evidence requirements for this lot.";
+  else if (released && readiness === "unchecked")
+    summary = "Ask a qualified reviewer to verify approval against the current evidence.";
+  else if (readiness === "met" && lot.sources.length === 0)
+    summary = "No source calibration flags this lot, and no hold is recorded for it.";
   return (
     <section className="advisory" aria-labelledby={id} data-readiness={readiness}>
       <h2 id={id}>Release readiness for lot {lot.lotId}</h2>
+      {released && <p>Jira status {lot.status}.</p>}
       <p>
-        <strong className={headline.className}>{headline.label}</strong> {summary}
+        <strong className={headline.className}>{label}</strong> {summary}
       </p>
+      {escalate && <p>Withdraw obsolete drafts where available.</p>}
       {steps.length > 0 && (
         <ol>
           {steps.map((step) => (
@@ -177,8 +203,8 @@ export function ReleaseBlockers({ lot }: { lot: LotContext }) {
         </ol>
       )}
       <p className="muted">
-        Meeting the evidence requirements is not a Jira release. Jira status {lot.status}. This summary does not
-        check whether the Jira workflow enforces the release rule.
+        {!released && <>Meeting the evidence requirements is not a Jira release. Jira status {lot.status}. </>}
+        This summary does not check whether the Jira workflow enforces the release rule.
       </p>
     </section>
   );
