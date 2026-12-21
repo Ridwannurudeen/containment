@@ -1,5 +1,5 @@
 {
-  "pin": "90f01c2",
+  "pin": "9da8162",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|416": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -102,6 +102,7 @@
     "Measurements | 71|docs/numbers.md|33-49": "a7547caaa1b62094da352dc1ff80f350e72f7aa24dc2bd4c1ca92f2d8b4261fd",
     "Method|docs/validation/swap-experiment.md|5-10": "3fc3c568820e4e5ff8019a23a1b17be85e9cc372495efeeea568c7a72905c95c",
     "Multi-domain linear unit conversion|docs/release/checklist.md|21-22": "69e4aa14c2835c7086b3a5817d3823cbc232cdbc6b01faeeb6a37e9b6e4acee8",
+    "NATIVE_RELEASE_REFUSAL_MESSAGES|forge/src/containment.ts|107-115": "169e2f32204fdfa809818b526bf8931011a05297a582d484e1aa8c77553e05d3",
     "No Rovo entry point on the site|docs/release/judge-guide.md|61": "4fd832ba1481c515b13dbb65a37d313f209d9b5066d0f333ca74c79bb84f902b",
     "No consequence|forge/ui/src/Amendment.tsx|457,462,518-520,795,808": "cf71499efe2f474b47112f86ba382b8a5937cd84469cf95254f803978cc29610",
     "On the evidence shown now|forge/ui/src/DecisionDelta.tsx|191": "c76d2e7de4676be0ebcc731d1c10f474401815f1f206dabced4c312333a14b75",
