@@ -802,7 +802,7 @@ export class Jira {
         : read.optionalIdentifier(status.id, "issue.fields.status.id");
     const changelog = read.optionalObject(raw.changelog, "issue.changelog");
     if (!changelog) return undefined;
-    let histories = read.optionalObjects(
+    const histories = read.optionalObjects(
       changelog.histories,
       "issue.changelog.histories",
     );
@@ -815,25 +815,10 @@ export class Jira {
         : typeof totalValue === "string" && /^\d+$/.test(totalValue)
           ? Number(totalValue)
           : histories.length;
-    let timestampsTrusted = true;
-    if (total > histories.length) {
-      // The expanded changelog returned only its first page. Read the last page
-      // of the changelog endpoint for the newest histories; a malformed or
-      // empty page omits the transition time so the sweep fails closed.
-      const pageSize = 100;
-      const startAt = Math.max(0, total - pageSize);
-      const rawPage = await this.json<unknown>(
-        `/rest/api/3/issue/${segment(issueId)}/changelog?startAt=${startAt}&maxResults=${pageSize}`,
-      );
-      try {
-        const page = read.object(rawPage, "issue.changelogPage");
-        const values = read.objects(page.values, "issue.changelogPage.values");
-        if (values.length > 0) histories = values;
-        else timestampsTrusted = false;
-      } catch {
-        timestampsTrusted = false;
-      }
-    }
+    // The expanded changelog can return only its first page. Without a
+    // complete changelog the entry time is omitted so the sweep raises the
+    // review flag instead of trusting a partial history.
+    const timestampsTrusted = total <= histories.length;
     const statusId = (value: unknown) => {
       if (typeof value === "string" && value.length > 0 && value.length <= 128)
         return value;
