@@ -98,12 +98,18 @@ export function Lab({
   data,
   loading,
   caseRefreshVersion,
+  focusHeading = false,
   ...props
 }: Omit<Props, "data"> & {
   data?: LabView;
   loading?: boolean;
   caseRefreshVersion?: number;
+  focusHeading?: boolean;
 }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (focusHeading) heading.current?.focus({ preventScroll: true });
+  }, [focusHeading]);
   const emptyLab = data?.lab.instruments.length === 0;
   const caseImport = props.client && (
     <CaseImport client={props.client} refreshVersion={caseRefreshVersion} />
@@ -111,7 +117,7 @@ export function Lab({
   return (
     <>
       <header>
-        <h1>Lab</h1>
+        <h1 ref={heading} tabIndex={-1}>Lab</h1>
         <p className="opener">
           When a calibration finds an instrument out of tolerance, every
           reading that depends on it since its last passing calibration may

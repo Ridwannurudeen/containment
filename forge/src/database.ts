@@ -923,6 +923,35 @@ export class Database {
     }
   }
 
+  private migrationNamesCache:
+    | { invocationId?: string; names: Set<string> }
+    | undefined;
+
+  private cachedMigrationNames(): Set<string> | undefined {
+    const invocationId = this.options.invocationId?.();
+    const cached = this.migrationNamesCache;
+    return cached && cached.invocationId === invocationId
+      ? cached.names
+      : undefined;
+  }
+
+  private rememberMigrationNames(names: Set<string>): void {
+    if (MIGRATIONS.every(({ name }) => names.has(name)))
+      this.migrationNamesCache = {
+        invocationId: this.options.invocationId?.(),
+        names,
+      };
+  }
+
+  private async readMigrationNames(message: string): Promise<Set<string>> {
+    const { rows } = await this.adapter.execute(
+      "SELECT name FROM __migrations",
+      [],
+    );
+    if (!Array.isArray(rows)) throw appError(APP_ERROR_CODE, message);
+    return new Set((rows as { name: string }[]).map(({ name }) => name));
+  }
+
   private async requirePreparedSchema(feature: SchemaFeature): Promise<void> {
     if (this.options.fastSchema) {
       try {
@@ -933,25 +962,32 @@ export class Database {
     }
     let remaining = MIGRATIONS.length;
     try {
-      const { rows } = await this.adapter.execute(
-        "SELECT name FROM __migrations",
-        [],
-      );
-      if (!Array.isArray(rows))
-        throw appError(APP_ERROR_CODE, "SQL migration probe did not return rows");
-      const applied = new Set(
-        (rows as { name: string }[]).map((row) => row.name),
-      );
-      remaining = MIGRATIONS.filter(({ name }) => !applied.has(name)).length;
+      const cached = this.cachedMigrationNames();
+      const namesPending = cached
+        ? Promise.resolve(cached)
+        : this.readMigrationNames("SQL migration probe did not return rows");
+      const versionPending = this.schemaVersionReady(feature);
+      namesPending.catch(() => {});
+      versionPending.catch(() => {});
+      let names: Set<string>;
+      try {
+        names = await namesPending;
+      } catch (error: unknown) {
+        if (!missingTable(error)) throw error;
+        names = new Set();
+      }
+      remaining = MIGRATIONS.filter(({ name }) => !names.has(name)).length;
       const required = feature === "core"
         ? CORE_MIGRATIONS.filter(({ name }) => !/^asfound_02[3-7]_/.test(name))
         : feature === "privacy" ? CORE_MIGRATIONS : MIGRATIONS;
       if (
-        required.every(({ name }) => applied.has(name)) &&
-        (await this.schemaVersionReady(feature)) &&
-        (feature !== "cases" || await this.caseReviewIndexReady())
+        !required.every(({ name }) => names.has(name)) ||
+        !(await versionPending) ||
+        (feature === "cases" && !(await this.caseReviewIndexReady()))
       )
-        return;
+        throw storagePending(remaining);
+      this.rememberMigrationNames(names);
+      return;
     } catch (error: unknown) {
       if (!missingTable(error)) throw error;
     }
@@ -1026,6 +1062,8 @@ export class Database {
       "INSERT IGNORE INTO asfound_schema (version) VALUES (?)",
       [feature !== "cases" ? CORE_SCHEMA_VERSION : SCHEMA_VERSION],
     );
+    if (feature === "cases")
+      this.rememberMigrationNames(new Set(MIGRATIONS.map(({ name }) => name)));
   }
 
   private async rows<T>(
@@ -2377,9 +2415,12 @@ export class Database {
   }
 
   private async pendingPrivacyActors(site: string, accounts: (string | undefined)[]): Promise<string[]> {
-    const migrations = await this.adapter.execute("SELECT name FROM __migrations", []);
-    if (!Array.isArray(migrations.rows)) throw appError(APP_ERROR_CODE, "SQL migration query did not return rows");
-    if (!(migrations.rows as { name: string }[]).some(({ name }) => name === "asfound_023_privacy_accounts")) return [];
+    let names = this.cachedMigrationNames();
+    if (!names) {
+      names = await this.readMigrationNames("SQL migration query did not return rows");
+      this.rememberMigrationNames(names);
+    }
+    if (!names.has("asfound_023_privacy_accounts")) return [];
     const { rows } = await this.adapter.execute(
       "SELECT account_id FROM asfound_privacy_accounts WHERE site_id = ? AND action IS NOT NULL",
       [site],
@@ -2418,9 +2459,18 @@ export class Database {
   }
 
   async lotCustomerConflicts(site: string): Promise<Map<string, LotCustomerConflict>> {
-    const migrations = await this.rows<{ name: string }>("SELECT name FROM __migrations", []);
-    if (!migrations.some(({ name }) => name === "asfound_027_lot_customer_conflicts")) return new Map();
-    const rows = await this.rows<{
+    await this.ensureSchema();
+    let names = this.cachedMigrationNames();
+    if (!names) {
+      const migrations = await this.readRows<{ name: string }>(
+        "SELECT name FROM __migrations",
+        [],
+      );
+      names = new Set(migrations.map(({ name }) => name));
+      this.rememberMigrationNames(names);
+    }
+    if (!names.has("asfound_027_lot_customer_conflicts")) return new Map();
+    const rows = await this.readRows<{
       issue_id: string; project_id: string; lot_id: string;
       jira_customer: string; sql_customer: string; observed_at: string;
     }>(

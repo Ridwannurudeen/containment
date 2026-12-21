@@ -48,6 +48,78 @@ const RELEASED_STATUS_ID = "10003";
 const MEMBER = "account-member";
 const SIGNER = "account-signer";
 const NOW = "2026-11-18T10:00:00.000Z";
+
+export interface LatencyConfig {
+  jiraMs: number;
+  sqlMs: number;
+}
+
+export interface RecordedCall {
+  kind: "jira" | "sql";
+  label: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Deterministic virtual clock for cold-path latency measurement. A call waits
+ * until the clock jumps to the earliest pending timer. No real time passes.
+ */
+export class VirtualLatency {
+  private current = 0;
+  private config: LatencyConfig | undefined;
+  private timers: Array<{ at: number; resolve: () => void }> = [];
+  private scheduled = false;
+  readonly recorded: RecordedCall[] = [];
+
+  enable(config: LatencyConfig) {
+    this.current = 0;
+    this.recorded.length = 0;
+    this.timers = [];
+    this.scheduled = false;
+    this.config = config;
+  }
+
+  disable() {
+    this.config = undefined;
+  }
+
+  get now() {
+    return this.current;
+  }
+
+  async wait(kind: "jira" | "sql", label: string): Promise<void> {
+    const config = this.config;
+    if (!config) return;
+    const start = this.current;
+    await this.delay(kind === "jira" ? config.jiraMs : config.sqlMs);
+    this.recorded.push({ kind, label, start, end: this.current });
+  }
+
+  private delay(ms: number) {
+    return new Promise<void>((resolve) => {
+      this.timers.push({ at: this.current + ms, resolve });
+      this.schedule();
+    });
+  }
+
+  private schedule() {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    setImmediate(() => {
+      this.scheduled = false;
+      if (!this.timers.length) return;
+      let next = this.timers[0].at;
+      for (const timer of this.timers) if (timer.at < next) next = timer.at;
+      this.current = Math.max(this.current, next);
+      const due = this.timers.filter((timer) => timer.at <= this.current);
+      this.timers = this.timers.filter((timer) => timer.at > this.current);
+      for (const timer of due) timer.resolve();
+      if (this.timers.length) this.schedule();
+    });
+  }
+}
+
 class MemorySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
   readonly migrations = new Set<string>();
@@ -55,7 +127,7 @@ class MemorySql implements SqlAdapter {
   statements = 0;
   ddl = 0;
 
-  constructor() {
+  constructor(private readonly latency?: VirtualLatency) {
     this.db.function("UNIX_TIMESTAMP", () => this.now);
   }
 
@@ -93,6 +165,8 @@ class MemorySql implements SqlAdapter {
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }> {
     this.statements += 1;
+    if (this.latency)
+      await this.latency.wait("sql", statement.replace(/\s+/g, " ").slice(0, 72));
     if (statement === "SELECT name FROM __migrations")
       return { rows: [...this.migrations].map((name) => ({ name })) };
     const table = /(?:FROM|INTO) (asfound_schema|asfound_release_guards|asfound_settings)\b/.exec(
@@ -132,8 +206,9 @@ type FakeIssue = JiraIssue & {
   _props: Map<string, unknown>;
 };
 
-export function createWorld() {
-  const sql = new MemorySql();
+export function createWorld(options: { latency?: VirtualLatency } = {}) {
+  const { latency } = options;
+  const sql = new MemorySql(latency);
   let jiraRequests = 0;
   let appRequests = 0;
   let userRequests = 0;
@@ -161,6 +236,7 @@ export function createWorld() {
     else userRequests += 1;
     const method = (init.method ?? "GET").toUpperCase();
     paths.push(`${asApp ? "app" : "user"} ${method} ${path}`);
+    if (latency) await latency.wait("jira", `${asApp ? "app" : "user"} ${method} ${path}`);
     const actor = asApp ? "app-asfound" : currentActor;
     const body = init.body ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
 
@@ -775,7 +851,7 @@ test("Forge SQL and Forge API error classes map to fixed sentences with the clas
   });
 });
 
-test("one cold production-configured panelSnapshot stays pinned to 56 SQL and 30 Jira calls", async (t) => {
+test("one cold production-configured panelSnapshot stays pinned to 49 SQL and 30 Jira calls", async (t) => {
   const w = await coldWorld();
   const records = await w.db.listRecords(SITE);
   const failure = failedCalibration(records);
@@ -792,7 +868,7 @@ test("one cold production-configured panelSnapshot stays pinned to 56 SQL and 30
   );
   assert.equal(reply.ok, true, reply.error);
   assert.deepEqual(w.counts(), {
-    sql: 56,
+    sql: 49,
     ddl: 0,
     jira: 30,
     appJira: 15,
@@ -854,6 +930,227 @@ test("mapped authorization reads start the panel issue first, then batches of si
   assert.equal(reply.ok, true, reply.error);
 });
 
+type ColdPathResult = {
+  reply: { ok: boolean; error?: string };
+  wallMs: number;
+  depth: number;
+  counts: ReturnType<ReturnType<typeof createWorld>["counts"]>;
+};
+
+async function measureColdPath(
+  invoke: (
+    w: ReturnType<typeof createWorld>,
+    failureIssueId: string,
+  ) => Promise<{ ok: boolean; error?: string }>,
+): Promise<ColdPathResult> {
+  const latency = new VirtualLatency();
+  const w = createWorld({ latency });
+  await prepareAndConfigure(w);
+  await createSampleFully(w);
+  const failure = failedCalibration(await w.db.listRecords(SITE));
+  const sample = async (config: LatencyConfig) => {
+    latency.enable(config);
+    w.resetCounts();
+    const reply = await invoke(w, failure.issueId!);
+    const elapsed = latency.now;
+    const counts = w.counts();
+    latency.disable();
+    return { reply, elapsed, counts };
+  };
+  const weighted = await sample({ jiraMs: 300, sqlMs: 50 });
+  const unit = await sample({ jiraMs: 1, sqlMs: 1 });
+  return {
+    reply: weighted.reply,
+    wallMs: weighted.elapsed,
+    depth: unit.elapsed,
+    counts: weighted.counts,
+  };
+}
+
+test("cold panelSnapshot and first Lab load shorten the critical path without raising call counts", async (t) => {
+  const panel = await measureColdPath((w, issueId) =>
+    w.invokeProdLab(
+      "panelSnapshot",
+      {},
+      { project: { id: PROJECT_ID }, issue: { id: issueId } },
+      MEMBER,
+    ),
+  );
+  const lab = await measureColdPath((w) => w.invokeProdLab("labSnapshot"));
+  const panelBaseline = { wallMs: 5050, depth: 51 };
+  const labBaseline = { wallMs: 1650, depth: 18 };
+  t.diagnostic(
+    `cold path wall/depth panel ${panel.wallMs}/${panel.depth} (before ${panelBaseline.wallMs}/${panelBaseline.depth}), lab ${lab.wallMs}/${lab.depth} (before ${labBaseline.wallMs}/${labBaseline.depth}) counts panel ${panel.counts.sql}/${panel.counts.jira} lab ${lab.counts.sql}/${lab.counts.jira}`,
+  );
+  assert.equal(panel.reply.ok, true, panel.reply.error);
+  assert.equal(lab.reply.ok, true, lab.reply.error);
+  assert.deepEqual(panel.counts, {
+    sql: 49,
+    ddl: 0,
+    jira: 30,
+    appJira: 15,
+    userJira: 15,
+  });
+  assert.deepEqual(lab.counts, {
+    sql: 19,
+    ddl: 0,
+    jira: 12,
+    appJira: 0,
+    userJira: 12,
+  });
+  assert.ok(
+    panel.wallMs <= 3250,
+    `panelSnapshot fake wall ${panel.wallMs} ms must stay within the re-measured 3250 ms`,
+  );
+  assert.ok(
+    panel.depth <= 27,
+    `panelSnapshot critical-path depth ${panel.depth} must stay within the re-measured 27`,
+  );
+  assert.ok(
+    lab.wallMs <= 1250,
+    `first Lab load fake wall ${lab.wallMs} ms must stay within the re-measured 1250 ms`,
+  );
+  assert.ok(
+    lab.depth <= 10,
+    `first Lab load critical-path depth ${lab.depth} must stay within the re-measured 10`,
+  );
+});
+
+async function invokeColdStateChange(
+  name: "labSnapshot" | "panelSnapshot",
+  change: (
+    w: ReturnType<typeof createWorld>,
+    records: Awaited<ReturnType<ReturnType<typeof createWorld>["db"]["listRecords"]>>,
+  ) => Promise<void>,
+  position: "first" | "middle" | "last" = "first",
+) {
+  const w = await coldWorld();
+  const records = await w.db.listRecords(SITE);
+  const failure = failedCalibration(records);
+  const mapped = [...new Set(records.flatMap((entry) => (entry.issueId ? [entry.issueId] : [])))];
+  const targetIndex = position === "first"
+    ? 0
+    : position === "middle"
+      ? Math.floor(mapped.length / 2)
+      : mapped.length - 1;
+  const target = mapped[targetIndex];
+  let changed = false;
+  w.setIssueReadGate(async (id) => {
+    if (changed || id !== target) return;
+    changed = true;
+    for (let tick = 0; tick < 4; tick++)
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    await change(w, records);
+  });
+  w.resetCounts();
+  const reply = await w.invokeProdLab(
+    name,
+    {},
+    name === "panelSnapshot"
+      ? { project: { id: PROJECT_ID }, issue: { id: failure.issueId! } }
+      : { project: { id: PROJECT_ID } },
+    MEMBER,
+  );
+  w.setIssueReadGate(undefined);
+  assert.equal(changed, true, `the ${position} mapped read gate fired`);
+  return { reply, w, records };
+}
+
+test("state changes during mapped reads keep the Lab and panel refusals equal to main", async () => {
+  const checksGone = "Finish creating the sample measurements and checks before running a look-back.";
+  for (const name of ["labSnapshot", "panelSnapshot"] as const) {
+    for (const position of ["first", "middle", "last"] as const) {
+      const reset = await invokeColdStateChange(name, async (w) => {
+        await w.db.setResetting(SITE, true);
+      }, position);
+      assert.deepEqual(
+        reset.reply,
+        { ok: false, error: "Finish the sample reset before opening the lab." },
+        `${name} after a reset starts at the ${position} mapped read`,
+      );
+    }
+    const project = await invokeColdStateChange(name, async (w) => {
+      const settings = (await w.db.getSettings(SITE))!;
+      await w.db.saveSettings(SITE, { ...settings, projectId: "10099" });
+    });
+    assert.deepEqual(
+      project.reply,
+      { ok: false, error: "A lab record has moved. Repair its mapping before running." },
+      `${name} after the project changes`,
+    );
+    const removed = await invokeColdStateChange(name, async (w, records) => {
+      const instrument = records.find((entry) => entry.record.kind === "instrument")!;
+      await w.db.deleteRecord(SITE, "instrument", instrument.record.data.id);
+    });
+    const instrument = removed.records.find((entry) => entry.record.kind === "instrument")!;
+    const calibration = removed.records
+      .filter(
+        (entry) =>
+          entry.record.kind === "calibration" &&
+          entry.record.data.instrumentId === instrument.record.data.id,
+      )
+      .sort((a, b) =>
+        a.record.kind === "calibration" && b.record.kind === "calibration"
+          ? a.record.data.at.localeCompare(b.record.data.at)
+          : 0,
+      )[0]!;
+    assert.deepEqual(
+      removed.reply,
+      {
+        ok: false,
+        error: `calibration ${calibration.record.data.id}: unknown instrument ${instrument.record.data.id}`,
+      },
+      `${name} after a record is removed`,
+    );
+    const checks = await invokeColdStateChange(name, async (w) => {
+      for (const check of await w.db.listChecks(SITE))
+        await w.db.deleteCheck(SITE, check.id);
+    });
+    assert.deepEqual(
+      checks.reply,
+      { ok: false, error: checksGone },
+      `${name} after checks are deleted`,
+    );
+  }
+});
+
+test("the project guard in read-auth refuses after the project changes and the lab empties during mapped reads", async () => {
+  const { reply } = await invokeColdStateChange("labSnapshot", async (w, records) => {
+    const settings = (await w.db.getSettings(SITE))!;
+    for (const entry of records)
+      await w.db.deleteRecord(SITE, entry.record.kind, entry.record.data.id);
+    await w.db.saveSettings(SITE, { ...settings, projectId: "10099" });
+  });
+  assert.deepEqual(reply, { ok: false, error: "The requested evidence is unavailable." });
+});
+
+test("refusal and empty Lab paths stay within main's SQL counts", async (t) => {
+  const panelWorld = await coldWorld();
+  panelWorld.resetCounts();
+  const refused = await panelWorld.invokeProdLab(
+    "panelSnapshot",
+    {},
+    { project: { id: PROJECT_ID }, issue: { id: "69999" } },
+    MEMBER,
+  );
+  assert.deepEqual(refused, { ok: false, error: "The requested evidence is unavailable." });
+  assert.ok(
+    panelWorld.counts().sql <= 3,
+    `panel on an unreadable issue used ${panelWorld.counts().sql} SQL`,
+  );
+  t.diagnostic(`panel on an unreadable issue SQL ${panelWorld.counts().sql}`);
+
+  const emptyWorld = createWorld();
+  await prepareAndConfigure(emptyWorld);
+  emptyWorld.resetCounts();
+  const empty = await emptyWorld.invokeProdLab("labSnapshot");
+  assert.equal(empty.ok, true, empty.error);
+  assert.ok(
+    emptyWorld.counts().sql <= 8,
+    `empty first Lab load used ${emptyWorld.counts().sql} SQL`,
+  );
+  t.diagnostic(`empty first Lab load SQL ${emptyWorld.counts().sql}`);
+});
 function caseHandlersWith(readDb: Record<string, unknown>) {
   return createCaseHandlers({
     readDb: {
