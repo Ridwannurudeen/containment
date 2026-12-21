@@ -14,7 +14,7 @@ The panel's Hero walkthrough tracks the same journey from guide step 4 onward in
 2. **Preview.** Choose **Preview the investigation**, then **Preview the correction**; both run in memory before setup.
    Optional before setup: in **Preview the correction**, open **Choose two readings**, choose a pair and select **Recalculate exchange**.
 3. **Run guided setup.** Pick the space, work-item and link types, choose **Run guided setup**: four **Done** steps; run **Self-test**.
-4. **Open failed calibration.** Choose **Open failed calibration <KEY>** and open **Look-back**: `Look-back: REF-100G`, 71 measurements, 49 / 8 / 8, 16 needing review.
+4. **Open failed calibration.** (In-app step 1 of 7.) Choose **Open failed calibration <KEY>** and open **Look-back**: `Look-back: REF-100G`, 71 measurements, 49 / 8 / 8, 16 needing review.
 5. **Draft the notice.** (In-app step 2 of 7.) In **Look-back**, choose **Review containment** (top right of Look-back); it scrolls to **Lots and customers**. On GP-26Q2 choose **Draft notice**, **Open draft <KEY>**; leave unsent and return.
 6. **See the first refusal.** (Before in-app step 3 of 7.) In **Lots and customers**, click **GP-26Q4**. It opens the lot. On the right, expand its **Containment** panel marked **Lot** (`Lot GP-26Q4`, `Held by the fictional sample technician.`), then try the transition to **Done** using Jira's status button: refused with `Release requirements are outstanding.`
 7. **Approve the original evidence.** (In-app step 3 of 7.) In that panel, under `CAL-REF100G-NOV-FAILED`, choose **Approve release**. **Approve the original evidence and leave GP-26Q4 unreleased. Do not select Done yet. Return to the failed calibration and import the correction.**
