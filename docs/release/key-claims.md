@@ -1,11 +1,11 @@
 # Key claims and their proof
 
-Curated judge-facing claims. Each row names the test that proves it, or a dated staging receipt measured on staging. Run `node scripts/check-claims.mjs` to verify the table against the fixtures, test titles and receipts at run time.
+Curated judge-facing claims. Each row names the test that proves it, or a dated staging receipt measured on staging. Run `node scripts/check-claims.mjs` to verify the table against the fixtures, test titles and receipts at run time. Approved claim wording, proof and key ids live in `KEY_CLAIM_SPECS` in `scripts/check-claims.mjs`; guarded claim sentences live in `scripts/claim-guard-sentences.json`.
 
 | Key | Key claim | Proof |
 | --- | --- | --- |
 | baseline | The mass-v3 sample has 71 measurements: 65 in scope, 49 conforming, 8 failing, 8 indeterminate and 16 needing review. | test: every figure in the table is recomputed from the engine |
-| correction | The canonical correction swaps GP-BAL01-03 and GP-BAL01-20, keeps totals at 49 / 8 / 8 with 16 needing review, and moves GP-26Q2 from 1 to 0 and GP-26Q4 from 7 to 8, with shipped customers B and C becoming C. | test: every figure in the table is recomputed from the engine |
+| correction | The canonical correction swaps GP-BAL01-03 and GP-BAL01-20, keeps totals at 49 / 8 / 8 with 16 needing review, and moves GP-26Q2 from 1 to 0 and GP-26Q4 from 7 to 8, with shipped customers B and C becoming C. | test: every figure in the table is recomputed from the engine; test: the corrected export swaps the recorded values of GP-BAL01-03 and GP-BAL01-20 only |
 | july-preview | The 14 July preview lowers review from 16 to 11, with 54 conforming, 4 failing and 7 indeterminate. | test: 14 July preview and saved onset both lower review from 16 to 11 |
 | census-totals | Of 151 cross-lot BAL-01 exchanges, 97 keep every verdict, 52 change flagged readings and 16 change shipped customers. | test: the swap atlas totals are 151 cross-lot in-scope BAL-01 exchanges, 52 flagged-reading changes and 16 shipped-customer changes |
 | census-categories | The 52 split into 36 that change flagged readings while keeping the same shipped customers and 16 that change the shipped customer list; 2 change verdicts with the same flagged identities. | test: the swap atlas totals are 151 cross-lot in-scope BAL-01 exchanges, 52 flagged-reading changes and 16 shipped-customer changes |
@@ -21,7 +21,7 @@ Curated judge-facing claims. Each row names the test that proves it, or a dated 
 | walkthrough | The full walkthrough keeps every feature on one evidence identity from setup to clearing the July preview. | test: the full walkthrough keeps every feature on one evidence identity from setup to clearing the July preview |
 | panel-snapshot | A cold production panelSnapshot uses 56 SQL statements and 30 Jira requests: 15 as the app, 15 as the user, 11 mapped authorization reads and 14 panel issue reads. | test: one cold production-configured panelSnapshot stays pinned to 56 SQL and 30 Jira calls |
 | slow-load | After 8 seconds with no data, the slow-load status line reads the fixed on-screen message telling the user the first open after install or an update can take up to 30 seconds. | test: the slow-load line appears after 8 s with no data and disappears when data arrives |
-| retries | A panel first open whose invoke rejects every time shows the fixed read sentence after three attempts, at 2 and 4 seconds. | test: a panel first open whose invoke rejects every time shows the fixed read sentence after three attempts |
+| retries | A panel first open whose invoke rejects every time shows the fixed read sentence after three attempts, after 2 and then 4 more seconds. | test: a panel first open whose invoke rejects every time shows the fixed read sentence after three attempts |
 | graph-clue | Teamwork Graph finds exactly 1 dated two-hop clue that direct links do not. | test: R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds |
 | rovo-tools | The native agent has 4 actions and MCP exposes the same 4 GET tools. | test: the native agent and MCP server share four GET tools and keep the app identity |
 | rovo-questions | The Rovo evaluation holds 34 judge questions. | test: decision summary, review scope and Rovo evaluation facts match the merged source |

@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -15,6 +15,17 @@ import {
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relativePath) => readFileSync(path.resolve(repositoryRoot, relativePath), "utf8");
+
+function verifyWithDiskMutation(file, mutated) {
+  const full = path.resolve(repositoryRoot, file);
+  const original = readFileSync(full, "utf8");
+  try {
+    writeFileSync(full, mutated);
+    return verifyAll();
+  } finally {
+    writeFileSync(full, original);
+  }
+}
 
 test("fixture-derived census and baseline figures are the claimed tuple", () => {
   const facts = deriveFixtureFacts();
@@ -63,7 +74,7 @@ test("release documents, key claims table and staging receipts verify at this he
   assert.equal(result.counts.numbers, result.counts.numberTokens, "every extracted number has a value comparison rule");
   assert.ok(result.counts.buttonLabels > 500, "labels are checked against exact UI literals");
   assert.ok(result.counts.keyClaims >= 20 && result.counts.keyClaims <= 30, "curated key claims table has about 20 rows");
-  assert.equal(result.counts.tests, 22, "key claims name existing test titles");
+  assert.equal(result.counts.tests, 23, "key claims name existing test titles");
   assert.equal(result.counts.receipts, 3, "live receipts are named in the key claims table");
   assert.equal(result.proven.some((claim) => claim.kind === "behaviour claim"), false, "no keyword behaviour proof is reported");
   assert.equal(existsSync(path.resolve(repositoryRoot, LEDGER_PATH)), false, "generated claims ledger is removed");
@@ -120,8 +131,8 @@ test("every review mutation stays red without a write escape", () => {
     ["d", "docs/release/judge-guide-final.md", "`Look-back: REF-100G`, 71 measurements", "`Look-back: REF-100G`, 72 measurements", "number/count"],
     ["d2", "docs/release/bonus-writeups.md", "Hero figures unchanged: 71, 65,", "Hero figures unchanged: 72, 65,", "number/count"],
     ["d3", "docs/release/devpost-draft.md", "full 71-row export", "full 72-row export", "number/count"],
-    ["e", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Containment emails the drafted customer notice to the affected customer automatically.", "unsupported-claim"],
-    ["e2", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. The release gate lets any Jira user release a held lot without a second-person approval.", "unsupported-claim"],
+    ["e", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Containment emails the drafted customer notice to the affected customer automatically.", "guarded-sentence"],
+    ["e2", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. The release gate lets any Jira user release a held lot without a second-person approval.", "guarded-sentence"],
     ["f", "docs/release/devpost-draft.md", "under **What the correction changed**", "under **What the fix altered**", "button label"],
     ["g", "docs/release/devpost-draft.md", "across four lots and three shipped customers", "across four lots and two shipped customers", "number/count"],
     ["i", "docs/release/devpost-draft.md", "and is not a regulatory certification.", "and is a regulatory certification.", "required-sentence"],
@@ -141,30 +152,124 @@ test("every review mutation stays red without a write escape", () => {
     ["x5", "docs/release/bonus-writeups.md", "22 work items including", "23 work items including", "number/count"],
     ["x6", "docs/release/devpost-draft.md", "lines 29 and 43, then swapping", "lines 29 and 44, then swapping", "number/count"],
     ["x7", "docs/release/devpost-draft.md", "| 03 ↔ 17 | Totals stay 49 / 8 / 8;", "| 03 ↔ 17 | Totals stay 54 / 4 / 7;", "number/count"],
-    ["x8", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Containment automatically sends the customer notice to the affected customer.", "unsupported-claim"],
-    ["x9", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Any Jira user can release a held lot on their own.", "unsupported-claim"],
+    ["x8", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Containment automatically sends the customer notice to the affected customer.", "guarded-sentence"],
+    ["x9", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Any Jira user can release a held lot on their own.", "guarded-sentence"],
     ["x10", "docs/validation/live-receipts.md", "| 5 s |", "| 6 s |", "number/count"],
     ["x11", "docs/release/judge-guide.md", "staging candidate 7, 19 Dec 2026; measured on staging", "staging candidate 8, 19 Dec 2026; measured on staging", "number/count"],
     ["x13", "docs/validation/live-receipts.md", "| R7-warm-panel-load | candidate 7 |", "| R7-warm-panel-load | candidate 8 |", "key-claims"],
-    ["x15", "docs/release/judge-guide.md", "The Self-test row is not an access diagnosis", "The Self-test row is an access diagnosis", "unsupported-claim"],
-    ["s1", "forge/test/recovery-fuzz.test.ts", "const SEQUENCE_COUNT = 300;", "const SEQUENCE_COUNT = 301;", "number/count"],
+    ["x15", "docs/release/judge-guide.md", "The Self-test row is not an access diagnosis", "The Self-test row is an access diagnosis", "guarded-sentence"],
+    ["s1", "forge/test/recovery-fuzz-seed.ts", "export const SEQUENCE_COUNT = 300;", "export const SEQUENCE_COUNT = 301;", "number/count"],
     ["s2", "forge/ui/src/App.tsx", "const PANEL_RETRY_DELAYS = [2000, 4000, 8000] as const;", "const PANEL_RETRY_DELAYS = [2000, 5000, 8000] as const;", "number/count"],
     ["s3", "docs/validation/swap-lifecycle.md", "| Human holders refused self-approval on non-preset exchanges | 150 |", "| Human holders refused self-approval on non-preset exchanges | 149 |", "lifecycle-evidence"],
     ["s5", "forge/test/error-surface.test.ts", "    sql: 56,", "    sql: 57,", "number/count"],
     ["s7", "forge/ui/src/graph.ts", "export const GRAPH_ITEMS = 200;", "export const GRAPH_ITEMS = 100;", "number/count"],
+    ["n1", "docs/release/devpost-draft.md", "It compares the two readings without saving anything or requiring workflow configuration.", "It compares the two readings without saving anything or requiring workflow configuration. Containment emails the drafted customer notice to the affected customer automatically.", "guarded-sentence"],
+    ["n2", "docs/release/judge-guide-final.md", "both run in memory before setup.", "both run in memory before setup. Any Jira user can then release a held lot on their own.", "guarded-sentence"],
+    ["n3", "docs/release/devpost-draft.md", "so agreement with the engine shows internal consistency, not independent validation.", "so agreement with the engine is independent validation.", "guarded-sentence"],
+    ["n4", "docs/release/recording-sequence.md", "`71 measurements, 65 in scope.`, `Saved policy, Step change:`, `49 still conforms`", "`72 measurements, 66 in scope.`, `Saved policy, Step change:`, `48 still conforms`", "number/count"],
+    ["n5", "docs/validation/swap-experiment.md", "**151 pairs preserving the verdict totals, 52 changing", "**153 pairs preserving the verdict totals, 54 changing", "number/count"],
+    ["n15", "docs/release/judge-guide-final.md", "`Look-back: REF-100G`, 71 measurements", "`Look-back: REF-100G`, seventy-two measurements", "number/count"],
+    ["n16", "docs/release/judge-guide.md", "## If you see X, do Y", "## If you see X, do something", "guarded-sentence"],
+    ["n6", "forge/test/containment.test.ts", "  assert.equal(view.approved, true);\n  assert.equal(view.gate, \"approved\");\n  assert.equal(await f.release(), true);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "  assert.ok(view);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "key-claims"],
+    ["n7", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 56,", "  if (false) assert.deepEqual(w.counts(), {\n    sql: 56,", "key-claims"],
+    ["n8", "forge/test/error-surface.test.ts", "    jira: 30,", "    jira: 31,", "key-claims"],
+    ["n9", "forge/test/error-surface.test.ts", "    appJira: 15,", "    appJira: 16,", "key-claims"],
+    ["n11", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async (t) => {\n  t.skip(\"flaky\");\n  return;", "key-claims"],
+    ["n12", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", { skip: \"pending re-check\" }, async", "key-claims"],
+    ["n14", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "/* test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "key-claims"],
   ];
   for (const [id, file, from, to, expectedKind] of mutations) {
     const original = read(file);
     assert.equal(original.split(from).length - 1, 1, `mutation ${id} target text occurs once in ${file}`);
     const mutated = original.replace(from, to);
     assert.notEqual(mutated, original, `mutation ${id} changes ${file}`);
-    const result = verifyAll({ overlays: new Map([[file, mutated]]) });
+    const result = id === "s5"
+      ? verifyWithDiskMutation(file, mutated)
+      : verifyAll({ overlays: new Map([[file, mutated]]) });
     assert.equal(result.ok, false, `mutation ${id} must stay red`);
     assert.ok(
       result.violations.some((violation) => violation.kind === expectedKind),
       `mutation ${id} reports ${expectedKind}: ${result.violations.map((violation) => violation.kind).join(", ")}`,
     );
   }
+});
+
+test("planned judge-facing edits stay green", () => {
+  const cases = [
+    ["devpost video line at the end", "docs/release/devpost-draft.md", "The [release checklist](checklist.md) tracks the 28-point audit.", "The [release checklist](checklist.md) tracks the 28-point audit.\n\nWatch the demo video above for the full walkthrough."],
+    ["judge-guide troubleshooting tweak", "docs/release/judge-guide.md", "| Forge SQL is preparing on first open and is rate limited. | Wait; no click is needed.", "| Forge SQL is preparing on first open and is rate limited. | Wait; no click is needed yet."],
+    ["judge-guide-final quickstart tweak", "docs/release/judge-guide-final.md", "both run in memory before setup.", "both run in memory before any setup."],
+    ["devpost opening tweak", "docs/release/devpost-draft.md", "The lab corrected two readings.", "The lab later corrected two readings."],
+  ];
+  for (const [name, file, from, to] of cases) {
+    const original = read(file);
+    assert.equal(original.split(from).length - 1, 1, `${name} target text occurs once in ${file}`);
+    const result = verifyAll({ overlays: new Map([[file, original.replace(from, to)]]) });
+    assert.deepEqual(
+      result.violations,
+      [],
+      `${name} must stay green: ${result.violations.map((violation) => `${violation.source}:${violation.line ?? ""}: ${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+});
+
+test("guard and key-claim failures name the file and key to update with one-line instructions", () => {
+  const devpost = read("docs/release/devpost-draft.md");
+  const renamedHeading = verifyAll({
+    overlays: new Map([["docs/release/devpost-draft.md", devpost.replace("## Try the correction", "## Try the correction now")]]),
+  });
+  const headingViolation = renamedHeading.violations.find((violation) => violation.kind === "guarded-sentence");
+  assert.ok(headingViolation, "renamed guard heading is reported");
+  assert.match(headingViolation.message, /scripts\/claim-guard-sentences\.json/);
+  assert.match(headingViolation.message, /"Try the correction"/);
+  assert.match(headingViolation.message, /If intended/);
+
+  const reworded = verifyAll({
+    overlays: new Map([["docs/release/devpost-draft.md", devpost.replace("Containment is a native Forge app for Jira built to catch that change before the release moves.", "Containment is a native Forge app for Jira.")]]),
+  });
+  const sentenceViolation = reworded.violations.find((violation) => violation.kind === "guarded-sentence");
+  assert.ok(sentenceViolation, "reworded claim sentence is reported");
+  assert.match(sentenceViolation.message, /scripts\/claim-guard-sentences\.json/);
+  assert.match(sentenceViolation.message, /"Containment opening"/);
+  assert.match(sentenceViolation.message, /If intended/);
+
+  const keyClaims = read("docs/release/key-claims.md");
+  const rewordedKey = verifyAll({
+    overlays: new Map([["docs/release/key-claims.md", keyClaims.replace("Recovery fuzzing ran 300 randomized local sequences.", "Recovery fuzzing ran 300 seeded local sequences.")]]),
+  });
+  const keyViolation = rewordedKey.violations.find((violation) => violation.kind === "key-claims" && /claim wording for key/.test(violation.message));
+  assert.ok(keyViolation, "reworded key claim is reported");
+  assert.match(keyViolation.message, /KEY_CLAIM_SPECS\["recovery"\]/);
+  assert.match(keyViolation.message, /scripts\/check-claims\.mjs/);
+  assert.match(keyViolation.message, /If intended/);
+});
+
+test("key-claim tests must run and pass: describe.skip and t.skip are rejected by reporter output", () => {
+  const matrix = read("forge/test/permission-matrix.test.ts");
+  const matrixAnchor = 'describe("lot panel actions through real resolvers", () => {';
+  assert.equal(matrix.split(matrixAnchor).length - 1, 1, "describe anchor occurs once");
+  const describeResult = verifyWithDiskMutation(
+    "forge/test/permission-matrix.test.ts",
+    matrix.replace(matrixAnchor, 'describe.skip("lot panel actions through real resolvers", () => {'),
+  );
+  assert.equal(describeResult.ok, false, "describe.skip must be red");
+  assert.ok(
+    describeResult.violations.some((violation) => violation.kind === "key-claims" && /named test did not run to a pass/.test(violation.message)),
+    `describe.skip reports a missing reporter pass: ${describeResult.violations.map((violation) => violation.message).join(" | ")}`,
+  );
+
+  const containment = read("forge/test/containment.test.ts");
+  const fixtureAnchor = "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {";
+  assert.equal(containment.split(fixtureAnchor).length - 1, 1, "fixture hold anchor occurs once");
+  const skipResult = verifyWithDiskMutation(
+    "forge/test/containment.test.ts",
+    containment.replace(fixtureAnchor, "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async (t) => {\n  t.skip(\"flaky\");\n  return;"),
+  );
+  assert.equal(skipResult.ok, false, "t.skip must be red");
+  assert.ok(
+    skipResult.violations.some((violation) => violation.kind === "key-claims" && /named test is skipped/.test(violation.message)),
+    `t.skip reports skipped: ${skipResult.violations.map((violation) => violation.message).join(" | ")}`,
+  );
 });
 
 test("readme lane wording shapes do not create false reds", () => {
@@ -180,6 +285,8 @@ test("readme lane wording shapes do not create false reds", () => {
     "The lifecycle recorded 302 of 302 runs completed; B withdrawals were accepted in 16 of 151 runs and refused in 135 of 151 runs in each action order, or 32 accepted and 270 refused across the 302 runs. The other 150 exchange pairs need a second person.",
     "",
     "Inline `UNLICENSED` and `Transition` are not UI claims.",
+    "",
+    "This is an offline simulation over one fictional cohort; it is not a live Jira result.",
   ].join("\n");
   const result = verifyAll({ overlays: new Map([["docs/release/readme-proposed-changes.md", readme]]) });
   assert.deepEqual(

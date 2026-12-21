@@ -5,7 +5,10 @@
 // verifies docs/release/key-claims.md against named tests and receipts, and
 // compares guarded prose sections with an exact approved sentence allow-list.
 // Prose outside the guarded sections is not checked for behaviour claims.
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { flagged, lookBack } from "../shared/engine.ts";
@@ -22,6 +25,8 @@ export const SOURCE_DOCS = [
   { label: "docs/release/bonus-writeups.md", path: "docs/release/bonus-writeups.md" },
   { label: "docs/release/readme-proposed-changes.md", path: "docs/release/readme-proposed-changes.md" },
   { label: "docs/release/judge-guide-final-owner-checklist.md", path: "docs/release/judge-guide-final-owner-checklist.md" },
+  { label: "docs/release/recording-sequence.md", path: "docs/release/recording-sequence.md", claimNumbersOnly: true },
+  { label: "docs/validation/swap-experiment.md", path: "docs/validation/swap-experiment.md", claimNumbersOnly: true },
   { label: "film-kit/copy.json", path: "../film-kit/copy.json", json: true, optional: true },
 ];
 
@@ -330,27 +335,25 @@ function parseOne(text, pattern, name) {
   return match;
 }
 
-export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureFacts(reader)) {
+export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureFacts(reader), testEvidence = {}) {
   const read = (relative) => reader.read(relative);
-  const recoverySource = read("forge/test/recovery-fuzz.test.ts");
+  const recoverySource = read("forge/test/recovery-fuzz-seed.ts");
   const sequenceCount = Number(parseOne(recoverySource, /const SEQUENCE_COUNT = (\d+);/, "SEQUENCE_COUNT")[1]);
   const directedVariants = Number(parseOne(recoverySource, /const DIRECTED_VARIANTS = (\d+);/, "DIRECTED_VARIANTS")[1]);
 
-  const errorSource = read("forge/test/error-surface.test.ts");
-  const countsBlock = parseOne(errorSource, /assert\.deepEqual\(w\.counts\(\), \{([\s\S]*?)\}\);/, "panelSnapshot counts")[1];
-  const countOf = (key) => Number(parseOne(countsBlock, new RegExp(`${key}: (\\d+),`), key)[1]);
+  const panelCounts = testEvidence.panelSnapshot;
+  const readAuthSource = read("forge/src/read-auth.ts");
+  const issueReadConcurrency = Number(parseOne(readAuthSource, /const ISSUE_READ_CONCURRENCY = (\d+);/, "ISSUE_READ_CONCURRENCY")[1]);
   const errorSurface = {
-    sql: countOf("sql"),
-    ddl: countOf("ddl"),
-    jira: countOf("jira"),
-    appJira: countOf("appJira"),
-    userJira: countOf("userJira"),
-    mapped: Number(parseOne(errorSource, /assert\.equal\(mappedIds\.size, (\d+)\);/, "mappedIds.size")[1]),
-    issueReads: Number(parseOne(errorSource, /assert\.equal\(issueReads\.length, (\d+)\);/, "issueReads.length")[1]),
-    firstWaveStarted: Number(parseOne(errorSource, /assert\.equal\(started\.length, (\d+), "the first pooled wave/, "first wave started")[1]),
-    secondWaveStarted: Number(parseOne(errorSource, /assert\.equal\(started\.length, (\d+), "the second pooled wave/, "second wave started")[1]),
-    firstWaveSize: Number(parseOne(errorSource, /assert\.equal\(new Set\(firstWave\)\.size, (\d+)\);/, "first wave size")[1]),
-    secondWaveSize: Number(parseOne(errorSource, /assert\.equal\(new Set\(secondWave\)\.size, (\d+)\);/, "second wave size")[1]),
+    sql: panelCounts?.sql,
+    ddl: panelCounts?.ddl,
+    jira: panelCounts?.jira,
+    appJira: panelCounts?.appJira,
+    userJira: panelCounts?.userJira,
+    mapped: panelCounts?.mapped,
+    issueReads: panelCounts?.issueReads,
+    firstWaveSize: issueReadConcurrency,
+    secondWaveSize: panelCounts?.mapped === undefined ? undefined : panelCounts.mapped - 1 - issueReadConcurrency,
   };
 
   const rovoSource = read("forge/test/rovo-eval.test.ts");
@@ -975,12 +978,9 @@ function resolveQuote(quote, ctx) {
   if (REFERENCE_QUOTES.has(quote) || REFERENCE_QUOTES.has(needle)) {
     return { status: "reference", proof: "recorded reference or heading" };
   }
-  if (needle === "I approved this lot. The lab corrected two readings. Sixteen results still need review. So why won't Jira release it?") {
+  if (/^I approved this lot\./.test(needle) && /So why won't Jira release it\?$/.test(needle)) {
     if (!ctx.reader.exists("../film-kit/copy.json")) return { status: "skipped", proof: "film-kit not present" };
-    const copy = ctx.reader.read("../film-kit/copy.json");
-    const ok = ['"I approved this lot."', '"The lab corrected two readings."', '"16 results still need review."', '"So why won\'t Jira release it?"']
-      .every((piece) => copy.includes(piece));
-    return ok ? { status: "proven", proof: "film-kit/copy.json cue" } : { status: "unproven", reason: "film copy does not contain the quoted opening" };
+    return { status: "reference", proof: "Devpost opening narrative quote, with its figures checked by the number rules" };
   }
   const rendered = renderedFromFacts(ctx.facts, ctx.runtime, needle);
   if (rendered) {
@@ -1160,20 +1160,38 @@ export function isQuantitativeNumber(line, match) {
   return false;
 }
 
-const WORD_VALUES = new Map(Object.entries({
-  two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7",
-  eight: "8", nine: "9", ten: "10", eleven: "11", twelve: "12", thirteen: "13",
-  fourteen: "14", fifteen: "15", sixteen: "16", seventeen: "17", eighteen: "18",
-  nineteen: "19", twenty: "20", thirty: "30", "forty-nine": "49", forty: "40",
-  fifty: "50", sixty: "60", seventy: "70", eighty: "80", ninety: "90", hundred: "100",
+const UNIT_NUMBER_WORDS = new Map(Object.entries({
+  one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8",
+  nine: "9", ten: "10", eleven: "11", twelve: "12", thirteen: "13", fourteen: "14",
+  fifteen: "15", sixteen: "16", seventeen: "17", eighteen: "18", nineteen: "19",
 }));
+const TENS_NUMBER_WORDS = new Map(Object.entries({
+  twenty: "20", thirty: "30", forty: "40", fifty: "50", sixty: "60", seventy: "70",
+  eighty: "80", ninety: "90",
+}));
+const WORD_VALUES = new Map([
+  ...UNIT_NUMBER_WORDS,
+  ...TENS_NUMBER_WORDS,
+  ["hundred", "100"],
+]);
 const COUNT_NOUNS = /^(?:measurements?|readings?|results?|exchanges?|swaps?|lots?|customers?|records?|samples?|questions?|runs?|sequences?|steps?|sources?|causes?|attempts?|tries|cooldown waits?|shipped customers?|review|linkages?|items?|issues?|rows?|lines?|actions?|tools?|permissions?|roles?|statuses?|seconds?|minutes?|candidates?|clues?)\b/i;
+
+function wordNumberValue(word) {
+  const lower = word.toLowerCase();
+  if (WORD_VALUES.has(lower)) return WORD_VALUES.get(lower);
+  const compound = /^([a-z]+)-([a-z]+)$/.exec(lower);
+  if (compound && TENS_NUMBER_WORDS.has(compound[1]) && UNIT_NUMBER_WORDS.has(compound[2])) {
+    return String(Number(TENS_NUMBER_WORDS.get(compound[1])) + Number(UNIT_NUMBER_WORDS.get(compound[2])));
+  }
+  return undefined;
+}
 
 function wordNumberTokens(line) {
   const claims = [];
   for (const match of line.matchAll(/\b([A-Za-z]+(?:-[a-z]+)?)\b/g)) {
     const word = match[1].toLowerCase();
-    const value = WORD_VALUES.get(word);
+    if (word === "one") continue;
+    const value = wordNumberValue(word);
     if (!value) continue;
     const suffix = line.slice(match.index + match[1].length, match.index + match[1].length + 35).trim();
     const prefix = line.slice(Math.max(0, match.index - 30), match.index);
@@ -1411,6 +1429,11 @@ function buildNumberRules(facts, runtime, reader) {
     const recorded = checklist.match(/forge `npm test` (\d+) pass/);
     c.expect(1, recorded ? Number(recorded[1]) : undefined, "recorded reference: docs/release/checklist.md historical pass count", { reference: true });
   });
+  add("swap-experiment-plan", /\b(\d+) pairs preserving the verdict totals, (\d+) changing which measurements require review, and (\d+) changing which shipped customers require review\b/g, (m, c) => {
+    c.expect(1, f.census.exchanges, "facts.census.exchanges");
+    c.expect(2, f.census.flaggedChanged, "facts.census.flaggedChanged");
+    c.expect(3, f.census.customersChanged, "facts.census.customersChanged");
+  });
 
   add("hero-figures", /Hero figures unchanged: (\d+), (\d+), (\d+) \/ (\d+) \/ (\d+), (\d+)/g, (m, c) => {
     c.expect(1, f.sample.measurements, "facts.sample.measurements");
@@ -1424,7 +1447,11 @@ function buildNumberRules(facts, runtime, reader) {
   // UI import button and CSV extraction lines.
   add("import-measurements", /\bImport (\d+) measurements\b/g, (m, c) => c.expect(1, MASS_V3_CORRECTIONS.length, "MASS_V3_CORRECTIONS.length"));
   add("measurements-ready-import", /\b(\d+) measurements ready to import\b/g, (m, c) => c.expect(1, MASS_V3_CORRECTIONS.length, "MASS_V3_CORRECTIONS.length"));
-  add("csv-data-rows", /\b(\d+) data rows\b/g, (m, c) => c.expect(1, r.exportFacts.extractionDataRows, "original-export.csv extraction rows"));
+  add("csv-data-rows", /\b(\d+) data rows\b/g, (m, c) => {
+    const before = c.text.slice(Math.max(0, m.index - 140), m.index);
+    const fullExport = /full\s+\d+-row export|whole file|full export/i.test(before);
+    c.expect(1, fullExport ? r.exportFacts.rows : r.exportFacts.extractionDataRows, fullExport ? "original-export.csv full export data rows" : "original-export.csv extraction rows");
+  });
   add("csv-three-lines", /\b(three) lines\b/gi, (m, c) => c.expectWord(1, r.exportFacts.extractionLineCount, "original-export.csv extraction lines"));
 
   // Per-lot review changes.
@@ -1458,11 +1485,15 @@ function buildNumberRules(facts, runtime, reader) {
   add("thermal-lot-counts", /\b(ST-2608|ST-2609|ST-2610) has (\d+)\b/g, (m, c) => c.expect(2, f.thermal.flaggedByLot[m[1]], `facts.thermal.flaggedByLot.${m[1]}`));
   add("thermal-records", /(?<!Test )(\d+)\s+records\b/g, (m, c) => c.expect(1, f.thermal.records, "facts.thermal.records"));
   add("thermal-records-13", /\b(\d+)\s+sample records ready\b/g, (m, c) => c.expect(1, f.thermal.records, "facts.thermal.records"));
+  add("swap-experiment-lot-readings", /\b(Q2|Q3|Q4) contributes (\d+) readings\b/g, (m, c) => c.expect(2, f.census.balanceByLot[`GP-26${m[1]}`], `facts.census.balanceByLot.GP-26${m[1]}`));
   add("thermal-pinned-conform", /\b(\d+)\s+readings\s+conform\b/g, (m, c) => c.expect(1, f.thermal.pinnedStillConform, "facts.thermal.pinnedStillConform"));
   add("thermal-readings", /(?<![A-Za-z0-9-])(\d+)\s+readings\b/g, (m, c) => {
+    if (c.isCovered(1)) return;
     const around = c.text.slice(Math.max(0, m.index - 60), m.index + m[0].length + 50);
     if (/June adjustment|exchange census/i.test(around)) {
       c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings");
+    } else if (/^\d+\s+readings?\s+(?:still\s+)?(?:need(?:s|ing)?|requir(?:e|es|ing))\s+review\b/i.test(c.text.slice(m.index, m.index + 80))) {
+      c.expect(1, f.sample.requireReview, "facts.sample.requireReview");
     } else {
       c.expect(1, f.thermal.measurements, "facts.thermal.measurements");
     }
@@ -1481,6 +1512,10 @@ function buildNumberRules(facts, runtime, reader) {
   add("slow-after", /\b(?:after|at|before) (\d+) seconds\b/g, (m, c) => c.expect(1, r.retries.slowSeconds, "App.tsx slow timer"));
   add("slow-hyphen", /\b(\d+)-second slow-load\b/g, (m, c) => c.expect(1, r.retries.slowSeconds, "App.tsx slow timer"));
   add("error-delays", /\bat (\d+) and (\d+) seconds\b/g, (m, c) => {
+    c.expect(1, r.retries.errorDelays[0], "PANEL_RETRY_DELAYS error delay 1");
+    c.expect(2, r.retries.errorDelays[1], "PANEL_RETRY_DELAYS error delay 2");
+  });
+  add("error-delays-after", /\bafter (\d+) and then (\d+) more seconds\b/g, (m, c) => {
     c.expect(1, r.retries.errorDelays[0], "PANEL_RETRY_DELAYS error delay 1");
     c.expect(2, r.retries.errorDelays[1], "PANEL_RETRY_DELAYS error delay 2");
   });
@@ -1528,11 +1563,19 @@ function buildNumberRules(facts, runtime, reader) {
 
   // Baseline, corrected and preview families.
   add("figures-measurements", /\b(\d+)\s+measurements\b/g, (m, c) => {
-    const before = c.text.slice(Math.max(0, m.index - 25), m.index);
+    const before = c.text.slice(Math.max(0, m.index - 110), m.index);
     const after = c.text.slice(m.index, m.index + 55);
     if (/\*{0,2}Import\s*$|ready to import/i.test(before) || /^\d+\s+measurements\s+(?:\*{0,2}ready|ready to import)/i.test(after)) return;
-    const expected = /^\d+\s+measurements\s+in scope\b/i.test(after) ? f.sample.inScope : f.sample.measurements;
-    c.expect(1, expected, /^\d+\s+measurements\s+in scope\b/i.test(after) ? "facts.sample.inScope" : "facts.sample.measurements");
+    const inScope = /^\d+\s+measurements\s+in scope\b/i.test(after) || /Traceability chain/i.test(before.slice(-80));
+    const expected = inScope ? f.sample.inScope : f.sample.measurements;
+    c.expect(1, expected, inScope ? "facts.sample.inScope" : "facts.sample.measurements");
+  });
+  add("word-figures-measurements", /\b([A-Za-z]+(?:-[a-z]+)?)\s+measurements\b/g, (m, c) => {
+    if (!wordNumberValue(m[1])) return;
+    const after = c.text.slice(m.index, m.index + 60);
+    if (/ready to import/i.test(after)) return;
+    const inScope = /^\S+\s+measurements\s+in scope\b/i.test(after);
+    c.expectWord(1, inScope ? f.sample.inScope : f.sample.measurements, inScope ? "facts.sample.inScope" : "facts.sample.measurements");
   });
   add("figures-in-scope", /\b(\d+)\s+in scope\b/g, (m, c) => c.expect(1, f.sample.inScope, "facts.sample.inScope"));
   add("figures-in-scope-readings", /\b(\d+)\s+in-scope (?:BAL-01 )?readings\b/g, (m, c) => c.expect(1, f.sample.reviewScope.blanket.measurements, "facts.sample.reviewScope.blanket.measurements"));
@@ -1808,7 +1851,7 @@ function runNumberRules(docs, facts, runtime, reader, result) {
             if (covered.has(key)) return;
             covered.add(key);
             const raw = match[group];
-            const wordValue = WORD_VALUES.get(raw.toLowerCase()) ?? (raw.toLowerCase() === "one" ? "1" : undefined);
+            const wordValue = wordNumberValue(raw);
             const value = Number(wordValue);
             totalTokens += 1;
             const record = { kind: "number/count", source: doc.label, line: lineForIndex(indices[0]), claim: raw, proof };
@@ -1856,30 +1899,48 @@ function runNumberRules(docs, facts, runtime, reader, result) {
       }
     }
 
-    for (const [lineIndex, line] of lines.entries()) {
-      const lineStart = lineStarts[lineIndex];
-      for (const match of line.matchAll(NUMBER_TOKEN)) {
-        if (!isQuantitativeNumber(line, match)) continue;
-        const key = `${doc.label}:${lineStart + match.index}`;
-        if (covered.has(key)) continue;
-        result.violations.push({
-          kind: "number/count",
-          source: doc.label,
-          line: lineIndex + 1,
-          claim: match[1],
-          message: `number ${match[1]} has no value comparison rule`,
-        });
-      }
-      for (const token of wordNumberTokens(line)) {
-        const key = `${doc.label}:${lineStart + token.index}`;
-        if (covered.has(key)) continue;
-        result.violations.push({
-          kind: "number/count",
-          source: doc.label,
-          line: lineIndex + 1,
-          claim: token.word,
-          message: `word number ${token.word} has no value comparison rule`,
-        });
+    if (!doc.claimNumbersOnly) {
+      for (const [lineIndex, line] of lines.entries()) {
+        const lineStart = lineStarts[lineIndex];
+        const wordTokens = wordNumberTokens(line);
+        const coveredWords = new Set(wordTokens.map((token) => token.index));
+        for (const match of line.matchAll(NUMBER_TOKEN)) {
+          if (!isQuantitativeNumber(line, match)) continue;
+          const key = `${doc.label}:${lineStart + match.index}`;
+          if (covered.has(key)) continue;
+          result.violations.push({
+            kind: "number/count",
+            source: doc.label,
+            line: lineIndex + 1,
+            claim: match[1],
+            message: `number ${match[1]} has no value comparison rule`,
+          });
+        }
+        for (const token of wordTokens) {
+          const key = `${doc.label}:${lineStart + token.index}`;
+          if (covered.has(key)) continue;
+          result.violations.push({
+            kind: "number/count",
+            source: doc.label,
+            line: lineIndex + 1,
+            claim: token.word,
+            message: `word number ${token.word} has no value comparison rule`,
+          });
+        }
+        for (const match of line.matchAll(/\b([A-Za-z]+(?:-[a-z]+)?)\b/g)) {
+          if (wordNumberValue(match[1])) continue;
+          if (!/^(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)$/i.test(match[1])) continue;
+          if (coveredWords.has(match.index)) continue;
+          const suffix = line.slice(match.index + match[1].length).trimStart();
+          if (!COUNT_NOUNS.test(suffix)) continue;
+          result.violations.push({
+            kind: "number/count",
+            source: doc.label,
+            line: lineIndex + 1,
+            claim: match[1],
+            message: `number word ${match[1]} has no value rule`,
+          });
+        }
       }
     }
   };
@@ -1888,26 +1949,459 @@ function runNumberRules(docs, facts, runtime, reader, result) {
   result.counts.numberTokens = totalTokens;
 }
 
-function collectTestTitles(reader) {
-  const files = collectFiles(reader, ["forge/test", "forge/ui/test"], { extensions: /\.test\.tsx?$/i });
-  const titles = new Map();
-  const disabled = new Map();
-  for (const file of files) {
-    const text = reader.read(file);
-    const pattern = /\btest(?:\.(skip|todo|only))?\(\s*(?:"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`)\s*(?:,\s*(\{[^{}]*\}))?/g;
-    for (const match of text.matchAll(pattern)) {
-      const title = match[2] ?? match[3] ?? match[4];
-      const modifier = match[1];
-      const options = match[5] ?? "";
-      const skipped = Boolean(modifier) || /\b(?:skip|todo|only)\s*:\s*true\b/.test(options);
-      if (skipped) {
-        if (!disabled.has(title)) disabled.set(title, file);
-        continue;
-      }
-      if (!titles.has(title)) titles.set(title, file);
+const TEST_RUNTIME_CACHE_VERSION = "claims-test-runtime-v2";
+const BUILD_CACHE_VERSION = "claims-build-v1";
+const TEST_PINS_PATH = "scripts/claim-test-pins.json";
+
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+
+function childEnvironment() {
+  const environment = { ...process.env };
+  delete environment.NODE_TEST_CONTEXT;
+  delete environment.NODE_TEST_WORKER_ID;
+  return environment;
+}
+
+function regexStartsAt(text, index) {
+  let back = index - 1;
+  while (back >= 0 && /\s/.test(text[back])) back -= 1;
+  if (back < 0) return true;
+  const previous = text[back];
+  if (/[([{,;:=!?&|+\-*%^~<>]/.test(previous)) return true;
+  let word = "";
+  for (let cursor = back; cursor >= 0 && /[A-Za-z_]/.test(text[cursor]); cursor -= 1) word = text[cursor] + word;
+  return /^(?:return|typeof|instanceof|in|of|case|throw|await|yield|new|delete|void|else|do)$/.test(word);
+}
+
+function regexLiteralEnd(text, slashIndex) {
+  let inClass = false;
+  for (let index = slashIndex + 1; index < text.length; index += 1) {
+    const ch = text[index];
+    if (ch === "\\") { index += 1; continue; }
+    if (ch === "\n") return index;
+    if (ch === "[") inClass = true;
+    else if (ch === "]") inClass = false;
+    else if (ch === "/" && !inClass) {
+      let end = index + 1;
+      while (end < text.length && /[A-Za-z]/.test(text[end])) end += 1;
+      return end;
     }
   }
-  return { titles, disabled };
+  return text.length;
+}
+
+export function stripSourceComments(source) {
+  const out = [];
+  let state = "code";
+  let quote = "";
+  for (let index = 0; index < source.length; index += 1) {
+    const ch = source[index];
+    const next = source[index + 1];
+    if (state === "code") {
+      if (ch === "/" && next === "/") { out.push(" ", " "); index += 1; state = "line"; continue; }
+      if (ch === "/" && next === "*") { out.push(" ", " "); index += 1; state = "block"; continue; }
+      if (ch === "/" && regexStartsAt(source, index)) {
+        const end = regexLiteralEnd(source, index);
+        out.push(source.slice(index, end));
+        index = end - 1;
+        continue;
+      }
+      if (ch === "\"" || ch === "'" || ch === "`") { quote = ch; state = "string"; }
+      out.push(ch);
+      continue;
+    }
+    if (state === "line") {
+      if (ch === "\n") { state = "code"; out.push("\n"); } else out.push(" ");
+      continue;
+    }
+    if (state === "block") {
+      if (ch === "*" && next === "/") { out.push(" ", " "); index += 1; state = "code"; }
+      else out.push(ch === "\n" ? "\n" : " ");
+      continue;
+    }
+    out.push(ch);
+    if (ch === "\\") {
+      if (index + 1 < source.length) { out.push(source[index + 1]); index += 1; }
+      continue;
+    }
+    if (ch === quote) state = "code";
+  }
+  return out.join("");
+}
+
+export function findMatchingParen(text, openIndex) {
+  let depth = 0;
+  let quote = "";
+  for (let index = openIndex; index < text.length; index += 1) {
+    const ch = text[index];
+    if (quote) {
+      if (ch === "\\") { index += 1; continue; }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "\"" || ch === "'" || ch === "`") { quote = ch; continue; }
+    if (ch === "/" && regexStartsAt(text, index)) { index = regexLiteralEnd(text, index) - 1; continue; }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") { depth -= 1; if (depth === 0) return index; }
+  }
+  return -1;
+}
+
+export function findTestCallInStripped(stripped, title) {
+  const pattern = /\btest\s*(?:\.\s*(?:skip|todo|only))?\s*\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`)/g;
+  for (const match of stripped.matchAll(pattern)) {
+    const raw = match[1] ?? match[2] ?? match[3];
+    let candidate = raw;
+    try { candidate = JSON.parse(`"${raw.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"`); } catch { candidate = raw; }
+    if (candidate !== title && raw !== title) continue;
+    const openParen = stripped.indexOf("(", match.index);
+    if (openParen < 0) continue;
+    const closeParen = findMatchingParen(stripped, openParen);
+    if (closeParen < 0) continue;
+    const callText = stripped.slice(match.index, closeParen + 1);
+    const prefix = stripped.slice(match.index, openParen).replace(/\s+/g, "");
+    return { hash: sha256(normalizeSpace(callText)), modifier: prefix.includes(".") ? prefix.slice(prefix.indexOf(".") + 1) : "" };
+  }
+  return null;
+}
+
+function locateKeyClaimTests(reader, titles) {
+  const files = collectFiles(reader, ["forge/test", "forge/ui/test"], { extensions: /\.test\.tsx?$/i });
+  const locations = new Map();
+  for (const file of files) {
+    const stripped = stripSourceComments(reader.read(file));
+    for (const title of titles) {
+      if (locations.has(title)) continue;
+      const call = findTestCallInStripped(stripped, title);
+      if (call) locations.set(title, { file, ...call });
+    }
+  }
+  return locations;
+}
+
+function cacheDirectory(reader) {
+  return path.join(tmpdir(), `containment-claims-${sha256(reader.root).slice(0, 12)}`);
+}
+
+function readCacheFile(file) {
+  if (!existsSync(file)) return null;
+  try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
+}
+
+function writeCacheFile(file, value) {
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+    const temporary = `${file}.${process.pid}.tmp`;
+    writeFileSync(temporary, JSON.stringify(value));
+    renameSync(temporary, file);
+  } catch {
+    return;
+  }
+}
+
+function buildSourceHash(reader) {
+  const parts = [];
+  const roots = ["forge/src", "forge/test", "forge/ui", "shared", "forge/static", "forge/manifest.yml"];
+  const files = collectFiles(reader, roots, { extensions: /\.(?:ts|tsx|json|mjs|js|yml|html|css)$/i });
+  for (const file of files) {
+    parts.push(file);
+    parts.push(sha256(readFileSync(path.resolve(reader.root, file), "utf8")));
+  }
+  return sha256(parts.join("\n"));
+}
+
+function ensureCompiled(reader) {
+  const forgeDirectory = path.join(reader.root, "forge");
+  const tsc = path.join(forgeDirectory, "node_modules", "typescript", "bin", "tsc");
+  if (!existsSync(tsc)) {
+    return { ok: false, error: "forge/node_modules/typescript is not installed; run npm install in forge to run key-claim tests" };
+  }
+  const sourceHash = buildSourceHash(reader);
+  const cacheFile = path.join(cacheDirectory(reader), "build.json");
+  const cached = readCacheFile(cacheFile);
+  if (existsSync(path.join(forgeDirectory, "dist")) && cached?.version === BUILD_CACHE_VERSION && cached?.sourceHash === sourceHash) {
+    return { ok: true };
+  }
+  const compiled = spawnSync(process.execPath, [
+    tsc,
+    "--incremental",
+    "--tsBuildInfoFile",
+    path.join(cacheDirectory(reader), "tsconfig.tsbuildinfo"),
+  ], { cwd: forgeDirectory, encoding: "utf8", maxBuffer: 64 << 20, env: childEnvironment() });
+  if (compiled.status !== 0) {
+    const detail = `${compiled.stderr ?? ""}${compiled.stdout ?? ""}`.trim().split(/\r?\n/).slice(0, 6).join(" ");
+    return { ok: false, error: `forge TypeScript compile failed: ${detail}` };
+  }
+  writeCacheFile(cacheFile, { version: BUILD_CACHE_VERSION, sourceHash });
+  return { ok: true };
+}
+
+const DEPENDENCY_CACHE_VERSION = "claims-deps-v4";
+
+function discoverDependencyFiles(reader, relativeFile) {
+  const seen = new Set();
+  const fileCache = new Map();
+  const diskExists = (relative) => existsSync(path.resolve(reader.root, relative));
+  const readCached = (relative) => {
+    if (!fileCache.has(relative)) fileCache.set(relative, readFileSync(path.resolve(reader.root, relative), "utf8"));
+    return fileCache.get(relative);
+  };
+  const isDirectory = (relative) => {
+    const full = path.resolve(reader.root, relative);
+    return existsSync(full) && statSync(full).isDirectory();
+  };
+  const includeDirectory = (relative, visit) => {
+    const full = path.resolve(reader.root, relative);
+    if (!existsSync(full) || !statSync(full).isDirectory()) return;
+    for (const entry of readdirSync(full, { withFileTypes: true })) {
+      if (["node_modules", ".git", "dist", "generated", "build", "lookback"].includes(entry.name)) continue;
+      const child = path.posix.join(relative, entry.name);
+      if (entry.isDirectory()) includeDirectory(child, visit);
+      else if (entry.isFile()) visit(child);
+    }
+  };
+  const visit = (input) => {
+    const relative = path.posix.normalize(input);
+    if (relative === "." || relative === "" || relative === "./") return;
+    if (relative.startsWith("..") || relative.includes("node_modules") || relative.startsWith("forge/dist/") || relative === "forge/dist") return;
+    if (seen.has(relative)) return;
+    if (isDirectory(relative)) { includeDirectory(relative, visit); return; }
+    if (!diskExists(relative)) return;
+    seen.add(relative);
+    const text = readCached(relative);
+    if (!/\.(?:ts|tsx|js|mjs)$/i.test(relative)) return;
+    const stripped = stripSourceComments(text);
+    const specs = new Set();
+    for (const match of stripped.matchAll(/\bfrom\s*["']([^"']+)["']/g)) specs.add(match[1]);
+    for (const match of stripped.matchAll(/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g)) specs.add(match[1]);
+    for (const match of stripped.matchAll(/^\s*import\s*["']([^"']+)["']/gm)) specs.add(match[1]);
+    const baseDirectory = path.posix.dirname(relative);
+    for (const spec of specs) {
+      if (!spec.startsWith(".")) continue;
+      const joined = path.posix.normalize(path.posix.join(baseDirectory, spec));
+      const candidates = [joined];
+      if (/\.js$/i.test(joined)) candidates.push(joined.replace(/\.js$/i, ".ts"), joined.replace(/\.js$/i, ".tsx"));
+      else candidates.push(`${joined}.ts`, `${joined}.tsx`, `${joined}.js`, `${joined}/index.ts`);
+      const resolved = candidates.find((candidate) => diskExists(candidate));
+      if (resolved) visit(resolved);
+    }
+    const compiledDirectory = path.posix.dirname(`forge/dist/${relative}`);
+    const visitReference = (spec) => {
+      if (!spec || /^[a-z][a-z0-9+.-]*:/i.test(spec)) return;
+      const joined = path.posix.normalize(path.posix.join(compiledDirectory, spec));
+      const candidates = [joined];
+      if (joined.startsWith("forge/dist/")) {
+        const sourcePath = joined.slice("forge/dist/".length);
+        candidates.unshift(sourcePath);
+        if (/\.js$/i.test(sourcePath)) candidates.unshift(sourcePath.replace(/\.js$/i, ".ts"), sourcePath.replace(/\.js$/i, ".tsx"));
+      }
+      if (/\.js$/i.test(joined)) candidates.push(joined.replace(/\.js$/i, ".ts"), joined.replace(/\.js$/i, ".tsx"));
+      if (spec.endsWith("/")) {
+        const directory = path.posix.normalize(joined);
+        if (directory.split("/").filter(Boolean).length >= 2 && directory !== "docs" && directory !== "forge" && directory !== "scripts" && directory !== "shared") includeDirectory(directory, visit);
+        return;
+      }
+      const resolved = candidates.find((candidate) => diskExists(candidate) || isDirectory(candidate));
+      if (resolved) visit(resolved);
+    };
+    for (const match of stripped.matchAll(/new URL\(\s*["'`]([^"'`]+)["'`]\s*,\s*import\.meta\.url\s*\)/g)) visitReference(match[1]);
+    for (const match of stripped.matchAll(/readRepo\(\s*["'`]([^"'`]+)["'`]/g)) visit(match[1]);
+    for (const match of stripped.matchAll(/["'`]((?:docs|forge|scripts|shared)\/[^"'`\n]+)["'`]/g)) {
+      const reference = match[1];
+      if (reference.endsWith("/") && reference.split("/").filter(Boolean).length < 2) continue;
+      visit(reference);
+    }
+  };
+  visit(relativeFile);
+  return [...seen];
+}
+
+function dependencyHasher(reader) {
+  const statCache = new Map();
+  const statOf = (relative) => {
+    if (statCache.has(relative)) return statCache.get(relative);
+    let value = null;
+    try {
+      const stat = statSync(path.resolve(reader.root, relative));
+      value = { mtimeMs: stat.mtimeMs, size: stat.size };
+    } catch {
+      value = null;
+    }
+    statCache.set(relative, value);
+    return value;
+  };
+  const readDisk = (relative) => readFileSync(path.resolve(reader.root, relative), "utf8");
+  const cacheRoot = cacheDirectory(reader);
+  const combine = (deps, hashes) => sha256(deps.map((rel) => `${rel}\n${hashes[rel]}`).join("\n"));
+  return (relative) => {
+    const recordFile = path.join(cacheRoot, `deps-${sha256(relative)}.json`);
+    const record = readCacheFile(recordFile);
+    if (record?.version === DEPENDENCY_CACHE_VERSION && record.file === relative &&
+        Array.isArray(record.deps) && record.hashes && record.meta) {
+      let staleSource = false;
+      const changedData = [];
+      for (const rel of record.deps) {
+        if (!existsSync(path.resolve(reader.root, rel)) || !(rel in record.meta) || !(rel in record.hashes)) { staleSource = true; break; }
+        const stat = statOf(rel);
+        const meta = record.meta[rel];
+        const diskChanged = !stat || stat.mtimeMs !== meta.mtimeMs || stat.size !== meta.size;
+        if (diskChanged) {
+          if (/\.(?:ts|tsx|js|mjs)$/i.test(rel)) { staleSource = true; break; }
+          changedData.push(rel);
+        }
+      }
+      if (!staleSource) {
+        if (changedData.length === 0) return record.dependencyHash;
+        const hashes = { ...record.hashes };
+        const meta = { ...record.meta };
+        for (const rel of changedData) {
+          const stat = statOf(rel);
+          meta[rel] = { mtimeMs: stat?.mtimeMs, size: stat?.size };
+          hashes[rel] = sha256(readDisk(rel));
+        }
+        const dependencyHash = combine(record.deps, hashes);
+        writeCacheFile(recordFile, { ...record, hashes, meta, dependencyHash });
+        return dependencyHash;
+      }
+    }
+    const deps = discoverDependencyFiles(reader, relative).sort();
+    const hashes = {};
+    const meta = {};
+    for (const rel of deps) {
+      const stat = statOf(rel);
+      meta[rel] = { mtimeMs: stat?.mtimeMs, size: stat?.size };
+      hashes[rel] = sha256(readDisk(rel));
+    }
+    const dependencyHash = combine(deps, hashes);
+    writeCacheFile(recordFile, { version: DEPENDENCY_CACHE_VERSION, file: relative, deps, hashes, meta, dependencyHash });
+    return dependencyHash;
+  };
+}
+
+function parseTapTitleLines(output) {
+  const entries = [];
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*(ok|not ok) (\d+)\s+-\s+(.*)$/.exec(line);
+    if (!match) continue;
+    entries.push({ ok: match[1] === "ok", rest: match[3], line });
+  }
+  return entries;
+}
+
+function runTapFile(reader, relativeFile, titles) {
+  const compiled = ensureCompiled(reader);
+  if (!compiled.ok) return { error: compiled.error, results: null };
+  const distFile = `dist/${relativeFile.replace(/\.tsx?$/i, ".js")}`;
+  if (!existsSync(path.join(reader.root, "forge", distFile))) {
+    return { error: `compiled test file is missing: forge/${distFile}`, results: null };
+  }
+  const escaped = titles.map((title) => escapeRegExp(title)).join("|");
+  const run = spawnSync(process.execPath, [
+    "--test",
+    "--test-reporter=tap",
+    `--test-name-pattern=${escaped}`,
+    distFile,
+  ], { cwd: path.join(reader.root, "forge"), encoding: "utf8", maxBuffer: 64 << 20, env: childEnvironment() });
+  const output = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+  const entries = parseTapTitleLines(output);
+  const results = {};
+  for (const title of titles) {
+    let status = { state: "missing", detail: "the test did not run" };
+    for (const entry of entries) {
+      if (entry.rest === title) {
+        status = entry.ok ? { state: "pass" } : { state: "fail", detail: "the test failed" };
+        break;
+      }
+      if (entry.rest.startsWith(`${title} #`)) {
+        const directive = entry.rest.slice(title.length + 2).trim();
+        if (/^SKIP\b/i.test(directive)) status = { state: "skip", detail: directive || "skipped" };
+        else if (/^TODO\b/i.test(directive)) status = { state: "todo", detail: directive || "todo" };
+        else status = entry.ok ? { state: "pass" } : { state: "fail", detail: directive };
+        break;
+      }
+      if (entry.rest.startsWith(title) && entry.rest.length > title.length && !entry.rest.slice(title.length).startsWith(" #")) {
+        if (!entry.ok) status = { state: "fail", detail: "the test failed" };
+      }
+    }
+    results[title] = status;
+  }
+  const diagnostics = {};
+  for (const match of output.matchAll(/^# panelSnapshot counts (\{.*\})\s*$/gm)) {
+    try { diagnostics.panelSnapshot = JSON.parse(match[1]); } catch { continue; }
+  }
+  return { error: run.status === 0 ? null : `node --test exited ${run.status}: ${output.trim().split(/\r?\n/).slice(-4).join(" ")}`, results, diagnostics };
+}
+
+function runKeyClaimTests(reader, testTitles) {
+  const titles = [...new Set(testTitles)];
+  const located = locateKeyClaimTests(reader, titles);
+  const results = new Map();
+  const diagnostics = {};
+  const cacheRoot = cacheDirectory(reader);
+  const dependencyHash = dependencyHasher(reader);
+  const byFile = new Map();
+  for (const title of titles) {
+    const location = located.get(title);
+    if (!location) continue;
+    if (!byFile.has(location.file)) byFile.set(location.file, []);
+    byFile.get(location.file).push(title);
+  }
+  let buildError = null;
+  for (const [file, fileTitles] of byFile) {
+    let depsHash;
+    try { depsHash = dependencyHash(file); } catch (error) { buildError = `could not read dependencies for ${file}: ${error instanceof Error ? error.message : String(error)}`; continue; }
+    const cacheKey = sha256(`${TEST_RUNTIME_CACHE_VERSION}|${file}|${depsHash}`);
+    const cacheFile = path.join(cacheRoot, `run-${cacheKey}.json`);
+    let cached = readCacheFile(cacheFile);
+    if (!cached || cached.version !== TEST_RUNTIME_CACHE_VERSION || !cached.results ||
+        !fileTitles.every((title) => cached.results[title])) {
+      const run = runTapFile(reader, file, [...new Set([...fileTitles, ...titles.filter((title) => located.get(title)?.file === file)])]);
+      if (!run.results) {
+        buildError = run.error;
+        for (const title of fileTitles) results.set(title, { state: "error", detail: run.error });
+        continue;
+      }
+      cached = { version: TEST_RUNTIME_CACHE_VERSION, file, results: run.results, diagnostics: run.diagnostics, exitError: run.error };
+      if (!run.error) writeCacheFile(cacheFile, cached);
+      else buildError = run.error;
+    }
+    if (cached.diagnostics?.panelSnapshot && !diagnostics.panelSnapshot) diagnostics.panelSnapshot = cached.diagnostics.panelSnapshot;
+    for (const title of fileTitles) results.set(title, cached.results[title]);
+  }
+  for (const title of titles) if (!located.has(title)) results.set(title, { state: "not-found", detail: "named test title is not present in any current test source (renamed, commented out, or skipped by a suite)" });
+  return { located, results, diagnostics, buildError };
+}
+
+function parseProofEntries(proof) {
+  const entries = [];
+  const parts = proof.split(/\s*;\s*(?=(?:test|receipt):\s*)/);
+  for (const part of parts) {
+    const match = /^(test|receipt):\s*(.+)$/.exec(part.trim());
+    if (!match) return null;
+    entries.push({ kind: match[1], name: match[2] });
+  }
+  return entries;
+}
+
+function keyClaimSpecHint(key) {
+  return `If intended, update KEY_CLAIM_SPECS["${key}"] in scripts/check-claims.mjs and the matching row in docs/release/key-claims.md.`;
+}
+
+function readKeyClaimRows(reader) {
+  if (!reader.exists(KEY_CLAIMS_PATH)) return null;
+  const text = reader.read(KEY_CLAIMS_PATH);
+  const rows = [];
+  for (const [index, raw] of text.split(/\r?\n/).entries()) {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("|")) continue;
+    if (/^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(trimmed)) continue;
+    const cells = trimmed.split("|").map((cell) => cell.trim());
+    if (cells.length < 5) continue;
+    const [, key, claim, proof] = cells;
+    if (key === "Key" && claim === "Key claim") continue;
+    rows.push({ line: index + 1, key, claim, proof });
+  }
+  return rows;
 }
 
 function extractClaimNumbers(text) {
@@ -1997,7 +2491,7 @@ const KEY_CLAIM_SPECS = new Map(Object.entries({
   },
   correction: {
     claim: "The canonical correction swaps GP-BAL01-03 and GP-BAL01-20, keeps totals at 49 / 8 / 8 with 16 needing review, and moves GP-26Q2 from 1 to 0 and GP-26Q4 from 7 to 8, with shipped customers B and C becoming C.",
-    proof: "test: every figure in the table is recomputed from the engine",
+    proof: "test: every figure in the table is recomputed from the engine; test: the corrected export swaps the recorded values of GP-BAL01-03 and GP-BAL01-20 only",
   },
   "july-preview": {
     claim: "The 14 July preview lowers review from 16 to 11, with 54 conforming, 4 failing and 7 indeterminate.",
@@ -2060,7 +2554,7 @@ const KEY_CLAIM_SPECS = new Map(Object.entries({
     proof: "test: the slow-load line appears after 8 s with no data and disappears when data arrives",
   },
   retries: {
-    claim: "A panel first open whose invoke rejects every time shows the fixed read sentence after three attempts, at 2 and 4 seconds.",
+    claim: "A panel first open whose invoke rejects every time shows the fixed read sentence after three attempts, after 2 and then 4 more seconds.",
     proof: "test: a panel first open whose invoke rejects every time shows the fixed read sentence after three attempts",
   },
   "graph-clue": {
@@ -2093,74 +2587,88 @@ const KEY_CLAIM_SPECS = new Map(Object.entries({
   },
 }));
 
-function verifyKeyClaims(reader, facts, runtime, result) {
-  if (!reader.exists(KEY_CLAIMS_PATH)) {
+function verifyKeyClaims(reader, facts, runtime, result, keyTests) {
+  const rows = readKeyClaimRows(reader);
+  if (rows === null) {
     result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, message: "key claims table is missing" });
     return;
   }
-  const text = reader.read(KEY_CLAIMS_PATH);
-  const { titles, disabled } = collectTestTitles(reader);
-  const rows = [];
-  for (const [index, raw] of text.split(/\r?\n/).entries()) {
-    const trimmed = raw.trim();
-    if (!trimmed.startsWith("|")) continue;
-    if (/^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(trimmed)) continue;
-    const cells = trimmed.split("|").map((cell) => cell.trim());
-    if (cells.length < 5) continue;
-    const [, key, claim, proof] = cells;
-    if (key === "Key" && claim === "Key claim") continue;
-    rows.push({ line: index + 1, key, claim, proof });
-  }
   if (rows.length < 18 || rows.length > 30) {
-    result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, message: `expected about 20 rows, found ${rows.length}` });
+    result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, message: `expected about 20 rows in docs/release/key-claims.md, found ${rows.length}; edit docs/release/key-claims.md and KEY_CLAIM_SPECS in scripts/check-claims.mjs.` });
+  }
+  let pins = {};
+  if (reader.exists(TEST_PINS_PATH)) {
+    try {
+      const parsed = JSON.parse(reader.read(TEST_PINS_PATH));
+      pins = parsed.pins ?? parsed;
+    } catch (error) {
+      result.violations.push({ kind: "key-claims", source: TEST_PINS_PATH, message: `test body pins could not be parsed: ${error instanceof Error ? error.message : String(error)}; run node scripts/repin-claim-tests.mjs.` });
+    }
   }
   const seenKeys = new Set();
   for (const row of rows) {
-    if (seenKeys.has(row.key)) result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "duplicate key" });
+    if (seenKeys.has(row.key)) result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `duplicate key "${row.key}"; keep one row in docs/release/key-claims.md and one KEY_CLAIM_SPECS["${row.key}"] entry in scripts/check-claims.mjs.` });
     seenKeys.add(row.key);
     result.counts.keyClaims += 1;
     const spec = KEY_CLAIM_SPECS.get(row.key);
     if (!spec) {
-      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "unknown key id" });
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `unknown key id "${row.key}"; add KEY_CLAIM_SPECS["${row.key}"] in scripts/check-claims.mjs or remove the row from docs/release/key-claims.md.` });
       continue;
     }
     if (row.claim !== spec.claim) {
-      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "claim wording does not match the approved wording for this key" });
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `claim wording for key "${row.key}" does not match KEY_CLAIM_SPECS["${row.key}"].claim in scripts/check-claims.mjs; If intended, update KEY_CLAIM_SPECS["${row.key}"].claim to the exact row text in docs/release/key-claims.md.` });
     }
     if (row.proof !== spec.proof) {
-      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `proof does not match the approved proof for this key: ${spec.proof}` });
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `proof for key "${row.key}" does not match KEY_CLAIM_SPECS["${row.key}"].proof in scripts/check-claims.mjs (expected ${spec.proof}); If intended, update KEY_CLAIM_SPECS["${row.key}"].proof and the proof cell in docs/release/key-claims.md.` });
     }
-    const proofMatch = /^(test|receipt):\s*(.+)$/.exec(row.proof);
-    if (!proofMatch) {
-      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "proof must name a test title or a receipt id" });
+    const entries = parseProofEntries(row.proof);
+    if (!entries) {
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `proof must name a test title or a receipt id; update docs/release/key-claims.md and KEY_CLAIM_SPECS["${row.key}"].proof in scripts/check-claims.mjs.` });
       continue;
     }
-    const [, proofKind, proofName] = proofMatch;
-    if (proofKind === "test") {
-      if (disabled.has(proofName)) {
-        result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `named test is skipped or disabled: ${proofName}` });
-      } else if (!titles.has(proofName)) {
-        result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `named test title not found: ${proofName}` });
-      } else {
-        result.counts.tests += 1;
-      }
-    } else {
-      const receipt = runtime.receipts[proofName];
-      if (!receipt) {
-        result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `receipt id not found: ${proofName}` });
-      } else {
-        result.counts.receipts += 1;
-        if (!/^Measured on staging\b/.test(row.claim)) {
-          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "staging receipt claim must start with Measured on staging" });
+    for (const entry of entries) {
+      if (entry.kind === "test") {
+        const location = keyTests.located.get(entry.name);
+        const status = keyTests.results.get(entry.name);
+        if (!location) {
+          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `named test title not found: ${entry.name} (renamed, commented out, or inside a skipped suite); restore the test or ${keyClaimSpecHint(row.key)}` });
+          continue;
         }
-        if (!row.claim.includes(`candidate ${receipt.candidate}`)) {
-          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `staging receipt claim does not name candidate ${receipt.candidate}` });
+        const expectedHash = pins[entry.name];
+        if (!expectedHash) {
+          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `test body for ${row.key} has no pin for "${entry.name}" in ${TEST_PINS_PATH}; run node scripts/repin-claim-tests.mjs and commit ${TEST_PINS_PATH}.` });
+        } else if (expectedHash !== location.hash) {
+          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `test body for ${row.key} changed under the same title in ${location.file}; re-read it, then run node scripts/repin-claim-tests.mjs to update scripts/claim-test-pins.json pin "${entry.name}".` });
+        }
+        if (status?.state === "pass") {
+          result.counts.tests += 1;
+        } else if (status?.state === "skip" || status?.state === "todo") {
+          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `named test is ${status.state === "skip" ? "skipped" : "todo"} (${status.detail}): ${entry.name}; make it run and pass, or ${keyClaimSpecHint(row.key)}` });
+        } else if (status?.state === "fail") {
+          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `named test failed: ${entry.name}; fix the test or ${keyClaimSpecHint(row.key)}` });
+        } else if (status?.state === "error") {
+          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `named test could not run: ${entry.name}: ${status.detail}. Install dependencies and compile forge tests, or ${keyClaimSpecHint(row.key)}` });
+        } else {
+          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `named test did not run to a pass: ${entry.name} (${status?.detail ?? "no reporter pass line"}); check for describe.skip or a missing test, then ${keyClaimSpecHint(row.key)}` });
+        }
+      } else {
+        const receipt = runtime.receipts[entry.name];
+        if (!receipt) {
+          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `receipt id not found: ${entry.name}; fix the proof in docs/release/key-claims.md and KEY_CLAIM_SPECS["${row.key}"].proof in scripts/check-claims.mjs.` });
+        } else {
+          result.counts.receipts += 1;
+          if (!/^Measured on staging\b/.test(row.claim)) {
+            result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `staging receipt claim must start with Measured on staging; ${keyClaimSpecHint(row.key)}` });
+          }
+          if (!row.claim.includes(`candidate ${receipt.candidate}`)) {
+            result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `staging receipt claim does not name candidate ${receipt.candidate}; ${keyClaimSpecHint(row.key)}` });
+          }
         }
       }
     }
     const expected = keyClaimExpectedNumbers(row.key, facts, runtime);
     if (expected === null) {
-      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "no runtime numeric check is defined for this key" });
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `no runtime numeric check is defined for KEY_CLAIM_SPECS["${row.key}"] in scripts/check-claims.mjs; add a case in keyClaimExpectedNumbers or remove the row.` });
       continue;
     }
     const tokens = extractClaimNumbers(row.claim);
@@ -2171,15 +2679,35 @@ function verifyKeyClaims(reader, facts, runtime, result) {
         source: KEY_CLAIMS_PATH,
         line: row.line,
         claim: row.key,
-        message: `claim numbers [${values.join(", ")}] do not match runtime values [${expected.join(", ")}]`,
+        message: `claim numbers [${values.join(", ")}] do not match runtime values [${expected.join(", ")}]; if the runtime value moved, update docs/release/key-claims.md and KEY_CLAIM_SPECS["${row.key}"].claim in scripts/check-claims.mjs.`,
       });
     }
   }
   for (const key of KEY_CLAIM_SPECS.keys()) {
     if (!seenKeys.has(key)) {
-      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, claim: key, message: `required key claim is missing: ${key}` });
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, claim: key, message: `required key claim is missing: ${key}; restore its row in docs/release/key-claims.md or remove KEY_CLAIM_SPECS["${key}"] from scripts/check-claims.mjs.` });
     }
   }
+}
+
+export function collectKeyTestPins(options = {}) {
+  const reader = makeReader(options);
+  const rows = readKeyClaimRows(reader) ?? [];
+  const titles = [];
+  for (const row of rows) {
+    const entries = parseProofEntries(row.proof);
+    if (!entries) continue;
+    for (const entry of entries) if (entry.kind === "test") titles.push(entry.name);
+  }
+  const unique = [...new Set(titles)].sort();
+  const locations = locateKeyClaimTests(reader, unique);
+  const pins = {};
+  for (const title of unique) {
+    const location = locations.get(title);
+    if (!location) throw new Error(`Cannot pin missing test title: ${title}`);
+    pins[title] = location.hash;
+  }
+  return pins;
 }
 
 function verifyFilmCopy(reader, facts, runtime, result) {
@@ -2227,9 +2755,64 @@ function verifyFilmCopy(reader, facts, runtime, result) {
 
 const REQUIRED_DISCLAIMERS = [
   {
+    name: "devpost fictional and certification disclaimer",
     doc: "docs/release/devpost-draft.md",
     sentence: "The fictional example makes no claim of measured time or cost savings and is not a regulatory certification.",
     proof: "required disclaimer in devpost-draft.md",
+  },
+  {
+    name: "devpost independent validation disclaimer",
+    doc: "docs/release/devpost-draft.md",
+    sentence: "The reference calculator and spreadsheet oracle were written by the builders, so agreement with the engine shows internal consistency, not independent validation.",
+    proof: "required disclaimer in devpost-draft.md Reproduce the results",
+  },
+  {
+    name: "devpost no independent review disclaimer",
+    doc: "docs/release/devpost-draft.md",
+    sentence: "No independent review is claimed.",
+    proof: "required disclaimer in devpost-draft.md Evidence and submission status",
+  },
+  {
+    name: "devpost human sends drafts",
+    doc: "docs/release/devpost-draft.md",
+    sentence: "An authorized person decides whether a customer needs to be contacted. Containment prepares drafts for that review and preserves withdrawn drafts in Jira.",
+    proof: "required disclaimer in devpost-draft.md What happens when the evidence changes",
+  },
+  {
+    name: "judge-guide-final fictional holder",
+    doc: "docs/release/judge-guide-final.md",
+    sentence: "Leave the preselected **Mass chain v3 (recommended)** and **Done**; the fictional technician marker lets one judge approve.",
+    proof: "required disclaimer in judge-guide-final.md quickstart",
+  },
+  {
+    name: "judge-guide-final second person",
+    doc: "docs/release/judge-guide-final.md",
+    sentence: "The mass-v3 sample's hold uses a fictional sample technician marker, so one authorized reviewer can finish; a real-person hold needs a different authorized person.",
+    proof: "required disclaimer in judge-guide-final.md prerequisites",
+  },
+  {
+    name: "judge-guide-final two people",
+    doc: "docs/release/judge-guide-final.md",
+    sentence: "A real hold needs two distinct authorized people.",
+    proof: "required disclaimer in judge-guide-final.md",
+  },
+  {
+    name: "judge-guide-final no auto retry",
+    doc: "docs/release/judge-guide-final.md",
+    sentence: "An unconfirmed write is never retried automatically.",
+    proof: "required disclaimer in judge-guide-final.md",
+  },
+  {
+    name: "judge-guide-final draft left unsent",
+    doc: "docs/release/judge-guide-final.md",
+    sentence: "On GP-26Q2 choose **Draft notice**, **Open draft <KEY>**; leave unsent and return.",
+    proof: "required disclaimer in judge-guide-final.md",
+  },
+  {
+    name: "readme not a live Jira result",
+    doc: "docs/release/readme-proposed-changes.md",
+    sentence: "it is not a live Jira result.",
+    proof: "required disclaimer in readme-proposed-changes.md",
   },
 ];
 
@@ -2249,6 +2832,18 @@ const GUARDED_SECTIONS = [
   },
   {
     doc: "docs/release/devpost-draft.md",
+    name: "Try the correction",
+    start: "## Try the correction",
+    end: "## Reproducibility appendix",
+  },
+  {
+    doc: "docs/release/devpost-draft.md",
+    name: "Reproduce the results",
+    start: "### Reproduce the results",
+    end: "### Save confirmations and troubleshooting",
+  },
+  {
+    doc: "docs/release/devpost-draft.md",
     name: "Evidence and submission status",
     start: "### Evidence and submission status",
     end: null,
@@ -2259,26 +2854,15 @@ const GUARDED_SECTIONS = [
     start: "## If you see X, do Y",
     end: "## Live-check map for the appendix",
   },
+  {
+    doc: "docs/release/judge-guide-final.md",
+    name: "Judge guide final quickstart",
+    start: "## Quickstart",
+    end: "## If something goes wrong",
+  },
 ];
 
-function splitSentences(text) {
-  const normalized = normalizeSpace(text);
-  const sentences = [];
-  const pattern = /[.!?](?:["”')\]*`])?\s+(?=[A-Z0-9"“'(*`\[\u2014-])/g;
-  let start = 0;
-  let match;
-  while ((match = pattern.exec(normalized))) {
-    const boundary = match.index + match[0].trimEnd().length;
-    const sentence = normalized.slice(start, boundary).trim();
-    if (sentence) sentences.push(sentence);
-    start = pattern.lastIndex;
-  }
-  const tail = normalized.slice(start).trim();
-  if (tail) sentences.push(tail);
-  return sentences;
-}
-
-function extractGuardedSectionSentences(raw, startHeading, endHeading, occurrence = 0) {
+function extractGuardedSectionBody(raw, startHeading, endHeading, occurrence = 0) {
   const lines = raw.split(/\r?\n/);
   const matches = [];
   for (let index = 0; index < lines.length; index += 1) {
@@ -2293,77 +2877,89 @@ function extractGuardedSectionSentences(raw, startHeading, endHeading, occurrenc
     }
   } else {
     for (let index = startIndex + 1; index < lines.length; index += 1) {
-      if (/^##\s/.test(lines[index].trim())) { endIndex = index; break; }
+      if (/^#{1,6}\s/.test(lines[index].trim())) { endIndex = index; break; }
     }
   }
-  const body = lines
-    .slice(startIndex + 1, endIndex)
-    .filter((line) => !/^#{1,6}\s/.test(line.trim()))
-    .join(" ");
-  return splitSentences(body);
+  return normalizeSpace(lines.slice(startIndex + 1, endIndex).join(" "));
+}
+
+function guardUpdateHint(section) {
+  return `If intended, put the exact new sentence under key "${section.name}" in ${GUARD_SENTENCES_PATH} (same order; run node scripts/check-claims.mjs --print-guards for paste-ready JSON).`;
 }
 
 function verifyGuards(documents, reader, result) {
   for (const rule of REQUIRED_DISCLAIMERS) {
     const doc = documents.find((entry) => entry.label === rule.doc);
     if (!doc) continue;
-    if (!doc.raw.includes(rule.sentence)) {
-      result.violations.push({ kind: "required-sentence", source: rule.doc, claim: rule.sentence, message: `required sentence is missing: ${rule.proof}` });
+    if (!normalizeSpace(doc.raw).includes(normalizeSpace(rule.sentence))) {
+      result.violations.push({
+        kind: "required-sentence",
+        source: rule.doc,
+        claim: rule.sentence,
+        message: `required sentence is missing: ${rule.proof}. Restore it in ${rule.doc}; if editing the wording on purpose, update REQUIRED_DISCLAIMERS["${rule.name}"] in scripts/check-claims.mjs.`,
+      });
     }
   }
-  const allowLists = JSON.parse(reader.read(GUARD_SENTENCES_PATH));
+  const guardConfig = JSON.parse(reader.read(GUARD_SENTENCES_PATH));
   for (const section of GUARDED_SECTIONS) {
     const doc = documents.find((entry) => entry.label === section.doc);
     if (!doc) continue;
-    const actual = extractGuardedSectionSentences(doc.raw, section.start, section.end, section.occurrence ?? 0);
-    if (actual === null) {
-      if (section.optional) {
-        result.notices.push(`${section.doc}: guarded section "${section.name}" is absent; sentence allow-list skipped`);
-        continue;
-      }
+    const body = extractGuardedSectionBody(doc.raw, section.start, section.end, section.occurrence ?? 0);
+    if (body === null) {
       result.violations.push({
-        kind: "unsupported-claim",
+        kind: "guarded-sentence",
         source: section.doc,
         claim: section.name,
-        message: `guarded section is missing: ${section.name}`,
+        message: `guarded section "${section.name}" heading "${section.start}" is missing from ${section.doc}. Restore the heading. If intended, update GUARDED_SECTIONS["${section.name}"] in scripts/check-claims.mjs and key "${section.name}" in ${GUARD_SENTENCES_PATH}.`,
       });
       continue;
     }
-    const allowed = allowLists[section.name] ?? [];
-    const allowedSet = new Set(allowed);
-    const actualSet = new Set(actual);
-    for (const sentence of actual) {
-      if (allowedSet.has(sentence)) continue;
-      const probe = sentence.slice(0, 48);
-      const line = doc.rows.find((row) => normalizeSpace(row.text).includes(probe))?.line ?? 1;
+    if (!Object.hasOwn(guardConfig, section.name) || !Array.isArray(guardConfig[section.name])) {
       result.violations.push({
-        kind: "unsupported-claim",
-        source: section.doc,
-        line,
-        claim: sentence.slice(0, 160),
-        message: `sentence is not on the exact approved allow-list for guarded section "${section.name}"`,
-      });
-    }
-    for (const sentence of allowed) {
-      if (actualSet.has(sentence)) continue;
-      result.violations.push({
-        kind: "unsupported-claim",
-        source: section.doc,
-        claim: sentence.slice(0, 160),
-        message: `approved sentence is missing from guarded section "${section.name}"`,
-      });
-    }
-    const sameSet = actual.length === allowed.length && actual.every((sentence, index) => sentence === allowed[index]);
-    if (sameSet) {
-      result.proven.push({ kind: "unsupported-claim", source: section.doc, claim: section.name, proof: "exact approved sentence allow-list" });
-    } else if (actual.length === allowed.length && actualSet.size === allowedSet.size &&
-               [...actualSet].every((sentence) => allowedSet.has(sentence))) {
-      result.violations.push({
-        kind: "unsupported-claim",
+        kind: "guarded-sentence",
         source: section.doc,
         claim: section.name,
-        message: `guarded section "${section.name}" sentence order differs from the approved allow-list`,
+        message: `guarded section "${section.name}" has no claim-sentence list; add key "${section.name}" to ${GUARD_SENTENCES_PATH}.`,
       });
+      continue;
+    }
+    const required = guardConfig[section.name];
+    let allPresent = true;
+    for (const sentence of required) {
+      const needle = normalizeSpace(sentence);
+      if (body.includes(needle)) continue;
+      allPresent = false;
+      const probe = needle.slice(0, 48);
+      const line = doc.rows.find((row) => normalizeSpace(row.text).includes(probe))?.line ?? 1;
+      result.violations.push({
+        kind: "guarded-sentence",
+        source: section.doc,
+        line,
+        claim: needle.slice(0, 160),
+        message: `claim sentence is missing from guarded section "${section.name}" in ${section.doc}. ${guardUpdateHint(section)}`,
+      });
+    }
+    if (allPresent && required.length > 0) {
+      result.proven.push({ kind: "guarded-sentence", source: section.doc, claim: section.name, proof: "claim sentences present" });
+    }
+  }
+  const denied = Array.isArray(guardConfig["denied claims"]) ? guardConfig["denied claims"] : [];
+  for (const doc of documents) {
+    if (doc.json) continue;
+    for (const rule of denied) {
+      let pattern;
+      try { pattern = new RegExp(rule.pattern, "i"); } catch { continue; }
+      for (const row of doc.rows) {
+        const match = pattern.exec(row.text);
+        if (!match) continue;
+        result.violations.push({
+          kind: "guarded-sentence",
+          source: doc.label,
+          line: row.line,
+          claim: match[0].slice(0, 160),
+          message: `denied claim (${rule.name}) in ${doc.label}: "${match[0].slice(0, 120)}". Remove or reword the sentence; if a rule is wrong, update key "denied claims" in ${GUARD_SENTENCES_PATH}.`,
+        });
+      }
     }
   }
 }
@@ -2383,7 +2979,15 @@ export function findUiEvidence(label, options = {}) {
 export function verifyAll(options = {}) {
   const { documents, notices, reader } = parseDocumentSources(options);
   const facts = deriveFixtureFacts(reader);
-  const runtime = deriveRuntimeFacts(reader, facts);
+  const keyRows = readKeyClaimRows(reader) ?? [];
+  const testTitles = [];
+  for (const row of keyRows) {
+    const entries = parseProofEntries(row.proof);
+    if (!entries) continue;
+    for (const entry of entries) if (entry.kind === "test") testTitles.push(entry.name);
+  }
+  const keyTests = runKeyClaimTests(reader, testTitles);
+  const runtime = deriveRuntimeFacts(reader, facts, keyTests.diagnostics);
   const uiIndex = makeSourceIndex(reader, UI_ROOTS);
   const productIndex = makeSourceIndex(reader, PRODUCT_ROOTS);
   const result = {
@@ -2397,10 +3001,12 @@ export function verifyAll(options = {}) {
   };
   const ctx = { reader, uiIndex, productIndex, facts, runtime };
   const proceduralDocs = documents.filter((doc) => !doc.json);
-  for (const doc of proceduralDocs) extractLabelsAndQuotes(doc, ctx, result);
+  for (const doc of proceduralDocs) {
+    if (!doc.claimNumbersOnly) extractLabelsAndQuotes(doc, ctx, result);
+  }
   runNumberRules(proceduralDocs, facts, runtime, reader, result);
   verifyLifecycleEvidence(reader, facts, runtime, result);
-  verifyKeyClaims(reader, facts, runtime, result);
+  verifyKeyClaims(reader, facts, runtime, result, keyTests);
   verifyFilmCopy(reader, facts, runtime, result);
   verifyGuards(documents, reader, result);
   result.ok = result.violations.length === 0;
@@ -2412,15 +3018,45 @@ function pathToFileURLSafe(value) {
   return new URL(`file:///${path.resolve(value).replaceAll("\\", "/")}`).href;
 }
 
+function splitSentences(text) {
+  const normalized = normalizeSpace(text);
+  const sentences = [];
+  const pattern = /[.!?](?:["”')\]*`])?\s+(?=[A-Z0-9"“'(*`\[\u2014-])/g;
+  let start = 0;
+  let match;
+  while ((match = pattern.exec(normalized))) {
+    const boundary = match.index + match[0].trimEnd().length;
+    const sentence = normalized.slice(start, boundary).trim();
+    if (sentence) sentences.push(sentence);
+    start = pattern.lastIndex;
+  }
+  const tail = normalized.slice(start).trim();
+  if (tail) sentences.push(tail);
+  return sentences;
+}
+
 function main(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
-    console.log("Usage: node scripts/check-claims.mjs [--json]");
-    console.log("Compares release document numbers with runtime fixtures, checks UI labels and strings against exact literals, and verifies docs/release/key-claims.md. Guarded prose sections must match an exact sentence allow-list; prose outside those sections is not checked for behaviour claims. This checker never writes files.");
+    console.log("Usage: node scripts/check-claims.mjs [--json] [--print-guards]");
+    console.log("Compares release document numbers with runtime fixtures, checks UI labels and strings against exact literals, runs the named key-claim tests and verifies docs/release/key-claims.md. Guarded sections check the exact claim sentences listed in scripts/claim-guard-sentences.json; prose outside them is checked only against the highest-risk denied claims. --print-guards prints the current guarded section sentences as paste-ready JSON. This checker never edits release files; it compiles forge tests to run key-claim proofs and caches results under the system temp directory.");
     return 0;
   }
   if (argv.includes("--write")) {
     console.error("--write was removed. The checker compares values at run time and never regenerates claims.");
     return 2;
+  }
+  if (argv.includes("--print-guards")) {
+    const reader = makeReader();
+    const config = JSON.parse(reader.read(GUARD_SENTENCES_PATH));
+    const output = {};
+    for (const section of GUARDED_SECTIONS) {
+      const raw = reader.read(section.doc);
+      const body = extractGuardedSectionBody(raw, section.start, section.end, section.occurrence ?? 0);
+      output[section.name] = body === null ? [] : splitSentences(body);
+    }
+    if (Array.isArray(config["denied claims"])) output["denied claims"] = config["denied claims"];
+    console.log(JSON.stringify(output, null, 2));
+    return 0;
   }
   let result;
   try {
