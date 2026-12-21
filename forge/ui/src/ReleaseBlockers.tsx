@@ -168,6 +168,8 @@ export function ReleaseBlockers({ lot, released = false }: { lot: LotContext; re
       flagged: source.readings.length > 0 && !source.clearable,
       evidence: source.approval === "stale" ? "stale" : "current",
       signed: source.priorApproval === true,
+      approved: source.approval === "current",
+      markerMismatch: source.markerMismatch === true,
     }).escalate);
   const headline = HEADLINE[readiness];
   const label = escalate ? RELEASE_ESCALATION_LABEL : headline.label;

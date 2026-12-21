@@ -1520,6 +1520,8 @@ export function Panel({
         flagged: entry.readings.length > 0 && !entry.clearable,
         evidence: entry.approval === "stale" ? "stale" : "current",
         signed: entry.priorApproval === true,
+        approved: entry.approval === "current",
+        markerMismatch: entry.markerMismatch === true,
       }).escalate,
     );
     const restricted = lot.revision === undefined ||
@@ -1535,17 +1537,19 @@ export function Panel({
         : "Ask a qualified person to review the recorded hold before release.";
     // Actions bind to the displayed evidence, which only a viewer of every source receives.
     const actionable = Boolean(onLotAction && lot.revision);
-    const staleGuidance = !lot.holdRenewalAvailable
-      ? `The evidence changed since the hold or approval was recorded. Renewal is unavailable from the historical source. ${review}`
-      : actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
-        ? released
-          ? "Review the current evidence below and use Repair hold to place a new hold."
-          : "The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval."
-        : actionable && lot.sources.some(({ clearable }) => clearable)
-          ? "The held source no longer flags this lot. Use Clear stale hold below once every other cause that still flags the lot has current approval."
-          : released
-            ? "Ask someone who can view every source calibration for this lot to review the hold against the current evidence."
-            : "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval.";
+    const staleGuidance = lot.blocked
+      ? `Containment actions on this lot are blocked. ${review}`
+      : !lot.holdRenewalAvailable
+        ? `The evidence changed since the hold or approval was recorded. Renewal is unavailable from the historical source. ${review}`
+        : actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
+          ? released
+            ? "Review the current evidence below and use Repair hold to place a new hold."
+            : "The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval."
+          : actionable && lot.sources.some(({ clearable }) => clearable)
+            ? "The held source no longer flags this lot. Use Clear stale hold below once every other cause that still flags the lot has current approval."
+            : released
+              ? "Ask someone who can view every source calibration for this lot to review the hold against the current evidence."
+              : "The evidence changed since the hold or approval was recorded. Open the source calibration, review the current evidence and repair the hold before renewed approval.";
     const approval = {
       none: "No second-person approval is visible in this view.",
       awaiting: "The hold needs approval from a different person.",
@@ -1583,6 +1587,11 @@ export function Panel({
                 ? "Review required."
                 : "No hold is visible in this view."}
           </p>
+          {lot.blocked && (
+            <section className="advisory" role="note" data-state="blocked">
+              <p>{lot.blocked}</p>
+            </section>
+          )}
           {unknownReview && (
             <section className="advisory" role="note" data-state="unknown">
               <p>
@@ -1636,7 +1645,17 @@ export function Panel({
             {ONSETS[data.settings.policy]}.
           </p>
         )}
-        {lot.sources.map((entry) => (
+        {lot.sources.map((entry) => {
+          const sourceGuidance = reviewGuidance({
+            released,
+            flagged: entry.readings.length > 0 && !entry.clearable,
+            evidence: entry.approval === "stale" ? "stale" : "current",
+            signed: entry.priorApproval === true,
+            approved: entry.approval === "current",
+            markerMismatch: entry.markerMismatch === true,
+          });
+          const sourceEscalates = released && sourceGuidance.escalate;
+          return (
           <section
             key={entry.issueId}
             data-lot-id={lot.lotId}
@@ -1650,7 +1669,11 @@ export function Panel({
               : `${entry.readings.length} readings require review under the saved policy, ${ONSETS[data.settings.policy]}.`}</p>
             <p>
               {entry.clearable
-                ? "This source no longer flags the lot. Clear its stale hold once every other cause that still flags the lot has current approval."
+                ? lot.blocked
+                  ? "This source no longer flags the lot, but its stale hold cannot be cleared while Containment actions on this lot are blocked."
+                  : sourceEscalates
+                    ? "This source no longer flags the lot, but its Jira hold marker differs from the saved hold or the lot is otherwise in release review."
+                    : "This source no longer flags the lot. Clear its stale hold once every other cause that still flags the lot has current approval."
                 : released && entry.approval === "stale"
                 ? "Repair the hold on the current evidence, then a different person approves it."
                 : entry.approval ? {
@@ -1677,9 +1700,9 @@ export function Panel({
             >
               Open source calibration {entry.issueKey}
             </button>
-            {actionable && (entry.clearable || entry.hash) && (
+            {actionable && !lot.blocked && (entry.clearable || entry.hash) && (
               <div className="actions">
-                {entry.clearable ? (
+                {entry.clearable && !sourceEscalates ? (
                   <button
                     type="button"
                     aria-label={`Clear stale hold from ${entry.calibrationId} on lot ${lot.lotId}`}
@@ -1765,7 +1788,8 @@ export function Panel({
               </table>
             )}
           </section>
-        ))}
+          );
+        })}
         {lot.releaseBlocked !== undefined && (
           <p className="muted">
             {released
@@ -1861,6 +1885,8 @@ export function Panel({
             flagged: reportFlagsLot(data.report!, lotId),
             evidence: state.evidenceStale === true || state.gate === "stale" ? "stale" : "current",
             signed: state.priorApproval === true,
+            approved: state.approved === true,
+            markerMismatch: state.markerMismatch === true,
           }) : undefined;
           const releasedStale = released && guidance?.escalate === true;
           const staleClear = guidance?.clear === true;

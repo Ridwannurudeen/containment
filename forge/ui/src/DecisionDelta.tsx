@@ -181,6 +181,7 @@ export function decisionDelta(
       flagged: hold.flagged,
       evidence: "stale",
       signed: hold.signed,
+      approved: false,
     });
     if (guidance.escalate) escalation.push(`${lot}: ${RELEASE_ESCALATION}`);
     else if (guidance.renew) pendingNow.push(lot);

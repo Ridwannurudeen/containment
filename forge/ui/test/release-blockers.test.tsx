@@ -946,8 +946,9 @@ test("Done evidence review follows restoration, a new hold generation and renewe
   });
   await world.setHold({ version: 1, lotId, lotIssueId: issueId, hold: replacement }, failure.issueKey!);
   view.rerender(<ReleaseBlockers released lot={(await readiness(world, lotId)).context} />);
+  assert.match(view.container.textContent!, /Escalate to Quality/);
   assert.match(view.container.textContent!, /Approve the hold for/);
-  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality|older evidence|Evidence requirements met/);
+  assert.doesNotMatch(view.container.textContent!, /older evidence|Evidence requirements met/);
 
   await world.setHold({ version: 1, lotId, lotIssueId: issueId, hold: { ...replacement, signer: "signer-2" } }, failure.issueKey!);
   view.rerender(<ReleaseBlockers released lot={(await readiness(world, lotId)).context} />);
@@ -971,7 +972,7 @@ test("a released lot with no hold and no flagged readings never escalates", () =
   assert.doesNotMatch(view.container.textContent!, /Escalate to Quality/);
 });
 
-test("a damaged held label alone never escalates a released lot with current evidence", async () => {
+test("a damaged held label on a released flagged lot escalates and still asks for the hold repair", async () => {
   const world = await heroWorld();
   const lotId = "GP-26Q4";
   const issueId = lotIssueIdOf(world.records, lotId);
@@ -981,6 +982,9 @@ test("a damaged held label alone never escalates a released lot with current evi
   issue.fields.labels = issue.fields.labels.filter((label) => label !== HELD_LABEL);
   const after = await readiness(world, lotId);
   const view = render(<ReleaseBlockers lot={after.context} released />);
-  assert.doesNotMatch(view.container.textContent!, /Escalate to Quality/);
+  assert.equal(
+    Array.from(view.getByRole("region").querySelectorAll("p")).find((p) => p.textContent?.includes("Escalate to Quality"))?.textContent,
+    "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.",
+  );
   assert.match(view.container.textContent!, /Repair the hold for CAL-\S+ before approval\./);
 });

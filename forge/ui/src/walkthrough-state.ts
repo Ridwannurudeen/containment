@@ -384,7 +384,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const savedOnsetRecovery = recoveries.find(({ deviation }) => deviation === "different-onset");
   const nextAction = savedOnsetRecovery?.next ?? current.action;
   const staleWording = stale
-    ? reviewGuidance({ released: false, flagged: false, evidence: "stale", signed }).stale
+    ? reviewGuidance({ released: false, flagged: false, evidence: "stale", signed, approved: false }).stale
     : undefined;
   const approvalEvidence = staleWording ?? (approved === undefined ? "Approval is unknown in this view." :
     approved ? "Approval is current on the loaded evidence." : "Current evidence has no approval.");

@@ -554,6 +554,8 @@ export interface LotContainmentView {
   evidenceStale?: true;
   /** A completed second-person signature is recorded on this hold generation. */
   priorApproval?: true;
+  /** The lot's Jira hold marker no longer matches its recorded hold. */
+  markerMismatch?: true;
   /** Why Approve is unavailable, when it is. */
   reason?: string;
   /** The hold was placed by the fictional fixture technician. */
@@ -1542,11 +1544,20 @@ export class ContainmentService {
           );
           const historicalLot = pendingHistorical && value.noticeUnresolved === "interrupted" ? lot.id : undefined;
           const hold = holdForSource(state, calibrationIssueId);
-          if (state && hold && lot.issueId) {
+          const observesStatus = !!state || (!!snapshot.report && snapshot.report.held.includes(lot.id));
+          if (observesStatus && lot.issueId) {
             const issue = await this.jira.issue(lot.issueId).catch((error: unknown) => {
               if (error instanceof JiraError && error.status === 404) return undefined;
               throw error;
             });
+            if (!state || !hold) {
+              if (issue && issue.id === lot.issueId) {
+                const statusName = issue.fields.status.name ?? "";
+                const released = isReleaseStatus(snapshot.settings, statusName, issue.fields.status.id);
+                if (released || statusName.trim()) value.released = released;
+              }
+              return { value, historicalLot };
+            }
             let validLot: boolean;
             try {
               validLot = !!issue && issue.id === lot.issueId &&
@@ -1570,6 +1581,7 @@ export class ContainmentService {
             const labeled = issue.fields.labels.includes(HELD_LABEL);
             if (!holdMarkerMatches(state, issue, snapshot)) {
               value.approved = false;
+              value.markerMismatch = true;
               if (!labeled || hold !== state.hold || !matching || hold.ready || !hold.signer || hold.signer === hold.by) {
                 value.gate = "repair";
                 value.maySign = false;

@@ -9,7 +9,7 @@ export const RELEASE_ESCALATION_SUMMARY =
 /** Exact council wording shown wherever a released lot's stale evidence still needs review. */
 export const RELEASE_ESCALATION = `${RELEASE_ESCALATION_LABEL} ${RELEASE_ESCALATION_SUMMARY}`;
 
-/** The four facts that decide a lot's or source's review guidance. */
+/** The facts that decide a lot's or source's review guidance. */
 export interface ReviewFacts {
   /** The lot issue's observed Jira status is a configured release status. */
   released: boolean;
@@ -19,10 +19,14 @@ export interface ReviewFacts {
   evidence: "current" | "stale";
   /** A completed second-person signature on the hold is recorded. */
   signed: boolean;
+  /** A current second-person approval covers the current evidence. */
+  approved: boolean;
+  /** The lot's Jira hold marker no longer matches its recorded primary hold. */
+  markerMismatch?: boolean;
 }
 
 export interface ReviewGuidance {
-  /** Council escalation applies: released, still flagged and stale evidence. */
+  /** Council escalation applies: released, still flagged and stale or unapproved evidence, or its marker differs. */
   escalate: boolean;
   /** Before release, flagged stale evidence needs its hold and approval renewed. */
   renew: boolean;
@@ -33,12 +37,12 @@ export interface ReviewGuidance {
 }
 
 /** One decision for escalation, renewal, stale hold clearance and stale wording. */
-export function reviewGuidance({ released, flagged, evidence, signed }: ReviewFacts): ReviewGuidance {
+export function reviewGuidance({ released, flagged, evidence, signed, approved, markerMismatch = false }: ReviewFacts): ReviewGuidance {
   const stale = evidence === "stale";
   return {
-    escalate: stale && flagged && released,
+    escalate: released && ((flagged && (stale || !approved)) || markerMismatch),
     renew: stale && flagged && !released,
-    clear: stale && !flagged,
+    clear: stale && !flagged && !(released && markerMismatch),
     ...(stale
       ? { stale: signed ? "Approval is stale on the current evidence." : "The hold covers older evidence." }
       : {}),

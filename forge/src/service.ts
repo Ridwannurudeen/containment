@@ -570,6 +570,8 @@ export interface LotContext {
   fictionalHolder: boolean;
   changes: string[];
   releaseBlocked?: boolean;
+  /** Why every Containment action on this lot is blocked, when it is. */
+  blocked?: string;
   /** The Lab revision that lot actions bind to; present only when every source is visible. */
   revision?: string;
   sources: {
@@ -584,6 +586,8 @@ export interface LotContext {
     heroCorrectionApplied?: true;
     /** A completed second-person signature is recorded on this source's hold. */
     priorApproval?: true;
+    /** The lot's Jira hold marker no longer matches this source's primary hold. */
+    markerMismatch?: true;
     /** The authorized sample notice is absent or its latest draft was withdrawn. */
     heroNoticeResolved?: true;
     approval?: LotContext["approval"];
@@ -2135,6 +2139,12 @@ export class LabService {
         return secondPerson ? "current" : "awaiting";
       };
       let releaseBlocked = !validLot || (hasMarker && !state?.hold) || (!!holds.length && !marker);
+      const markerMismatch = !!state?.hold && !marker;
+      const blocked = !validLot
+        ? "The hold or work item does not match this lot. Verify its Containment mapping before changing it."
+        : state?.releaseCheck
+          ? "A workflow protection check is unconfirmed. Verify the lot's workflow protection before changing it."
+          : undefined;
       const actions = (
         hold: (typeof holds)[number] | undefined,
         approval: LotContext["approval"],
@@ -2198,6 +2208,8 @@ export class LabService {
           heldSource: !!hold,
           approvedSource: approval === "current",
           ...(hold && holdApprovalRecorded(hold) ? { priorApproval: true as const } : {}),
+          ...(markerMismatch && state?.hold?.calibrationIssueId === source.id
+            ? { markerMismatch: true as const } : {}),
           ...(heroCorrectionApplied ? { heroCorrectionApplied: true as const } : {}),
           ...(heroNoticeResolved ? { heroNoticeResolved: true as const } : {}),
           ...(!hidden.size && snapshot.onsetReapprovalIds?.includes(calibration.id)
@@ -2226,6 +2238,8 @@ export class LabService {
           heldSource: true,
           approvedSource: false,
           ...(holdApprovalRecorded(hold) ? { priorApproval: true as const } : {}),
+          ...(markerMismatch && state?.hold?.calibrationIssueId === hold.calibrationIssueId
+            ? { markerMismatch: true as const } : {}),
           approval: "stale",
           ...actions(hold, "stale"),
         });
@@ -2289,6 +2303,7 @@ export class LabService {
           fictionalHolder: hold?.by === FIXTURE_HOLDER,
           changes,
           releaseBlocked,
+          ...(blocked ? { blocked } : {}),
           ...(hidden.size ? {} : { revision: snapshot.revision }),
           sources,
         },

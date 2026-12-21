@@ -2081,7 +2081,7 @@ test("a blocked clear-only lot hides the refused Clear button and shows the bloc
   const lotView = render(
     <Panel data={lotPanel} openIssue={() => {}} onLotAction={() => assert.fail("blocked lot action")} />,
   );
-  assert.equal(lotView.queryByRole("button", { name: /Clear stale hold/ }), null);
+  assert.equal(lotView.queryByRole("button", { name: /Clear stale hold/ }) === null, true);
   assert.match(lotView.container.textContent ?? "", /workflow protection check is unconfirmed/i);
 });
 
@@ -2144,7 +2144,7 @@ test("removing the Jira hold label from a released, still-flagged corrected lot 
   assert.equal(hero.f.dataWrites(), writesBefore, "refreshing both views changes no stored data");
 });
 
-test("a damaged Jira hold marker alone does not escalate a released lot with current evidence", async () => {
+test("a damaged Jira hold marker on a released flagged lot escalates on both panels like Rovo", async () => {
   const f = heroFixture();
   const initial = await f.service.readSnapshot(SITE);
   const reportBefore = snapshotReport(initial);
@@ -2188,9 +2188,8 @@ test("a damaged Jira hold marker alone does not escalate a released lot with cur
   assert.ok(!view.container.querySelector(".decision-delta-renew"), "element is absent");
   const row = view.container.querySelector('tr[data-lot-id="GP-26Q4"]') as HTMLElement;
   const gate = row.querySelector('[data-gate="repair"]') as HTMLElement;
-  assert.equal(gate.dataset.state, undefined);
-  assert.equal(gate.textContent, "Repair the hold.");
-  assert.doesNotMatch(row.textContent ?? "", /Escalate to Quality/);
+  assert.equal(gate.dataset.state, "released-stale");
+  assert.equal(gate.textContent, RELEASE_ESCALATION);
   assert.ok(within(row).getByRole("button", { name: "Repair hold on lot GP-26Q4" }));
   view.unmount();
   const lotPanel = await f.service.panel(
@@ -2202,9 +2201,15 @@ test("a damaged Jira hold marker alone does not escalate a released lot with cur
   );
   assert.equal(lotPanel.lotContext!.sources[0].approval, "repair");
   const lotView = render(<Panel data={lotPanel} openIssue={() => {}} onLotAction={() => {}} />);
-  assert.ok(!lotView.container.querySelector('.advisory[data-state="released-stale"]'), "element is absent");
-  assert.doesNotMatch(lotView.container.textContent ?? "", /Escalate to Quality/);
+  const review = lotView.container.querySelector('.advisory[data-state="released-stale"]') as HTMLElement | null;
+  assert.ok(review, "the lot panel shows the escalation review state");
+  assert.equal(review.querySelector("p")?.textContent, RELEASE_ESCALATION);
   assert.match(lotView.container.textContent ?? "", /Use Repair hold below/);
+  assert.ok(
+    lotView.getByRole("button", {
+      name: `Repair hold for ${lotPanel.lotContext!.sources[0].calibrationId} on lot GP-26Q4`,
+    }),
+  );
 });
 
 test("repairing a human-held signed hold announces the refreshed approval instead of requesting a signature", async () => {
@@ -2563,7 +2568,7 @@ test("exact restoration, hold replacement and renewed approval each produce the 
   );
   restoredView.unmount();
 
-  // Hold replacement: a new hold on the corrected evidence awaits approval and does not escalate.
+  // Hold replacement: a new hold on the corrected evidence awaits approval and escalates like Rovo.
   const replacedHero = await runReleasedHero();
   const replaced = await replacedHero.f.containment.hold(
     SITE,
@@ -2583,11 +2588,11 @@ test("exact restoration, hold replacement and renewed approval each produce the 
   assert.ok(!replacedView.container.querySelector(".decision-escalation"));
   assert.ok(!replacedView.container.querySelector(".decision-delta-escalation"));
   assert.ok(!replacedView.container.querySelector(".decision-delta-renew"));
-  assert.match(
-    replacedView.container.querySelector('tr[data-lot-id="GP-26Q4"] [data-gate="awaiting-approval"]')!
-      .textContent!,
-    /A different person must approve the hold\./,
-  );
+  const replacedGate = replacedView.container.querySelector(
+    'tr[data-lot-id="GP-26Q4"] [data-gate="awaiting-approval"]',
+  ) as HTMLElement;
+  assert.equal(replacedGate.dataset.state, "released-stale");
+  assert.equal(replacedGate.textContent, RELEASE_ESCALATION);
   replacedView.unmount();
   const replacedPanel = await replacedHero.f.service.panel(
     SITE,
@@ -2600,7 +2605,11 @@ test("exact restoration, hold replacement and renewed approval each produce the 
   const replacedLotView = render(
     <Panel data={replacedPanel} openIssue={() => {}} onLotAction={() => {}} />,
   );
-  assert.ok(!replacedLotView.container.querySelector('.advisory[data-state="released-stale"]'));
+  const replacedReview = replacedLotView.container.querySelector(
+    '.advisory[data-state="released-stale"]',
+  ) as HTMLElement | null;
+  assert.ok(replacedReview, "the lot panel shows the escalation review state");
+  assert.equal(replacedReview.querySelector("p")?.textContent, RELEASE_ESCALATION);
   assert.match(
     replacedLotView.container.textContent ?? "",
     /The hold needs approval from a different person\./,

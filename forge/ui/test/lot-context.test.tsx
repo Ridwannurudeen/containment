@@ -797,7 +797,11 @@ for (const [action, verb, confirmation] of [
     };
     const view = render(<App mode="panel" client={client} />);
     fireEvent.click(await view.findByRole("button", { name: `${verb} lot ${lotId}` }));
-    const notice = await view.findByText(/^(?:Second-person approval recorded|Hold recorded|Lot held)[. ]/);
+    const notice = await waitFor(() => {
+      const line = view.container.querySelector(".status");
+      assert.match(line?.textContent ?? "", /^(?:Second-person approval recorded|Hold recorded|Lot held)[. ]/);
+      return line!;
+    });
     assert.equal(notice.textContent, confirmation);
     assert.deepEqual(calls, ["panelSnapshot", action, "panelSnapshot"]);
   });
