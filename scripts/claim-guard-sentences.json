@@ -84,6 +84,10 @@
     {
       "name": "live Jira result",
       "pattern": "\\b(?:is|are)\\s+(?:a\\s+)?live\\s+Jira\\s+(?:result|receipt)\\b"
+    },
+    {
+      "name": "automatic customer send",
+      "pattern": "\\b(?:customer\\s+)?notices?\\b[^.\\n]{0,60}\\b(?:is|are|will be)\\s+(?:sent|emailed|delivered)\\b[^.\\n]{0,40}\\b(?:automatically|on its own)\\b"
     }
   ]
 }

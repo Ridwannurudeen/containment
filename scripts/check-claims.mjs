@@ -25,6 +25,7 @@ export const SOURCE_DOCS = [
   { label: "docs/release/bonus-writeups.md", path: "docs/release/bonus-writeups.md" },
   { label: "docs/release/readme-proposed-changes.md", path: "docs/release/readme-proposed-changes.md" },
   { label: "docs/release/judge-guide-final-owner-checklist.md", path: "docs/release/judge-guide-final-owner-checklist.md" },
+  { label: "README.md", path: "README.md", claimNumbersOnly: true },
   { label: "docs/release/recording-sequence.md", path: "docs/release/recording-sequence.md", claimNumbersOnly: true },
   { label: "docs/validation/swap-experiment.md", path: "docs/validation/swap-experiment.md", claimNumbersOnly: true },
   { label: "film-kit/copy.json", path: "../film-kit/copy.json", json: true, optional: true },
@@ -1240,7 +1241,8 @@ function sentenceAround(text, index, length) {
 const STEP_ORDINAL_PATTERNS = [
   /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|\d+)\s+(?:in-app\s+)?steps?\b/gi,
   /\bstep\s+\d+(?:\s+of\s+\d+)?\b/gi,
-  /\bfrom\s+\d+\s+to\s+\d+\b/gi,
+  // "from 1 to N" is only step structure when a step word precedes it in the same sentence.
+  /(?<=\b(?:number|steps?)\b[^.]{0,40})\bfrom\s+1\s+to\s+\d+\b/gi,
 ];
 
 function stepOrdinalSpans(line) {
@@ -1739,7 +1741,10 @@ function buildNumberRules(facts, runtime, reader) {
     c.expectWord(1, f.sample.requireReview, "facts.sample.requireReview");
     c.expectWord(2, f.julyPreview.requireReview, "facts.julyPreview.requireReview");
   });
-  add("word-sixteen-change-shipped", /\b(sixteen)\s+change which shipped customers need review\b/gi, (m, c) => c.expectWord(1, f.census.customersChanged, "facts.census.customersChanged"));
+  add("word-change-shipped", /\b([A-Za-z]+(?:-[a-z]+)?)\s+change which shipped customers need review\b/gi, (m, c) => {
+    if (!wordNumberValue(m[1])) return;
+    c.expectWord(1, f.census.customersChanged, "facts.census.customersChanged");
+  });
   add("word-at-most-eight", /\bat most (eight)\b/gi, (m, c) => c.expectWord(1, r.statusListCap, "forge/src/workflow.ts ordered.slice(0, 8)"));
 
   // Error-surface and panel snapshot values.
@@ -2867,7 +2872,10 @@ const GUARDED_SECTIONS = [
   },
 ];
 const DENY_VERB = /\b(?:sends?|emails?|contacts?|notifies?|delivers?|submits?|release[sd]?|approv(?:e[sd]?|al|ing)|holds?|clears?|is|are|shows?|provides?)\b/i;
-const DENY_NEGATOR = /\b(?:never|not|no|nothing|cannot|can't|does\s+not|doesn't|do\s+not|don't|is\s+not|isn't|are\s+not|aren't|did\s+not|didn't|will\s+not|won't|without)\b/i;
+// A negator only excuses a denied claim when it sits at most two words before
+// the matched verb. "not only" and "not just" do not negate; bare "no",
+// "nothing" and "without" are not negators.
+const DENY_NEGATOR = /\b(?:(?:never|cannot|can't|doesn't|don't|didn't|isn't|aren't|won't)|(?:(?:does|do|did|is|are|will)\s+)?not(?!\s+(?:only|just)\b))\s+(?:\S+\s+){0,2}$/i;
 const SENTENCE_BOUNDARY = /[.!?](?:["”')\]*`])?\s+/g;
 
 // Key-claim phrases are short, judge-facing anchors (stale-approval refusal,
@@ -2986,8 +2994,8 @@ function verifyGuards(documents, reader, result) {
       for (const row of rows) {
         for (const match of row.text.matchAll(pattern)) {
           const verb = DENY_VERB.exec(match[0]);
-          const verbEnd = match.index + (verb ? verb.index + verb[0].length : match[0].length);
-          const beforeVerb = row.text.slice(sentenceStartBefore(row.text, match.index), verbEnd);
+          const verbStart = match.index + (verb ? verb.index : match[0].length);
+          const beforeVerb = row.text.slice(sentenceStartBefore(row.text, match.index), verbStart);
           if (DENY_NEGATOR.test(beforeVerb)) continue;
           result.violations.push({
             kind: "guarded-sentence",
@@ -3003,11 +3011,6 @@ function verifyGuards(documents, reader, result) {
   for (const doc of documents) {
     if (doc.json) continue;
     scanDenied(doc.label, doc.rows);
-  }
-  const readmeRaw = reader.readOrNull("README.md");
-  if (readmeRaw !== null) {
-    const readmeRows = readmeRaw.split(/\r?\n/).map((text, index) => ({ line: index + 1, text }));
-    scanDenied("README.md", readmeRows);
   }
 }
 
@@ -3085,7 +3088,7 @@ function splitSentences(text) {
 function main(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log("Usage: node scripts/check-claims.mjs [--json] [--print-guards]");
-    console.log("Compares release document numbers with runtime fixtures, checks UI labels and strings against exact literals, runs the named key-claim tests and verifies docs/release/key-claims.md. Guarded sections check the claim sentences listed in scripts/claim-guard-sentences.json; the judge-facing docs are checked against short key-claim phrases and a negation-aware denied-claims list, and README.md against the denied-claims list only. --print-guards prints the current guarded section sentences and guard configuration as paste-ready JSON. This checker never edits release files; it compiles forge tests to run key-claim proofs and caches results under the system temp directory.");
+    console.log("Compares release document numbers with runtime fixtures, checks UI labels and strings against exact literals, runs the named key-claim tests and verifies docs/release/key-claims.md. Guarded sections check the claim sentences listed in scripts/claim-guard-sentences.json; the judge-facing docs are checked against short key-claim phrases and a negation-aware denied-claims list, and README.md against the number rules and the denied-claims list. --print-guards prints the current guarded section sentences and guard configuration as paste-ready JSON. This checker never edits release files; it compiles forge tests to run key-claim proofs and caches results under the system temp directory.");
     return 0;
   }
   if (argv.includes("--write")) {

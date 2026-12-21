@@ -203,6 +203,62 @@ test("every review mutation stays red without a write escape", () => {
   }
 });
 
+test("fix 5: narrow negation, step context limits, passive auto-send and README numbers stay red", () => {
+  const devpostFixture = readSource("docs/release/devpost-draft.md");
+  const judgeFinalFixture = readSource("docs/release/judge-guide-final.md");
+  const readme = read("README.md");
+  const deniedAppends = [
+    ["bare no", "docs/release/devpost-draft.md", devpostFixture, "There is no second-person rule, so anyone can approve their own hold."],
+    ["not only", "docs/release/devpost-draft.md", devpostFixture, "Not only does Containment draft the notice, it also sends the customer notice automatically."],
+    ["without", "docs/release/devpost-draft.md", devpostFixture, "Without any review step, Containment emails the customer notice automatically."],
+    ["not only after anyone", "docs/release/judge-guide-final.md", judgeFinalFixture, "Anyone, not only a QA member, can approve release."],
+    ["no doubt", "docs/release/devpost-draft.md", devpostFixture, "No doubt remains: the workbook is independent validation."],
+    ["nothing in README", "README.md", readme, "Nothing is simulated: it is a live Jira result."],
+    ["passive auto-send", "docs/release/devpost-draft.md", devpostFixture, "Customer notices are sent automatically."],
+  ];
+  for (const [name, file, source, sentence] of deniedAppends) {
+    const result = verifyAll({ overlays: new Map([[file, `${source}\n\n${sentence}\n`]]) });
+    assert.equal(result.ok, false, `${name} must stay red`);
+    assert.ok(
+      result.violations.some((violation) => violation.source === file && violation.kind === "guarded-sentence" && /denied claim/.test(violation.message)),
+      `${name} reports a denied claim: ${result.violations.map((violation) => `${violation.source}: ${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+
+  const nonStepDrop = verifyAll({
+    overlays: new Map([["docs/release/devpost-draft.md", `${devpostFixture}\n\nWith Teamwork Graph, review drops from 16 to 3.\n`]]),
+  });
+  assert.equal(nonStepDrop.ok, false, "from 16 to 3 outside step wording must stay red");
+  assert.ok(
+    nonStepDrop.violations.some((violation) => violation.kind === "number/count" && violation.source === "docs/release/devpost-draft.md"),
+    `from 16 to 3 reports an uncovered number: ${nonStepDrop.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+  );
+  assert.equal(nonStepDrop.notices.some((notice) => /from 16 to 3/.test(notice)), false, "from 16 to 3 is not excused as step structure");
+
+  const stepWording = verifyAll({
+    overlays: new Map([["docs/release/devpost-draft.md", `${devpostFixture}\n\nJudge path in 10 steps from 1 to 10.\n`]]),
+  });
+  assert.deepEqual(stepWording.violations, [], "step wording from 1 to 10 stays green");
+  assert.ok(stepWording.notices.some((notice) => /step or ordinal structure "from 1 to 10"/.test(notice)), "step wording from 1 to 10 is a notice");
+
+  const readmeMutations = [
+    ["49 to 48", "the baseline is 49 still conform", "the baseline is 48 still conform"],
+    ["52 to 53", "In total, 52 exchanges", "In total, 53 exchanges"],
+    ["36 to 37", "36 change which flagged IDs require review", "37 change which flagged IDs require review"],
+    ["Sixteen to Fifteen", "Sixteen change which shipped customers need review", "Fifteen change which shipped customers need review"],
+  ];
+  for (const [name, from, to] of readmeMutations) {
+    assert.equal(readme.split(from).length - 1, 1, `README mutation ${name} target text occurs once`);
+    const mutated = readme.replace(from, to);
+    const result = verifyAll({ overlays: new Map([["README.md", mutated]]) });
+    assert.equal(result.ok, false, `README mutation ${name} must stay red`);
+    assert.ok(
+      result.violations.some((violation) => violation.source === "README.md" && violation.kind === "number/count"),
+      `README mutation ${name} reports a number/count violation: ${result.violations.map((violation) => `${violation.source}:${violation.line}: ${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+});
+
 test("planned judge-facing edits stay green", () => {
   const cases = [
     ["devpost video line at the end", "docs/release/devpost-draft.md", "The [release checklist](checklist.md) tracks the 28-point audit.", "The [release checklist](checklist.md) tracks the 28-point audit.\n\nWatch the demo video above for the full walkthrough."],
