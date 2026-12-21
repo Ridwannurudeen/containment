@@ -2825,6 +2825,7 @@ test("IE-25 a pending peer whose Jira key cannot load does not block the retaine
     /Confirm LAB-321 for closure\./);
   assert.equal(view.queryByText(/Confirm LAB-322 for closure instead/) === null, true);
   assert.equal(view.queryByText(/Confirm the other Jira review for closure instead/) === null, true);
+  assert.equal(view.queryByText(/Check the other Jira review for closure instead/) === null, true);
   const confirms = view.queryAllByRole("button", { name: /^Confirm .* for closure$/ });
   assert.deepEqual(confirms.map((button) => button.textContent), ["Confirm LAB-321 for closure"]);
 });
@@ -2851,7 +2852,8 @@ test("a pending peer without a Confirm button says the other Jira review and off
   const view = render(<CaseImport client={app.client} />);
   await open(view);
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
-  await view.findByText(/Confirm the other Jira review for closure instead\./);
+  await view.findByText(/Check the other Jira review for closure instead\./);
+  assert.equal(view.queryByText(/Confirm the other Jira review for closure instead\./) === null, true);
   assert.equal(view.queryByText(/only saved review/) === null, true);
   assert.equal(view.queryByText(/Confirm LAB-322 for closure instead/) === null, true);
   assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
@@ -2882,7 +2884,8 @@ test("IE-25 a transient peer read outage says the other Jira review and offers n
   await open(view);
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
   await view.findByText("LAB-321");
-  await view.findByText(/Confirm the other Jira review for closure instead\./);
+  await view.findByText(/Check the other Jira review for closure instead\./);
+  assert.equal(view.queryByText(/Confirm the other Jira review for closure instead\./) === null, true);
   assert.equal(view.queryByText(/only saved review/) === null, true);
   assert.equal(view.queryByText(/Confirm LAB-322 for closure instead/) === null, true);
   assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);

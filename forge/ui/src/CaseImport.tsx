@@ -566,9 +566,7 @@ export function CaseImport({
   }>();
   const [saved, setSaved] = useState<CaseView>();
   const [reviewKeys, setReviewKeys] = useState(() => new Map<CaseReview, string>());
-  const [reviewKeyStates, setReviewKeyStates] = useState(
-    () => new Map<CaseReview, "gone" | "moved" | "unreadable">(),
-  );
+  const [reviewKeyStates, setReviewKeyStates] = useState(() => new Map<CaseReview, string>());
   const [csv, setCsv] = useState("");
   const [amendment, setAmendment] = useState<{
     view: CaseView;
@@ -635,10 +633,8 @@ export function CaseImport({
           });
         } catch (error: unknown) {
           if (!active) break;
-          const message = error instanceof Error ? error.message : "";
-          const state = message === CASE_REVIEW_ISSUE_MOVED ? "moved"
-            : message === CASE_REVIEW_ISSUE_GONE ? "gone" : "unreadable";
-          setReviewKeyStates((states) => new Map(states).set(review, state));
+          setReviewKeyStates((states) =>
+            new Map(states).set(review, error instanceof Error ? error.message : ""));
           continue;
         }
         if (active && key) setReviewKeys((keys) => new Map(keys).set(review, key));
@@ -1267,8 +1263,8 @@ export function CaseImport({
                       const blockingPeer = peers.find((other) =>
                         other.state === "pending" &&
                         (reviewKeys.has(other) ||
-                          (reviewKeyStates.get(other) !== "gone" &&
-                            reviewKeyStates.get(other) !== "moved")));
+                          (reviewKeyStates.get(other) !== CASE_REVIEW_ISSUE_GONE &&
+                            reviewKeyStates.get(other) !== CASE_REVIEW_ISSUE_MOVED)));
                       const hasCurrentReview = !!currentPeer;
                       return (
                       <li key={`${review.revision}/${review.calibrationId}/${review.reportHash}/${index}`}>
@@ -1283,14 +1279,14 @@ export function CaseImport({
                           <>
                             <p className="field-note">
                               {hasCurrentReview
-                                ? reviewKeys.has(review) || reviewKeyStates.get(review) === "moved"
+                                ? reviewKeys.has(review) || reviewKeyStates.get(review) === CASE_REVIEW_ISSUE_MOVED
                                   ? "This retained attempt is a late duplicate of the current review. It stays blocked on closure. Delete this duplicate in Jira."
                                   : "This retained attempt stays blocked on closure."
                                 : blockingPeer
-                                  ? `This retained attempt stays blocked on closure. Confirm ${
-                                      blockingPeer.canConfirm === true && reviewKeys.has(blockingPeer)
-                                        ? reviewKeys.get(blockingPeer)
-                                        : "the other Jira review"} for closure instead.`
+                                  ? `This retained attempt stays blocked on closure. ${
+                                      blockingPeer.canConfirm && reviewKeys.has(blockingPeer)
+                                        ? `Confirm ${reviewKeys.get(blockingPeer)}`
+                                        : "Check the other Jira review"} for closure instead.`
                                   : review.state === "pending"
                                     ? reviewKeys.has(review)
                                       ? `This retained attempt is the only saved review for this evidence. Confirm ${reviewKeys.get(review)} for closure.`
