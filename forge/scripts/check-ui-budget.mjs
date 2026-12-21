@@ -15,15 +15,15 @@ const forgeDirectory = path.resolve(
 // the commit message states the old figure, the new figure and why the growth
 // is needed. Do not widen the 5 percent margin to make room.
 //
-// Measured 2026-12-21 after `npm run build` on the merged w3-a11y2 tree
-// (codex/m2-m3 merged, Node 24.22.3, zlib gzip level 9). The Lab route is a
-// lazy chunk, so it is deferred and left out of the initial total. Initial
-// assets:
-//   static/lookback/assets/index-D4OIpZA-.js 130096
+// Measured 2026-12-21 after `npm run build` on the merged integ3 tree
+// (w3-a11y2 and w3-filmsync merged, Node 24.22.3, zlib gzip level 9). The Lab
+// route is a lazy chunk, so it is deferred and left out of the initial total.
+// Initial assets:
+//   static/lookback/assets/index-sHb8v6E7.js 130124
 //   static/lookback/assets/index-BCaL0gmE.css 5907
 //   static/build/admin.css 2281
 //   static/build/admin.js 45760
-const BASELINE_INITIAL_GZIP_BYTES = 184_044;
+const BASELINE_INITIAL_GZIP_BYTES = 184_072;
 const BASELINE_MEASURED_ON = "2026-12-21";
 const BUDGET_PERCENT = 1.05;
 const DEFAULT_BUDGET_BYTES = Math.ceil(
