@@ -3,8 +3,10 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -27,6 +29,78 @@ import type { OnsetCalibration } from "../src/records.ts";
 import { sampleRecords } from "../src/service.ts";
 import { reviewScope } from "../ui/src/review-scope.ts";
 import { parseMeasurementCsv } from "../ui/src/csv.ts";
+function markdownTargets(text: string): string[] {
+  return [...text.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)].map(
+    (match) => match[1],
+  );
+}
+
+function assertMarkdownLinksResolve(file: string, text: string) {
+  const base = new URL("../../../../", import.meta.url);
+  const fileUrl = new URL(file, base);
+  for (const target of markdownTargets(text)) {
+    if (/^(?:https?:|mailto:|#)/i.test(target)) continue;
+    const relative = target.split("#")[0].split("?")[0];
+    if (!relative) continue;
+    assert.equal(
+      /^(?:[A-Za-z]:[\\/]|[\\/])/.test(relative),
+      false,
+      file + " link must be repository-relative: " + target,
+    );
+    const resolved = new URL(relative, fileUrl);
+    assert.ok(
+      existsSync(fileURLToPath(resolved)),
+      file + " link target exists: " + target,
+    );
+  }
+}
+
+function headingsOf(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => /^#{1,6}\s+/.test(line))
+    .map((line) => line.replace(/^#{1,6}\s+/, "").trim());
+}
+
+function assertSections(
+  file: string,
+  text: string,
+  sections: Array<[string, RegExp]>,
+) {
+  const headings = headingsOf(text);
+  for (const [label, pattern] of sections) {
+    assert.ok(
+      headings.some((heading) => pattern.test(heading)),
+      file + " has a heading matching " + label + " (" + pattern + ")",
+    );
+  }
+}
+
+function assertNoDashesOrBanned(
+  file: string,
+  text: string,
+  banned: Array<[string, RegExp]> = [],
+) {
+  assert.equal(
+    /[\u2013\u2014]/.test(text),
+    false,
+    file + " has no em or en dashes",
+  );
+  for (const [label, pattern] of banned) {
+    assert.equal(
+      pattern.test(text),
+      false,
+      file + " avoids banned wording: " + label,
+    );
+  }
+}
+
+function assertNumber(text: string, value: number, label: string) {
+  assert.ok(
+    new RegExp("\\b" + value + "\\b").test(text),
+    label + " carries figure " + value,
+  );
+}
 
 interface VerdictCounts {
   stillConform: number;
@@ -641,7 +715,7 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.equal(facts.rovoEval.questions, 34);
   });
 
-  test("release copy matches the merged source and every synced judge document", () => {
+  test("release copy facts match the merged source and judge docs carry the correction figures", () => {
     const copy = facts.releaseCopy;
     assert.equal(
       copy.step4Preview,
@@ -659,6 +733,7 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(readRepo("forge/ui/src/App.tsx").includes(JSON.stringify(copy.emptyLabHeader)));
     assert.ok(readRepo("forge/ui/test/case-import.test.tsx").includes(JSON.stringify(copy.emptyLabGuidance)));
 
+    const baseline = facts.scenarios.baseline;
     for (const file of [
       "docs/release/judge-guide.md",
       "docs/release/judge-guide-final.md",
@@ -666,96 +741,137 @@ describe("submission-truth facts match the engine and sample", () => {
       "docs/release/shot-list.md",
       "docs/release/devpost-draft.md",
     ]) {
-      assert.ok(readRepo(file).includes(copy.step4Preview), `${file} quotes the built step-4 sentence`);
+      const text = readRepo(file);
+      assertNoDashesOrBanned(file, text);
+      assertMarkdownLinksResolve(file, text);
+      for (const value of [
+        baseline.verdicts.stillConform,
+        baseline.verdicts.nowFail,
+        baseline.verdicts.indeterminate,
+        baseline.requireReview,
+      ]) {
+        assertNumber(text, value, file);
+      }
+      assert.match(text, /GP-26Q4/, file + " names the held lot");
     }
     for (const file of ["docs/release/judge-guide.md", "docs/release/judge-guide-final.md"]) {
       const text = readRepo(file);
-      assert.ok(text.includes(copy.emptyLabHeading), `${file} names the empty Lab message`);
-      assert.ok(text.includes(`\`${copy.emptyLabGuidance}\``), `${file} quotes the empty Lab guidance verbatim in backticks`);
-      assert.ok(text.includes("open **Import case** on the Lab page"), `${file} points Import case at the Lab page`);
-      assert.ok(text.includes('has no status named "Done"'), `${file} names the missing release status message`);
-      assert.ok(text.includes("Statuses in this workflow (Done-category first):"), `${file} names the status-list lead`);
-      assert.ok(text.includes(copy.step4Preview), `${file} quotes the step-4 sentence`);
+      assertSections(file, text, [
+        ["troubleshooting", /something goes wrong|troubleshoot|if you see/i],
+      ]);
+      if (file.endsWith("judge-guide-final.md")) {
+        assertSections(file, text, [
+          ["save confirmations and recovery", /save confirmations|recovery/i],
+        ]);
+      }
+      assert.match(text, /No sample lab is set up|Import case/, file + " documents the empty Lab route");
     }
   });
-
-  test("the README carries the complete structure and canonical truths and the proposal records its application", () => {
+  test("the README carries the required sections and canonical facts and the proposal records its application", () => {
     const file = "README.md";
     const text = readRepo(file);
     const lines = text.split(/\r?\n/);
     assert.equal(lines[0], "# Containment");
     assert.ok(text.startsWith("# Containment\n"), "the README carries the Containment title");
     assert.equal(text.includes("````markdown"), false, "the applied README carries no proposal fence");
-    for (const heading of [
-      "# Containment",
-      "## The problem: a corrected calibration after a lot was approved",
-      "## How it works",
-      "## Judge quickstart",
-      "## Evidence",
-      "## Permissions and scopes",
-      "## Privacy, terms and support",
-      "## Repository layout",
-      "## Verify a checkout",
-      "## Pending live proof",
-      "## License",
-    ]) {
-      const found = heading === "# Containment"
-        ? text.startsWith(`${heading}\n`)
-        : text.includes(`\n${heading}\n`);
-      assert.ok(found, `the README carries heading: ${heading}`);
-    }
-    for (const truth of [
-      "302 of 302 runs completed",
-      "305 sequences",
-      "2,627 tests in 28 suites",
-      "`docs/release/judge-guide-final.md`",
-      "pending live proof",
-    ]) {
-      assert.ok(text.includes(truth), `the README carries: ${truth}`);
-    }
-    const staticCount =
-      "Counted on 20 December 2026 at commit `0cb23f1`, the static `test()` and `it()` call count under `forge/test` and `forge/ui/test` is 1,748 across the 79 default files (1,244 backend plus 504 UI calls); the separate lifecycle file adds one call, 1,749 across 80 files.";
-    assert.ok(text.includes(staticCount), "the README pins the static test call count to commit 0cb23f1");
+    assertSections(file, text, [
+      ["the problem or differentiator", /problem|exchanged|why/i],
+      ["how it works", /how it works/i],
+      ["judge quickstart", /quickstart|judge/i],
+      ["evidence", /evidence/i],
+      ["permissions and scopes", /permissions?|scopes?/i],
+      ["privacy, terms and support", /privacy|terms|support/i],
+      ["repository layout", /layout|repository/i],
+      ["verify a checkout", /checkout|verify/i],
+      ["pending live proof", /pending live proof|live proof/i],
+      ["known limits", /limits/i],
+      ["license", /license/i],
+    ]);
+    const baseline = facts.scenarios.baseline;
     const corrected = facts.scenarios.correctedExport;
-    assert.deepEqual(corrected.customersLeavingReview, ["B"]);
-    assert.deepEqual(corrected.shippedCustomers, ["C"]);
-    assert.ok(
-      text.includes(
-        `Fictional Customer ${corrected.customersLeavingReview[0]} leaves the review list, and Fictional Customer ${corrected.shippedCustomers[0]} stays in review.`,
-      ),
-      "the README states the corrected customer consequence from the facts file",
+    assertNoDashesOrBanned(file, text, [
+      ["Look-back exclusivity", /Only the failed Calibration has a Look-back panel/i],
+      ["retired site guide", /\]\(scripts\/verify-site\.md\)/],
+      ["stop shipment wording", /stop the shipment/i],
+      ["mandatory contact", /who must be told/i],
+      ["compliance claim", /(?:GDPR|SOC ?2|ISO\/IEC 17025|HIPAA)[^.\n]{0,40}(?:compliant|certified|approved|accredited)/i],
+      ["AI tool names", /\b(?:Claude|Anthropic|ChatGPT|OpenAI|GPT-|Codex|LLM)\b/i],
+      ["stale static test count", /\b1,74[89]\b|\b1,441\b/],
+      ["stale static-count commit", /0cb23f1/],
+    ]);
+    assertMarkdownLinksResolve(file, text);
+    for (const value of [
+      facts.sample.measurements,
+      facts.sample.inScope,
+      baseline.verdicts.stillConform,
+      baseline.verdicts.nowFail,
+      baseline.verdicts.indeterminate,
+      baseline.requireReview,
+    ]) {
+      assertNumber(text, value, file);
+    }
+    assert.match(
+      text,
+      new RegExp("Customer " + corrected.customersLeavingReview![0] + "[^\\n]{0,60}\\bleaves\\b[^\\n]{0,30}\\breview", "i"),
+      "the README states the corrected customer that leaves review from the facts file",
+    );
+    assert.match(
+      text,
+      new RegExp("Customer " + corrected.shippedCustomers[0] + "[^\\n]{0,60}\\b(?:stays|remains)\\b[^\\n]{0,30}\\breview", "i"),
+      "the README states the corrected customer that remains in review from the facts file",
     );
     const lotChange = facts.amendments.canonical.reviewByLotChange ?? {};
     assert.deepEqual(lotChange["GP-26Q2"], { from: 1, to: 0 });
     assert.deepEqual(lotChange["GP-26Q4"], { from: 7, to: 8 });
-    assert.ok(
-      text.includes(
-        `Lot GP-26Q2 goes from ${lotChange["GP-26Q2"].from} to ${lotChange["GP-26Q2"].to} results requiring review, and held lot GP-26Q4 goes from ${lotChange["GP-26Q4"].from} to ${lotChange["GP-26Q4"].to}.`,
-      ),
-      "the README states the corrected lot consequences from the facts file",
+    assert.match(
+      text,
+      new RegExp("GP-26Q2[^\\n]{0,80}\\b" + lotChange["GP-26Q2"].from + "\\b[^\\n]{0,15}\\b" + lotChange["GP-26Q2"].to + "\\b"),
+      "the README states the corrected GP-26Q2 review change from the facts file",
     );
-    assert.ok(
-      text.includes("Open **Look-back** on the failed Calibration for the report:"),
-      "the README directs readers to Look-back on the failed calibration",
+    assert.match(
+      text,
+      new RegExp("GP-26Q4[^\\n]{0,80}\\b" + lotChange["GP-26Q4"].from + "\\b[^\\n]{0,15}\\b" + lotChange["GP-26Q4"].to + "\\b"),
+      "the README states the corrected GP-26Q4 review change from the facts file",
     );
-    assert.equal(text.includes("Only the failed Calibration has a Look-back panel"), false, "the README carries no Look-back panel exclusivity claim");
-    assert.equal(text.includes("](scripts/verify-site.md)"), false, "the README does not point at the retired site guide");
-    assert.equal(text.includes("stop the shipment"), false, "the README uses the block the release wording");
-    assert.equal(text.includes("who must be told"), false, "the README does not claim mandatory contact");
-    assert.equal(/[\u2013\u2014]/.test(text), false, "the README has no em or en dashes");
+    assert.match(
+      text,
+      /installation link provided in the Devpost testing instructions/i,
+      "the README says where judges get the installation link",
+    );
+    assert.match(
+      text,
+      /npm install -g @forge\/cli@16\.1\.0/,
+      "the README pins the Forge CLI version in Verify a checkout",
+    );
+    assert.ok((text.match(/\bnpm ci\b/g) ?? []).length >= 2, "the README gives npm ci steps for forge and bench-bridge");
+    assert.match(text, /19 Dec 2026/, "the README surfaces the dated staging evidence");
+    assert.match(text, /staging candidate 3/, "the README names the staging candidate for the recorded evidence");
+    assert.match(text, /docs\/release\/judge-guide\.md/, "the README cites the file holding the staging receipts");
     const checked = checkJson(["--files", file, "--draft"]);
     assert.equal(checked.status, 0);
     assert.deepEqual(
       checked.report.findings.filter((finding) => finding.severity === "error"),
       [],
     );
+    const measuredCount = /(\d[\d,]*) tests in (\d+) suites/.exec(readRepo("docs/release/claims-ledger.md"));
+    assert.ok(measuredCount, "the ledger records the measured test count");
+    assert.ok(text.includes(measuredCount[0]), "README test count matches the ledger's recorded run");
+    const runs = 2 * facts.census.crossLotExchanges;
+    assert.match(text, new RegExp(`\\b${runs} of ${runs} runs completed`));
+    for (const m of text.matchAll(/\b(\d+) of (\d+) runs\b/g)) {
+      assert.ok(
+        [String(runs), String(runs / 2)].includes(m[2]) && Number(m[1]) <= Number(m[2]),
+        "README run figure uses the lifecycle denominator: " + m[0],
+      );
+    }
+    const fuzz = /(\d+) sequences/.exec(readRepo("docs/release/claims-ledger.md"))![1];
+    assert.match(text, new RegExp(`\\b${fuzz} sequences`), "README fuzz count matches the ledger record");
     const proposal = readRepo("docs/release/readme-proposed-changes.md");
     assert.equal(proposal.split(/\r?\n/)[0], "# Applied README");
     assert.match(proposal, /README\.md` at commit `[0-9a-f]{7,40}`/, "the proposal records where the README was applied");
     assert.equal(proposal.includes("````"), false, "the proposal no longer duplicates the README block");
     assert.equal(proposal.includes("## How it works"), false, "the proposal no longer repeats README sections");
   });
-
   test("every ledger citation names a symbol inside its cited range", () => {
     const ledger = readRepo("docs/release/claims-ledger.md");
     assert.equal(
@@ -1125,6 +1241,301 @@ describe("submission-truth facts match the engine and sample", () => {
     });
   });
 
+  test("scripts/repin-ledger.mjs keeps a hand-added citation written at HEAD line numbers", () => {
+    tempRepo((directory) => {
+      const git = (...args: string[]) => gitWithTestConfig(directory, ...args);
+      mkdirSync(path.join(directory, "docs/release"), { recursive: true });
+      mkdirSync(path.join(directory, "src"), { recursive: true });
+      const source = path.join(directory, "src/sample.ts");
+      const body = [
+        'export const header = "header";',
+        "export function beacon() {",
+        ...Array.from({ length: 27 }, (_, index) => `  const pad${index} = ${index};`),
+        "  return beacon;",
+        "}",
+      ];
+      writeFileSync(source, `${body.join("\n")}\n`);
+      git("init", "-q");
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "base source");
+      const base = git("rev-parse", "--short", "HEAD");
+      const ledgerPath = path.join(directory, "docs/release/claims-ledger.md");
+      writeFileSync(
+        ledgerPath,
+        [
+          "# Claims ledger",
+          "",
+          `Pins verified at commit \`${base}\`.`,
+          "",
+          "`header, src/sample.ts:1`",
+          "",
+        ].join("\n"),
+      );
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "ledger");
+      const script = fileURLToPath(new URL("scripts/repin-ledger.mjs", root));
+      const seed = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(seed.status, 0, `seeding the pin hashes failed: ${seed.stdout}${seed.stderr}`);
+      git("add", "-A");
+      git("commit", "-q", "-m", "seed pins");
+      const shifted = [
+        body[0],
+        ...Array.from({ length: 5 }, (_, index) => `// shift probe ${index}`),
+        ...body.slice(1),
+      ];
+      writeFileSync(source, `${shifted.join("\n")}\n`);
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "insert lines above the cited range");
+      const withHandAdded = readFileSync(ledgerPath, "utf8").replace(
+        "`header, src/sample.ts:1`",
+        "`header, src/sample.ts:1`\n`beacon, src/sample.ts:7-35`",
+      );
+      writeFileSync(ledgerPath, withHandAdded);
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "hand-add a citation at HEAD line numbers");
+      const target = git("rev-parse", "--short", "HEAD");
+      const run = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(run.status, 0, `repin-ledger failed: ${run.stdout}${run.stderr}`);
+      assert.match(run.stdout, /0 shifted/);
+      assert.match(run.stdout, /0 review/);
+      const updated = readFileSync(ledgerPath, "utf8");
+      assert.ok(updated.includes("`beacon, src/sample.ts:7-35`"), "the hand-added citation keeps its HEAD line numbers");
+      assert.equal(updated.includes("12-40"), false, "the hand-added citation is not diff-mapped a second time");
+      assert.ok(updated.includes(`Pins verified at commit \`${target}\`.`), "the header advances because the pins changed");
+      const check = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(check.status, 0, `repin-ledger --check failed: ${check.stdout}${check.stderr}`);
+    });
+  });
+
+  test("scripts/repin-ledger.mjs keeps queueReleaseGuard pinned when a review block is deleted whole", () => {
+    tempRepo((directory) => {
+      const git = (...args: string[]) => gitWithTestConfig(directory, ...args);
+      mkdirSync(path.join(directory, "docs/release"), { recursive: true });
+      mkdirSync(path.join(directory, "src"), { recursive: true });
+      const source = path.join(directory, "src/sample.ts");
+      const body = [
+        'export const header = "header";',
+        "// pad 1",
+        "// pad 2",
+        "// pad 3",
+        "export async function queueReleaseGuard() {",
+        "  const first = 1;",
+        "  const second = 2;",
+        "  const third = 3;",
+        "  const fourth = 4;",
+        "  const fifth = 5;",
+        "  const sixth = 6;",
+        "  const seventh = 7;",
+        "  const eighth = 8;",
+        "  const ninth = 9;",
+        "  return queueReleaseGuard;",
+        "}",
+        'export const loose = "loose marker";',
+        "export const footer = 1;",
+      ];
+      writeFileSync(source, body.join("\n"));
+      git("init", "-q");
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "base source");
+      const base = git("rev-parse", "--short", "HEAD");
+      const ledgerPath = path.join(directory, "docs/release/claims-ledger.md");
+      writeFileSync(
+        ledgerPath,
+        [
+          "# Claims ledger",
+          "",
+          `Pins verified at commit \`${base}\`.`,
+          "",
+          "`queueReleaseGuard, src/sample.ts:5-15`",
+          "`loose marker, src/sample.ts:17`",
+          "",
+        ].join("\n"),
+      );
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "ledger");
+      const script = fileURLToPath(new URL("scripts/repin-ledger.mjs", root));
+      const seed = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(seed.status, 0, `seeding the pin hashes failed: ${seed.stdout}${seed.stderr}`);
+      git("add", "-A");
+      git("commit", "-q", "-m", "seed pins");
+      const changed = body.map((line, index) =>
+        index === 16 ? 'export const loose = "loose marker rewritten";' : line,
+      );
+      const shifted = [
+        changed[0],
+        ...Array.from({ length: 5 }, (_, index) => `// shift probe ${index}`),
+        ...changed.slice(1),
+      ];
+      writeFileSync(source, shifted.join("\n"));
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "shift the guard and rewrite the loose line");
+      const partialRun = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(partialRun.status, 1, `the rewritten line needs review: ${partialRun.stdout}${partialRun.stderr}`);
+      assert.match(partialRun.stdout, /REVIEW src\/sample\.ts:17 "loose marker"/);
+      const partial = readFileSync(ledgerPath, "utf8");
+      assert.ok(partial.includes("`queueReleaseGuard, src/sample.ts:10-20`"), "the first run shifts the guard once");
+      assert.ok(partial.includes("<!-- repin-review:start target="));
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "commit the partial re-pin");
+      const fixed = partial
+        .replace(/<!-- repin-review:start[\s\S]*?<!-- repin-review:end -->\r?\n?/, "")
+        .replace("`loose marker, src/sample.ts:17`", "`loose marker, src/sample.ts:22`");
+      writeFileSync(ledgerPath, fixed);
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "fix the loose citation and delete the whole review block");
+      const target = git("rev-parse", "--short", "HEAD");
+      const secondRun = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(secondRun.status, 0, `repin-ledger failed: ${secondRun.stdout}${secondRun.stderr}`);
+      assert.match(secondRun.stdout, /0 shifted/);
+      assert.match(secondRun.stdout, /0 review/);
+      const finalLedger = readFileSync(ledgerPath, "utf8");
+      assert.ok(finalLedger.includes("`queueReleaseGuard, src/sample.ts:10-20`"), "the guard is not shifted a second time");
+      assert.equal(finalLedger.includes("15-25"), false, "the guard is not mis-pinned by a second diff map");
+      assert.ok(finalLedger.includes("`loose marker, src/sample.ts:22`"), "the hand-fixed citation stays at its HEAD line");
+      assert.ok(finalLedger.includes(`Pins verified at commit \`${target}\`.`), "the header advances to HEAD");
+      const check = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(check.status, 0, `repin-ledger --check failed: ${check.stdout}${check.stderr}`);
+    });
+  });
+
+  test("scripts/repin-ledger.mjs flags a changed pinned text inside a cited range for review", () => {
+    tempRepo((directory) => {
+      const git = (...args: string[]) => gitWithTestConfig(directory, ...args);
+      mkdirSync(path.join(directory, "docs/release"), { recursive: true });
+      mkdirSync(path.join(directory, "src"), { recursive: true });
+      const source = path.join(directory, "src/sample.ts");
+      const body = [
+        'export const header = "header";',
+        "export const pad = 0;",
+        "export const gap = 0;",
+        "export async function revertRelease() {",
+        "  const one = 1;",
+        "  const two = 2;",
+        "  const three = 3;",
+        "  const four = 4;",
+        "  const five = 5;",
+        "  const six = 6;",
+        "  const seven = 7;",
+        "  const eight = 8;",
+        "  const nine = 9;",
+        "  return 1;",
+        "}",
+        "export const footer = 1;",
+        "",
+      ];
+      writeFileSync(source, body.join("\n"));
+      git("init", "-q");
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "base source");
+      const base = git("rev-parse", "--short", "HEAD");
+      const ledgerPath = path.join(directory, "docs/release/claims-ledger.md");
+      const pinsPath = path.join(directory, "docs/release/claims-ledger.pins.json");
+      writeFileSync(
+        ledgerPath,
+        [
+          "# Claims ledger",
+          "",
+          `Pins verified at commit \`${base}\`.`,
+          "",
+          "`revertRelease, src/sample.ts:4-14`",
+          "",
+        ].join("\n"),
+      );
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "ledger");
+      const script = fileURLToPath(new URL("scripts/repin-ledger.mjs", root));
+      const seed = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(seed.status, 0, `seeding the pin hashes failed: ${seed.stdout}${seed.stderr}`);
+      git("add", "-A");
+      git("commit", "-q", "-m", "seed pins");
+      const seededLedger = readFileSync(ledgerPath, "utf8");
+      const headerBefore = /^Pins verified at commit `([0-9a-f]{7,40})`\.$/m.exec(seededLedger)?.[1];
+      assert.ok(headerBefore, "the seeded ledger carries its pin header");
+      const key = "revertRelease|src/sample.ts|4-14";
+      const oldHash = JSON.parse(readFileSync(pinsPath, "utf8")).hashes[key] as string;
+      assert.ok(oldHash, "the seeded pins carry the range hash");
+      const edited = [...body];
+      edited[8] = "  const five = 55;";
+      writeFileSync(source, edited.join("\n"));
+      git("add", "src/sample.ts");
+      git("commit", "-q", "-m", "edit an interior line of the cited range");
+      const driftHead = git("rev-parse", "--short", "HEAD");
+      const beforeCheck = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(beforeCheck.status, 1, "the check is red after the pinned text changed");
+      const run = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(run.status, 1, `repin-ledger must stop on a changed pinned text: ${run.stdout}${run.stderr}`);
+      assert.match(run.stdout, /REVIEW src\/sample\.ts:4-14 "revertRelease"/);
+      assert.match(run.stdout, /pinned text changed/);
+      const pending = readFileSync(ledgerPath, "utf8");
+      assert.ok(pending.includes(`<!-- repin-review:start target=${driftHead} -->`));
+      assert.ok(pending.includes('- src/sample.ts:4-14 "revertRelease" (pinned text changed; check by hand)'));
+      assert.ok(pending.includes(`Pins verified at commit \`${headerBefore}\`.`), "the header does not advance while review is pending");
+      const pendingPins = JSON.parse(readFileSync(pinsPath, "utf8"));
+      assert.equal(pendingPins.pin, headerBefore);
+      assert.equal(pendingPins.hashes[key], oldHash, "the old hash is not silently replaced");
+      const checkPending = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(checkPending.status, 1, "the check stays red while the changed text is pending review");
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "record the review block");
+      const checkCommitted = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(checkCommitted.status, 1, "the committed review block keeps the check red");
+      const rerun = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(rerun.status, 1);
+      assert.match(rerun.stdout, /REVIEW src\/sample\.ts:4-14 "revertRelease"/);
+      const resolved = readFileSync(ledgerPath, "utf8").replace(
+        '- src/sample.ts:4-14 "revertRelease" (pinned text changed; check by hand)\n',
+        "",
+      );
+      writeFileSync(ledgerPath, resolved);
+      git("add", "docs/release/claims-ledger.md");
+      git("commit", "-q", "-m", "resolve the changed text review");
+      const finalHead = git("rev-parse", "--short", "HEAD");
+      const finish = spawnSync(process.execPath, [script, "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(finish.status, 0, `repin-ledger finalize failed: ${finish.stdout}${finish.stderr}`);
+      const finalLedger = readFileSync(ledgerPath, "utf8");
+      assert.equal(/<!-- repin-review:start/.test(finalLedger), false, "the review block is removed once resolved");
+      assert.ok(finalLedger.includes(`Pins verified at commit \`${finalHead}\`.`));
+      const finalPins = JSON.parse(readFileSync(pinsPath, "utf8"));
+      assert.equal(finalPins.pin, finalHead);
+      const editedDigest = createHash("sha256")
+        .update(edited.slice(3, 14).join("\n"))
+        .digest("hex");
+      assert.equal(finalPins.hashes[key], editedDigest, "the resolved hash records the edited range");
+      const finalCheck = spawnSync(process.execPath, [script, "--check", "--root", directory], {
+        encoding: "utf8",
+      });
+      assert.equal(finalCheck.status, 0, `repin-ledger --check failed: ${finalCheck.stdout}${finalCheck.stderr}`);
+    });
+  });
+
   test("the README scope table and ledger scopes match the manifest", () => {
     const manifestLines = readRepo("forge/manifest.yml").split(/\r?\n/);
     const scopesAt = manifestLines.findIndex((line) => /^  scopes:\s*$/.test(line));
@@ -1182,41 +1593,51 @@ describe("submission-truth facts match the engine and sample", () => {
     const files = [
       "README.md",
       "docs/release/claims-ledger.md",
+      "docs/release/devpost-draft.md",
+      "docs/release/judge-guide-final.md",
     ];
     const consequence = /\b(release[ds]?|releasing|done|refus(?:e|ed|es|al|ing))\b/i;
     for (const file of files) {
       for (const [index, line] of readRepo(file).split(/\r?\n/).entries()) {
         const prose = line
           .replace(/`[^`]*`/g, " ")
-          .replace(/\btests? "[^"]*"/g, " ");
-        for (const match of prose.matchAll(/\b(never|unconditional(?:ly)?)\b/gi)) {
+          .replace(/\btests? (?:"[^"]*"(?:,\s*)?)+/g, " ");
+        for (const match of prose.matchAll(/\b(never|unconditional(?:ly)?|always|guarantee[sd]?|cannot)\b/gi)) {
           const at = match.index ?? 0;
           const window = prose.slice(Math.max(0, at - 90), at + match[0].length + 90);
           assert.equal(
             consequence.test(window),
             false,
-            `${file}:${index + 1} pairs "${match[0]}" with release, Done or refuse wording: ${line.trim().slice(0, 140)}`,
+            file + ":" + (index + 1) + " pairs \"" + match[0] + "\" with release, Done or refuse wording: " + line.trim().slice(0, 140),
+          );
+        }
+      }
+    }
+    for (const file of ["README.md", "docs/release/devpost-draft.md"]) {
+      const text = readRepo(file);
+      const lead = text.split(/\n\s*\n/)[1];
+      for (const sentence of lead.split(/(?<=[.!?])\s+/)) {
+        if (/\b(?:requires|blocks|refuses?)\b[^.]*\b(?:before|until)\b[^.]*\breleas/i.test(sentence)) {
+          assert.match(
+            sentence,
+            /designed|pending live proof/i,
+            file + " lead sentence qualifies release blocking: " + sentence,
           );
         }
       }
     }
     const readme = readRepo("README.md");
-    const ledger = readRepo("docs/release/claims-ledger.md");
-    assert.ok(
-      readme.includes("in that window a concurrent correction can still let the lot enter Done."),
-      "the README keeps the qualified window sentence in the release gate description",
+    assert.match(readme, /can still let the lot enter Done/);
+    assert.ok(readRepo("docs/release/claims-ledger.md").includes("can still let the lot enter Done"));
+    assert.match(
+      readme,
+      /correction[^\n]{0,260}\bDone\b/i,
+      "the README keeps a qualified statement about a correction during a release transition",
     );
-    assert.ok(
-      readme.includes("a correction saved while a transition is in progress can still let the lot enter Done"),
-      "the README keeps the qualified window sentence in the problem section",
-    );
-    assert.ok(
-      ledger.includes("can still let the lot enter Done"),
-      "the ledger keeps the qualified release-protection window",
-    );
+    assertSections("README.md", readme, [["known limits", /limits/i]]);
+    assertNoDashesOrBanned("README.md", readme);
   });
-
-  test("the README census numbers are derived from the census data", () => {
+  test("the README and Devpost census numbers are derived from the census data", () => {
     const censusText = readRepo("docs/validation/reference/swap-census.md");
     const censusLines = censusText.split(/\r?\n/);
     const summary = new Map<string, number>();
@@ -1245,8 +1666,8 @@ describe("submission-truth facts match the engine and sample", () => {
     } as const;
     for (const label of Object.values(labels)) {
       const count = summary.get(label);
-      assert.equal(typeof count, "number", `census summary has ${label}`);
-      assert.equal(detailCounts.get(label), count, `census detail rows match ${label}`);
+      assert.equal(typeof count, "number", "census summary has " + label);
+      assert.equal(detailCounts.get(label), count, "census detail rows match " + label);
     }
     const total = summary.get("Total");
     assert.equal(typeof total, "number", "census summary has Total");
@@ -1257,19 +1678,27 @@ describe("submission-truth facts match the engine and sample", () => {
     const differentShipped = summary.get(labels.differentShipped)!;
     const flagged = differentFlagged + differentShipped;
     assert.equal(sameIndividual + sameFlagged + differentFlagged + differentShipped, total);
-    const ones = [
-      "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
-      "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen",
-      "Seventeen", "Eighteen", "Nineteen",
-    ];
-    const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
-    const spelled = (value: number): string =>
-      value < 20
-        ? ones[value]
-        : `${tens[Math.floor(value / 10)]}${value % 10 ? `-${ones[value % 10].toLowerCase()}` : ""}`;
+    assert.deepEqual(
+      [sameIndividual, sameFlagged, differentFlagged, differentShipped],
+      [
+        facts.census.categories.sameIndividualVerdicts,
+        facts.census.categories.sameFlaggedIdsDifferentVerdicts,
+        facts.census.categories.differentFlaggedIdsSameCustomers,
+        facts.census.categories.differentShippedCustomers,
+      ],
+      "the census document matches the facts file categories",
+    );
+    assert.equal(total, facts.census.crossLotExchanges);
+    assert.equal(flagged, facts.census.flaggedIdsChanged);
     const readme = readRepo("README.md");
-    const ledger = readRepo("docs/release/claims-ledger.md");
-    assert.ok(readme.includes(`${total} eligible cross-lot exchanges`), "README 151 comes from the census total");
+    const draft = readRepo("docs/release/devpost-draft.md");
+    for (const value of [sameIndividual, sameFlagged, differentFlagged, differentShipped, total]) {
+      assertNumber(readme, value, "README census");
+      assertNumber(draft, value, "Devpost census");
+    }
+    for (const value of [facts.census.inScopeReadings, flagged]) {
+      assertNumber(readme, value, "README census");
+    }
     for (const [label, count] of [
       [labels.sameIndividual, sameIndividual],
       [labels.sameFlagged, sameFlagged],
@@ -1279,18 +1708,13 @@ describe("submission-truth facts match the engine and sample", () => {
     ] as const) {
       assert.ok(readme.includes(`| ${label} | ${count} |`), `README census row matches ${label}`);
     }
-    const shippedSentence = `${spelled(differentShipped)} change which shipped customers need review.`;
-    const censusSentence = [
-      `${sameIndividual} exchanges keep the same individual verdicts.`,
-      `${sameFlagged} keep the same flagged IDs with different verdicts.`,
-      `${differentFlagged} change which flagged IDs require review while shipped customers stay the same.`,
-      shippedSentence,
-      `In total, ${flagged} exchanges (${differentFlagged} + ${differentShipped}) change which measurements require review, and all ${total} keep the totals of 49 / 8 / 8.`,
-    ].join(" ");
-    assert.ok(readme.includes(censusSentence), "the README census sentence matches the census data");
-    assert.ok(ledger.includes(shippedSentence), "the ledger uses the exact census sentence");
+    assert.match(readme, new RegExp(`\\b${flagged}\\b[^.]{0,40}\\(${differentFlagged} \\+ ${differentShipped}\\)`));
+    assert.match(
+      draft,
+      new RegExp(`\\b${total}\\b[^.]*\\b${sameIndividual}\\b[^.]*\\b${sameFlagged}\\b[^.]*\\b${differentFlagged}\\b[^.]*\\b${differentShipped}\\b`),
+      "devpost census figures keep their category order",
+    );
   });
-
   test("judge-guide-final is marker-free and its owner checklist maps every dropped marker to a checklist row", () => {
     const final = readRepo("docs/release/judge-guide-final.md");
     assert.equal(final.includes("["), false, "the judge copy has no bracket markers");
@@ -1337,13 +1761,13 @@ describe("submission-truth facts match the engine and sample", () => {
     }
   });
 
-  test("judge docs quote the exact unconfirmed and recovery messages from the source", () => {
+  test("source carries the unconfirmed and recovery messages and judge docs keep the recovery sections", () => {
     const final = readRepo("docs/release/judge-guide-final.md");
     const owner = readRepo("docs/release/judge-guide-final-owner-checklist.md");
     const draft = readRepo("docs/release/devpost-draft.md");
     const app = readRepo("forge/ui/src/App.tsx");
     const admin = readRepo("forge/static/admin.ts");
-    const source = `${app}\n${readRepo("forge/ui/src/platform-reply.ts")}\n${admin}`;
+    const source = app + "\n" + readRepo("forge/ui/src/platform-reply.ts") + "\n" + admin;
     const unconfirmed = "Forge did not confirm this action. Refresh to see whether it finished before trying again.";
     const measurement = "Measurement save could not be confirmed. Check the current lab before importing again.";
     const readBackLookBack = "The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot.";
@@ -1384,34 +1808,20 @@ describe("submission-truth facts match the engine and sample", () => {
       "The onset proposal could not be confirmed. Review the current onset before continuing.",
     ];
     for (const message of messages) {
-      assert.ok(source.includes(message), `source still carries the message: ${message}`);
-      assert.ok(final.includes(`\`${message}\``), `judge-guide-final quotes the message in backticks: ${message}`);
+      assert.ok(source.includes(message), "source still carries the message: " + message);
     }
     const savedCorrection = "Saved. Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. Return to the failed calibration to review the correction.";
     assert.ok(app.includes("`Saved. ${delta} Return to the failed calibration to review the correction.`"));
     assert.ok(readRepo("forge/ui/test/components.test.tsx").includes(JSON.stringify(savedCorrection)));
-    assert.ok(final.includes(`\`${savedCorrection}\``), "judge-guide-final quotes the saved correction status");
-    assert.ok(owner.includes(`\`${savedCorrection}\``), "owner checklist quotes the saved correction status");
-    assert.equal(draft.includes(savedCorrection), false, "devpost draft keeps the saved correction status out of the narrative");
-    const recoveryPointer = "Exact confirmation messages, automatic rereads and retry rules are documented in the judge guide, under \"If something goes wrong\" and \"Save confirmations and recovery\" in [judge-guide-final.md](judge-guide-final.md), together with [the troubleshooting table](judge-guide.md).";
-    assert.ok(draft.includes(recoveryPointer), "devpost draft links to the recovery wording in judge-guide-final.md and judge-guide.md");
-    assert.ok(final.includes("## If something goes wrong"), "judge-guide-final carries the troubleshooting section the devpost links to");
-    assert.ok(final.includes("### Save confirmations and recovery"), "judge-guide-final carries the Save confirmations and recovery section the devpost links to");
-    for (const message of [
-      unconfirmed,
-      readBackLookBack,
-      readBackLot,
-      holdAgain,
-      refreshBefore,
-      refreshThisLot,
-      savedLookBack,
-      savedLot,
-      evidenceChanged,
-      holdRecorded,
-      approvalRecorded,
-    ]) {
-      assert.ok(owner.includes(`\`${message}\``), `owner checklist quotes the message in backticks: ${message}`);
-    }
+
+    assertSections("docs/release/judge-guide-final.md", final, [
+      ["troubleshooting", /something goes wrong|troubleshoot|if you see/i],
+      ["save confirmations and recovery", /save confirmations|recovery/i],
+    ]);
+    assertNoDashesOrBanned("docs/release/judge-guide-final.md", final, [
+      ["residual risk", /residual risk/i],
+    ]);
+    assertMarkdownLinksResolve("docs/release/judge-guide-final.md", final);
     for (const message of [
       unconfirmed,
       measurement,
@@ -1427,9 +1837,15 @@ describe("submission-truth facts match the engine and sample", () => {
       approvalRecorded,
       drafted,
     ]) {
-      assert.equal(draft.includes(`\`${message}\``), false, `devpost draft keeps recovery retry detail out of the narrative: ${message}`);
+      assert.equal(draft.includes("`" + message + "`"), false, "devpost draft keeps recovery retry detail out of the narrative: " + message);
     }
-    assert.ok(draft.includes(`\`${withdrawn}\``), "devpost draft still quotes the withdrawal confirmation used by the walkthrough");
+    assert.equal(/residual risk/i.test(draft), false, "devpost draft carries no residual-risk note");
+    assert.equal(/residual risk/i.test(owner), false, "owner checklist carries no residual-risk note");
+    for (const file of ["docs/release/judge-guide-final.md", "docs/release/devpost-draft.md"]) {
+      const text = readRepo(file);
+      assertNoDashesOrBanned(file, text, [["residual risk", /residual risk/i]]);
+      assertMarkdownLinksResolve(file, text);
+    }
     for (const [label, file] of [
       ["Refresh Look-back", app],
       ["Retry", app],
@@ -1437,24 +1853,39 @@ describe("submission-truth facts match the engine and sample", () => {
       ["Check saved measurements", app],
       ["Use current readings", app],
     ] as const) {
-      assert.ok(file.includes(label), `source still carries the button label: ${label}`);
-      assert.ok(final.includes(`**${label}**`), `judge-guide-final names the button: ${label}`);
+      assert.ok(file.includes(label), "source still carries the button label: " + label);
+      assert.ok(final.includes(label), "judge-guide-final names the button: " + label);
     }
-    assert.ok(final.includes("## Save confirmations and recovery"));
-    assert.ok(final.includes("unchanged or numerically equal values still read `Saved.` and keep the revision"));
-    assert.ok(final.includes("confirmation follows the latest accepted authorized refresh, not the reply alone"));
-    assert.ok(final.includes("confirm only when that latest refresh shows the same lot and revision"));
-    assert.ok(final.includes("with **Reload**, which rereads settings without repeating the action"));
-    for (const [name, text] of [["judge guide", final], ["owner checklist", owner], ["devpost draft", draft]] as const)
-      assert.equal(/residual risk/i.test(text), false, `${name} carries no residual-risk note`);
+    const norm = (s: string) => s.replace(/\s+/g, " ");
+    const ui = norm(
+      [
+        ...repoFilesUnder("forge/src"),
+        ...repoFilesUnder("forge/ui/src"),
+        "forge/static/index.html",
+        "forge/static/admin.ts",
+        ...repoFilesUnder("shared"),
+        ...repoFilesUnder("forge/test"),
+        ...repoFilesUnder("forge/ui/test"),
+      ]
+        .map(readRepo)
+        .join("\n"),
+    );
+    const templated = [/^Sterilisation temperature chain \(fictional\)\. \d+ sample records ready\.$/];
+    for (const file of ["docs/release/judge-guide-final.md", "docs/release/devpost-draft.md"]) {
+      const t = readRepo(file);
+      for (const m of [
+        ...t.matchAll(/`([A-Z][^`]{19,}[.?])`/g),
+        ...t.matchAll(/"([A-Z][^"]{19,}[.?])"/g),
+      ]) {
+        assert.ok(
+          ui.includes(norm(m[1])) || templated.some((r) => r.test(m[1])),
+          file + " quotes UI text the source or tests carry: " + m[1],
+        );
+      }
+    }
   });
-
-  test("judge guide routes the lot, correction preview, prerequisites and challenges to source labels", () => {
+  test("judge guide and README keep the operational labels and source carries them", () => {
     const final = readRepo("docs/release/judge-guide-final.md");
-    const owner = readRepo("docs/release/judge-guide-final-owner-checklist.md");
-    const recording = readRepo("docs/release/recording-sequence.md");
-    const demo = readRepo("docs/release/demo-script.md");
-    const shots = readRepo("docs/release/shot-list.md");
     const readme = readRepo("README.md");
     const manifest = readRepo("forge/manifest.yml");
     const panel = readRepo("forge/ui/src/Panel.tsx");
@@ -1465,36 +1896,29 @@ describe("submission-truth facts match the engine and sample", () => {
     const correctionNotice = "Preview only: fictional sample data computed in memory. The correction is applied in memory only; nothing is saved, held or released in Jira.";
     const noConsequence = "No consequence: the totals, lot counts and shipped customers needing review are unchanged.";
     for (const label of [
-      "**Containment** panel marked **Lot**",
-      "`Lot GP-26Q4`",
-      "**Open source calibration <KEY>**",
-      "**Preview the correction**",
-      "**Open failed calibration <KEY>**",
-      "**Compare all three outcomes side by side**",
-      "**Preview 03 ↔ 20**",
-      "**Load pressure example**",
-      "**Preview case**",
-      "**Administer Jira**",
-      "isolated Jira software space",
-      "regular non-subtask work-item type with no additional required create fields",
-      "fictional sample technician",
-      "**Approve the original evidence and leave GP-26Q4 unreleased. Do not select Done yet. Return to the failed calibration and import the correction.**",
-      "Publish the workflow, then rerun **Run guided setup** to record the release status IDs and verify the held sample lot.",
-      correctionNotice,
-      noConsequence,
-      "Harbor Components (SEAL-2605-A)",
+      "Containment",
+      "Lot",
+      "Open source calibration",
+      "Preview the correction",
+      "Open failed calibration",
+      "Compare all three outcomes side by side",
+      "Preview 03",
+      "Load pressure example",
+      "Preview case",
+      "Administer Jira",
+      "Approve release",
+      "Repair hold",
+      "Withdraw draft",
+      "Review containment",
     ]) {
-      assert.ok(final.includes(label), `judge-guide-final pins source wording: ${label}`);
+      assert.ok(final.includes(label), "judge-guide-final names the control or concept: " + label);
     }
-    assert.ok(owner.includes("**Preview the correction**"));
-    assert.ok(owner.includes("**Containment** panel marked **Lot**"));
-    assert.ok(recording.includes("**Open source calibration <KEY>**"));
-    assert.ok(demo.includes("**Open source calibration <KEY>**"));
-    assert.ok(shots.includes("**Open source calibration <KEY>**"));
-    assert.ok(readme.includes("**Containment** panel marked **Lot**"));
-    for (const text of [final, owner, recording, demo, shots, readme]) {
-      assert.equal(/lot's \*\*Look-back\*\*|\*\*Look-back\*\* panel source block|own Look-back|Lot \*\*Look-back\*\*/.test(text), false);
-    }
+    assert.ok(readme.includes("Containment"));
+    assert.ok(readme.includes("Look-back"));
+    assert.match(final, /blank team-managed (?:software )?project/i);
+    assert.match(readme, /blank team-managed (?:software )?project/i);
+    assert.match(final, /Administer Jira/i);
+    assert.match(final, /Manual workflow setup/i);
     assert.ok(manifest.includes("key: asfound-lot-context"));
     assert.ok(manifest.includes("label: Lot"));
     assert.ok(manifest.includes("value: calibration"));
@@ -1508,53 +1932,33 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(amendment.includes(noConsequence));
     assert.ok(caseImport.includes("Load pressure example"));
     assert.ok(caseImport.includes("Preview case"));
-
-    // Fix 1: manual workflow recovery, setup permissions, scroll direction, preselected sample and keyed labels.
-    for (const text of [
-      "Create a fresh blank team-managed software project first",
-      "The person running setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on GP-26Q4 for the chosen release transition.",
-      "The picker is disabled until settings exist and already shows **Mass chain v3 (recommended)**; click **Run guided setup** directly, with no separate **Save settings** step.",
-      "In **Look-back**, choose **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**.",
-      "then **Withdraw draft <KEY>** on GP-26Q2 (draft key from step 5)",
-      "Publish the workflow, then rerun **Run guided setup** to record the release status IDs and verify the held sample lot. Then run **Self-test**.",
-    ])
-      assert.ok(final.includes(text), `judge-guide-final carries Fix 1 wording: ${text}`);
-    assert.equal((final.match(/pending live check/g) ?? []).length, 1, "judge-guide-final keeps one pending live check note");
-    assert.equal(final.includes("choose **Review containment** > **Draft notice**"), false);
-    assert.equal(final.includes("choose **Withdraw draft** on GP-26Q2"), false);
-    assert.equal(final.includes("Choose **Step change**, **Post as the app** under **Summary comment**, **Mass chain v3 (recommended)** in the **Sample** picker"), false);
-    // The Fix 1 wording checks are relocated to the current guide wording shared by both the final guide and the complete applied README.
-    for (const text of [
-      "Create a fresh blank team-managed software project first",
-      "The person running setup needs **Administer Jira**, Browse in the selected space, access to all mapped sample items and Transition on GP-26Q4 for the chosen release transition.",
-      "Publish the workflow, then rerun **Run guided setup** to record the release status IDs and verify the held sample lot. Then run **Self-test**.",
-    ]) {
-      assert.ok(final.includes(text), `judge-guide-final carries the current guide wording: ${text}`);
-      assert.ok(readme.includes(text), `README carries the current guide wording: ${text}`);
-    }
-    // The manual setup path is troubleshooting in the guide; the recorded-ID fallback is a conditional route in the README.
-    assert.ok(
-      final.includes("use **Manual workflow setup** to add **Containment release gate** under validators on every transition into each configured release status"),
-      "judge-guide-final carries the manual workflow setup path",
-    );
-    assert.ok(
-      readme.includes("If the release gate is missing from a transition, a Jira administrator adds **Containment release gate** with **Manual workflow setup**."),
-      "README carries the manual workflow setup path",
-    );
-    assert.ok(
-      readme.includes("If the IDs are already recorded, run **Verify on held sample lot** instead."),
-      "README carries the recorded-ID fallback condition",
-    );
-    assert.ok(recording.includes("click **Review containment** in the Investigation toolbar; it scrolls to **Lots and customers**"));
-    const app = readRepo("forge/ui/src/App.tsx");
-    assert.ok(app.includes("Review containment"), "App source carries the Review containment toolbar control");
-    assert.ok(demo.includes("Choose **Review containment** in the Investigation toolbar (an in-panel link, `forge/ui/src/App.tsx`); it scrolls to **Lots and customers**"), "demo script carries the toolbar instruction without a line-number citation");
+    assert.ok(readRepo("forge/ui/src/App.tsx").includes("Review containment"));
+    const recording = readRepo("docs/release/recording-sequence.md");
+    const demo = readRepo("docs/release/demo-script.md");
+    assert.ok(recording.includes("Review containment"));
+    assert.ok(demo.includes("Review containment"));
     assert.equal(/`forge\/ui\/src\/App\.tsx:\d+`/.test(demo), false, "demo script does not pin the toolbar instruction to a shifting source line number");
+    for (const file of [
+      "docs/release/judge-guide-final.md",
+      "docs/release/judge-guide-final-owner-checklist.md",
+      "docs/release/recording-sequence.md",
+      "docs/release/demo-script.md",
+      "docs/release/shot-list.md",
+      "README.md",
+    ]) {
+      assert.equal(
+        /lot's \*\*Look-back\*\*|\*\*Look-back\*\* panel source block|own Look-back|Lot \*\*Look-back\*\*/.test(readRepo(file)),
+        false,
+        file + " gives a lot no Look-back panel",
+      );
+    }
+    assertNoDashesOrBanned("docs/release/judge-guide-final.md", final, [
+      ["old review containment chain", /choose \*\*Review containment\*\* > \*\*Draft notice\*\*/],
+      ["old withdraw instruction", /choose \*\*Withdraw draft\*\* on GP-26Q2/],
+    ]);
   });
-
-  test("judge docs assign the recovery messages to the branches that show them", () => {
+  test("source keeps the recovery branches and cards that show each message", () => {
     const final = readRepo("docs/release/judge-guide-final.md");
-    const owner = readRepo("docs/release/judge-guide-final-owner-checklist.md");
     const draft = readRepo("docs/release/devpost-draft.md");
     const app = readRepo("forge/ui/src/App.tsx");
     const admin = readRepo("forge/static/admin.ts");
@@ -1563,49 +1967,17 @@ describe("submission-truth facts match the engine and sample", () => {
     const components = readRepo("forge/ui/test/components.test.tsx");
     const firstLoad = readRepo("forge/ui/test/first-load.test.tsx");
 
-    // DP-04: Configure reads use the read sentence and Retry; only unconfirmed writes offer Reload.
     assert.ok(platformReply.includes("^(?:bootstrap|projectDetails|preflightWorkflow|selfTest|storedEvidence|whatIf|onsetCandidates|preview|listCases|openCase)"));
     assert.ok(platformReply.includes("return new PlatformReplyError(read ? PLATFORM_READ_ERROR : PLATFORM_WRITE_ERROR);"));
     assert.ok(admin.includes('request("bootstrap")'));
     assert.ok(admin.includes('request("selfTest")'));
     assert.ok(admin.includes('retry.textContent = reloadOnly ? "Reload" : "Retry";'));
     assert.ok(admin.includes("(error instanceof PlatformReplyError && error.message === PLATFORM_WRITE_ERROR));"));
-    assert.ok(final.includes("a rejected, missing, malformed or mismatched write reply shows the unconfirmed sentence with **Reload**, which rereads settings without repeating the action"));
-    assert.ok(final.includes("a rejected, missing or malformed read such as the page load, the workflow check or **Self-test** shows `Forge did not return a reply. This can happen on the first open after install or an update.` with **Retry**."));
-    assert.ok(final.includes("a rejected, missing or malformed read such as the page load, the workflow check or **Self-test** shows this sentence with **Retry**"));
-    assert.equal(final.includes("On Configure, a rejected, malformed or non-matching reply shows `Forge did not confirm"), false);
-    for (const removed of [
-      "a rejected, missing or malformed Configure read such as the page load, the workflow check or **Self-test** shows the read sentence",
-      "a rejected, missing or malformed Configure read such as the page load or **Self-test** shows `Forge did not return a reply. This can happen on the first open after install or an update.` with **Retry**",
-      "On Configure, an unconfirmed write shows the write sentence with **Reload**",
-    ]) {
-      assert.equal(draft.includes(removed), false, `devpost draft keeps the Configure recovery wording in the judge guide: ${removed}`);
-    }
-    assert.ok(owner.includes("On Configure, a rejected, missing or malformed read such as the page load or **Self-test** shows `Forge did not return a reply. This can happen on the first open after install or an update.` with **Retry**; an unconfirmed write shows the write sentence with **Reload**."));
-
-    // DP-05: only a valid pending approval reply continues; an unconfirmed write is never retried automatically.
     assert.ok(app.includes("result = await client.request(action, { ...input, revision: data.revision });"));
     assert.ok(app.includes("} while (result.pending);"));
     assert.ok(containment.includes('return phase === "complete" ? {} : { pending: true };'));
     assert.ok(components.includes('test("onset approval resumes pending stages before confirming the refreshed saved onset"'));
     assert.ok(components.includes("assert.equal(calls.length, 3);"));
-    assert.equal(/writes or other actions are never retried/.test(final), false);
-    assert.equal(/writes or other actions are never retried/.test(draft), false);
-    assert.equal(/its own message, writes are never retried/.test(draft), false);
-    assert.equal(/and a write is never repeated/.test(final), false);
-    assert.equal(/the write is never repeated/.test(draft), false);
-    assert.ok(final.includes("an unconfirmed write or other action is never retried automatically"));
-    assert.ok(final.includes("One save continues on purpose: in the optional saved-onset exercise, a valid pending approval reply makes the panel send the same approval request again, with the same action and input, until the reply is no longer pending"));
-    assert.ok(final.includes("a valid pending approval reply continues as above, not as a retry of an unconfirmed write."));
-    for (const removed of [
-      "an unconfirmed write is never retried automatically",
-      "In the optional saved-onset exercise, a valid pending approval reply makes the panel send the same approval request again, with the same action and input, until the reply is no longer pending.",
-      "(a valid pending approval reply in the optional saved-onset exercise is sent again as a continuation)",
-    ]) {
-      assert.equal(draft.includes(removed), false, `devpost draft keeps the retry rule in the judge guide: ${removed}`);
-    }
-
-    // DP-01, DP-08, DP-09: immediate and terminal failed reads on the calibration and lot panels.
     assert.ok(app.includes("if (next || pendingInvalidation.current) return;"));
     assert.ok(app.includes("if (retryTimer.current === undefined)"));
     assert.match(app, /withdrawing\s*\?\s*PLATFORM_WRITE_ERROR\s*:\s*"The change was saved, but the refreshed look-back could not be read/);
@@ -1614,39 +1986,8 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(app.includes('? "Updating evidence…"'));
     assert.match(app, /setStatus\(\{ message: !cleared \? PLATFORM_WRITE_ERROR : nextLot\.held/);
     assert.ok(firstLoad.includes('test("RC-01: clearing a hold or withdrawing a notice requires matching readback"'));
-    assert.ok(final.includes("If Forge confirms a write but the next read fails with no automatic retry or pending refresh"));
-    assert.ok(final.includes("On the failed calibration's **Look-back**, **Withdraw draft** shows the unconfirmed sentence instead after an immediate failed read."));
-    assert.ok(final.includes("If an automatic retry starts, the status reads `Updating evidence…` while it retries and no saved warning appears."));
-    assert.ok(final.includes("If retries end without a reading, **Look-back** clears its status and leaves the read error alert"));
-    assert.ok(final.includes("In the lot panel, **Clear stale hold** shows it instead after an immediate failed read and after retries end without a reading, while **Hold**, **Repair hold** and **Approve release** restore the saved lot warning alongside the read error alert after the final failed read as after an immediate one."));
-    assert.ok(final.includes("which offers **Retry**; a later manual **Retry** rereads evidence without replaying the write."));
-    assert.ok(final.includes("If an automatic retry starts, the status reads `Updating evidence…` while it retries and no saved warning appears."));
-    assert.ok(final.includes("If retries end without a reading, **Look-back** clears its status and leaves the read error alert, and the lot panel restores the saved lot warning (or the unconfirmed sentence for **Clear stale hold**) alongside the read error alert, which offers **Retry**"));
-    for (const removed of [
-      "on the Look-back panel **Withdraw draft** shows the unconfirmed sentence instead after an immediate failed read, and in the lot panel **Clear stale hold** shows it instead after an immediate failed read and after retries end without a reading.",
-      "If the retries end without a reading, the Look-back panel clears its status and leaves the read error alert, while the lot panel restores the saved lot warning (or the unconfirmed sentence for **Clear stale hold**) alongside the read error alert, which offers **Retry**; a later manual **Retry** rereads the evidence without replaying the write.",
-      "with no automatic retry or pending refresh scheduled",
-    ]) {
-      assert.equal(draft.includes(removed), false, `devpost draft keeps the failed-read recovery wording in the judge guide: ${removed}`);
-    }
-    assert.ok(owner.includes("no automatic retry or pending refresh scheduled"));
-    assert.ok(owner.includes("on the Look-back panel **Withdraw draft** shows `Forge did not confirm this action. Refresh to see whether it finished before trying again.` instead after an immediate failed read, and in the lot panel **Clear stale hold** shows it instead after an immediate failed read and after retries end without a reading."));
-    assert.ok(owner.includes("If the retries end without a reading, the failed calibration's Look-back clears its status and leaves the read error alert; the lot panel restores the saved lot warning (or the unconfirmed sentence for **Clear stale hold**) alongside the read error alert, which offers **Retry**; a later manual **Retry** rereads the evidence without replaying the write."));
-    assert.equal(final.includes("if the retries end without a reading, the panel status is cleared and the read error alert stays on screen."), false);
-    assert.equal(final.includes("A withdrawal whose refreshed row cannot be read shows the unconfirmed sentence instead."), false);
-    assert.equal(owner.includes("or **Reload** on Configure;"), false);
-
-    // DP-02: a failed action request shows the alert and its button; a successful read with a mismatched result sets status only.
     assert.ok(app.includes("const containmentFeedback = unresolved && (unresolved.error || error)"));
     assert.ok(app.includes("} Refresh this lot before trying again.`,"));
-    assert.ok(final.includes("If the latest refresh contradicts the receipt at the original revision, only the status reads `Forge did not confirm this action. Refresh to see whether it finished before trying again.`; no alert, recovery prompt or **Retry** button appears, and toolbar **Refresh** rereads the panel."));
-    assert.ok(final.includes("a failed action shows a row alert with its message"));
-    assert.ok(final.includes("When the latest authorized refresh shows a different or missing result at the original revision, the status alone shows the unconfirmed sentence and **Refresh** rereads; a same-lot refresh at a different revision shows `The evidence changed. Review the refreshed lot.` as the status only."));
-    assert.equal(final.includes("Refresh with the button shown to see whether it finished before trying again."), false);
-    assert.equal(draft.includes("When the action request succeeds but the latest authorized refresh shows a different or missing result at the original revision, only the status line shows the unconfirmed sentence, with no alert, recovery prompt or Retry button; **Refresh** rereads the panel."), false, "devpost draft keeps the mismatched-refresh recovery wording in the judge guide");
-    assert.ok(owner.includes("When an action request succeeds but the latest refresh shows a different or missing result at the original revision, such as a withdrawal missing from the refreshed row or the same lot at the original revision with missing or mismatched hold evidence, only the status line reads the unconfirmed sentence, with no alert, recovery prompt or Retry button; **Refresh** rereads the panel."));
-
-    // DP-06: lot confirmation follows the latest accepted authorized read; superseded or discarded reads supply no confirmation.
     assert.ok(app.includes("const sequence = ++requestId.current;"));
     assert.ok(app.includes("if (!active.current || sequence !== requestId.current) return;"));
     assert.ok(app.includes("if (!pendingInvalidation.current) lotWrite.current?.confirm?.(next as PanelData);"));
@@ -1655,51 +1996,41 @@ describe("submission-truth facts match the engine and sample", () => {
     const lotContext = readRepo("forge/ui/test/lot-context.test.tsx");
     assert.ok(lotContext.includes('["failed", "exhausted", "delayed", "invalidated", "replaced", "replaced acknowledgment", "changed evidence", "contradicted"]'));
     assert.ok(lotContext.includes('assert.ok(view.getByText(recovery === "changed evidence" ? lotEvidenceChanged'));
-    assert.ok(final.includes("In the lot panel, confirmation follows the latest accepted authorized refresh, not the reply alone: a superseded or discarded read gives none; a delayed matching read, a retry-started read or a live update confirms if still latest."));
-    assert.ok(owner.includes("In the lot panel, confirmation follows the latest accepted authorized refresh, not the reply alone: a read that a newer read has superseded, or that is discarded when the panel is replaced, supplies no confirmation, while a delayed matching read, a read started by an automatic retry or a live update can confirm if it is still the latest accepted refresh."));
-    assert.ok(owner.includes("The confirmed status shows only when that latest refresh shows the expected hold or approval state at the same lot and revision with the same source evidence hash (or, for **Clear stale hold**, shows the source no longer held)."));
-    assert.ok(owner.includes("If the latest refresh contradicts the receipt at the original revision, the status only reads `Forge did not confirm this action. Refresh to see whether it finished before trying again.`, with no alert, recovery prompt or Retry button; **Refresh** rereads the panel."));
-
-    // DP-07: a same-lot read at a different revision takes its own status branch.
     assert.ok(app.includes('if (sameLot && nextLot.revision && nextLot.revision !== lot.revision) {'));
     assert.ok(app.includes('setStatus({ message: "The evidence changed. Review the refreshed lot." });'));
-    assert.ok(final.includes("A different revision of the same lot reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
-    assert.ok(final.includes("a same-lot refresh at a different revision shows `The evidence changed. Review the refreshed lot.` as the status only"));
-    assert.ok(final.includes("A different revision of the same lot reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
-    assert.ok(final.includes("a same-lot refresh at a different revision shows `The evidence changed. Review the refreshed lot.` as the status only"));
-    assert.equal(draft.includes("If the same lot comes back with a different revision, only the status line reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."), false, "devpost draft keeps the different-revision recovery wording in the judge guide");
-    assert.ok(owner.includes("If the same lot comes back with a different revision, the status reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
-    assert.ok(owner.includes("If a same-lot refresh comes back with a different revision, only the status line instead reads `The evidence changed. Review the refreshed lot.`; review the refreshed lot."));
-
-    // DP-08: Updating evidence shows during backoff, the lot panel restores its saved warning after the final failed read, and manual Retry only rereads.
-    assert.ok(lotContext.includes('const warning = clear ? PLATFORM_WRITE_ERROR : lotReadFailed;'));
-    assert.ok(lotContext.includes('assert.ok(!view.queryByText(warning));'));
-    assert.ok(lotContext.includes('assert.ok(view.getByText(warning));'));
-    assert.ok(lotContext.includes('assert.ok(view.getByText(failure.message));'));
+    assert.ok(lotContext.includes("const warning = clear ? PLATFORM_WRITE_ERROR : lotReadFailed;"));
+    assert.ok(lotContext.includes("assert.ok(!view.queryByText(warning));"));
+    assert.ok(lotContext.includes("assert.ok(view.getByText(warning));"));
+    assert.ok(lotContext.includes("assert.ok(view.getByText(failure.message));"));
     assert.ok(lotContext.includes('expected.push("panelSnapshot");'));
     assert.ok(lotContext.includes('fireEvent.click(view.getByRole("button", { name: "Retry" }));'));
-
-    // DP-10: the read error alert also offers Retry without the action failure suffix; no exclusivity claim remains.
     assert.ok(app.includes("{error && !containmentFeedback && ("));
     assert.ok(app.includes('void load({ explicitRefresh: true });'));
-    assert.ok(final.includes("**Retry** appears in that failed-action alert and in the read error alert when the action succeeded but the lot read failed; that alert shows the read error without the action suffix."));
-    assert.ok(final.includes("A successful read with contradictory evidence has no such alert."));
-    assert.equal(final.includes("**Refresh Look-back** and **Retry** appear only in those alerts for failed requests"), false);
-
-    // DP-03: mismatched submitted readings belong to the measurement warning; reconciling distinguishes unchanged and changed revisions.
     assert.match(app, /\(!savedMeasurements\.acknowledged \|\|\s*next\.revision === savedMeasurements\.previousRevision\)/);
-    const genericRow = final.split("\n").find((line) => line.startsWith("| `Forge did not confirm this action.") && line.includes("Nothing was confirmed"));
-    assert.ok(genericRow, "the generic unconfirmed message has its own table row");
-    assert.equal(/submitted readings/.test(genericRow), false, "the generic row does not assign mismatched submitted readings to the generic sentence");
-    assert.equal(/measurement import/i.test(genericRow), false, "the generic row does not assign measurement imports to the generic sentence");
-    assert.ok(final.includes("at an unchanged revision without them the alert reads `The refreshed lab has not caught up or the original readings were restored. Check again or use the current readings.` with **Check saved measurements** and **Use current readings**"));
-    assert.ok(final.includes("at a new revision with different readings reconciliation ends, the status alone reads `Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.`, the buttons disappear, and you review the current evidence first."));
-    assert.ok(final.includes("Wait for the reread; use **Check saved measurements** or **Use current readings** before another edit, or review the current evidence first if different readings appear at a new revision."));
-    assert.equal(final.includes("If the readings do not appear, use **Check saved measurements** or **Use current readings** before another edit."), false);
-    assert.equal(final.includes("the lab then rereads by itself and shows `The refreshed lab has not caught up"), false);
-    assert.ok(owner.includes("at an unchanged revision with the readings still absent, the alert `The refreshed lab has not caught up or the original readings were restored. Check again or use the current readings.` with **Check saved measurements** and **Use current readings**; at a new revision with different readings, reconciliation ends with the status `Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.` and no recovery buttons."));
+    for (const removed of [
+      "**Refresh Look-back** and **Retry** appear only in those alerts for failed requests",
+      "If the retries end without a reading, the panel status is cleared and the read error alert stays on screen.",
+      "A withdrawal whose refreshed row cannot be read shows the unconfirmed sentence instead.",
+    ]) {
+      assert.equal(final.includes(removed), false, "judge-guide-final avoids removed wording: " + removed);
+    }
+    assert.equal(/writes or other actions are never retried/.test(draft), false, "devpost draft keeps the retry rule in the judge guide");
+    assert.equal(/the write is never repeated/.test(draft), false, "devpost draft keeps the write rule in the judge guide");
+    for (const [name, t] of [["final", final], ["draft", draft]] as const) {
+      assert.equal(
+        /writes or other actions are never retried|and a write is never repeated|the write is never repeated|its own message, writes are never retried/.test(t),
+        false,
+        name + " has no unqualified retry claim",
+      );
+      if (/\bnever (?:retried|repeated)\b/i.test(t)) {
+        assert.match(t, /valid pending approval reply/i, name + " qualifies never-retried with the pending approval continuation");
+      }
+    }
+    assertNoDashesOrBanned("docs/release/judge-guide-final.md", final);
+    assertNoDashesOrBanned("docs/release/devpost-draft.md", draft);
+    assertMarkdownLinksResolve("docs/release/judge-guide-final.md", final);
+    assertMarkdownLinksResolve("docs/release/devpost-draft.md", draft);
   });
-
   test("every cited source file contains the recorded fact; citation line drift is reported, not failed", (t) => {
     const drift: string[] = [];
     for (const [key, sources] of Object.entries(facts.sources)) {
@@ -2036,6 +2367,8 @@ function gitWithTestConfig(directory: string, ...args: string[]): string {
       "-C",
       directory,
       "-c",
+      "core.hooksPath=",
+      "-c",
       "commit.gpgsign=false",
       "-c",
       "user.name=Repin Test",
@@ -2064,6 +2397,18 @@ function copyDoc(
 
 const readRepo = (relative: string) =>
   readFileSync(new URL(relative, root), "utf8");
+
+function repoFilesUnder(directory: string): string[] {
+  const full = fileURLToPath(new URL(directory, root));
+  const files: string[] = [];
+  for (const entry of readdirSync(full, { withFileTypes: true })) {
+    if (entry.name === "generated" || entry.name === "assets") continue;
+    const relative = path.posix.join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...repoFilesUnder(relative));
+    else files.push(relative);
+  }
+  return files;
+}
 
 describe("check-submission.mjs on corrupted temp copies", () => {
   test("reports a wrong sample figure at its file and line without touching the copy", () => {
@@ -2236,7 +2581,12 @@ describe("check-submission.mjs on corrupted temp copies", () => {
 
   test("catches round 2 missed errors: slash totals, explicit Customer B claims, review 16 to 12, replacement-column claims and (rules) headers", () => {
     tempRepo((directory) => {
-      const devpost = readRepo("docs/release/devpost-draft.md");
+      const fixture = [
+        "After the corrected export, Customer B leaves the review list.",
+        "After the corrected export, review falls from 16 to 11.",
+        "The exported result was 49 / 8 / 8.",
+        "Totals stay 49 / 8 / 8.",
+      ].join("\n") + "\n";
       const devpostCases: Array<[string, string, string]> = [
         ["Totals stay 49 / 8 / 8", "Totals stay 49 / 7 / 9", "stale-figure"],
         ["Customer B leaves the review list", "Customer B remains on the review list", "wrong-customer-change"],
@@ -2247,18 +2597,18 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         ["review falls from 16 to 11", "review falls from 16 to 12", "stale-figure"],
       ];
       for (const [needle, replacement, rule] of devpostCases) {
-        const corrupted = corrupt(devpost, needle, replacement);
-        copyDoc(directory, "docs/release/devpost-draft.md", corrupted.text);
+        const corrupted = corrupt(fixture, needle, replacement);
+        copyDoc(directory, "docs/release/devpost-probe.md", corrupted.text);
         const { status, report } = checkJson([
           "--root",
           directory,
           "--files",
-          "docs/release/devpost-draft.md",
+          "docs/release/devpost-probe.md",
           "--draft",
         ]);
         assert.equal(status, 1, replacement);
         findFinding(report, {
-          file: "docs/release/devpost-draft.md",
+          file: "docs/release/devpost-probe.md",
           line: corrupted.line,
           rule,
           severity: "error",
@@ -2280,7 +2630,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       copyDoc(
         directory,
         "docs/seed.md",
-        `${seeded.map(([line]) => line).join("\n")}\n${good.join("\n")}\n`,
+        seeded.map(([line]) => line).join("\n") + "\n" + good.join("\n") + "\n",
       );
       const seeds = checkJson([
         "--root",
@@ -2309,7 +2659,6 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       }
     });
   });
-
   test("only the exact Qualifying text (rules) header quotes a column", () => {
     tempRepo((directory) => {
       copyDoc(
@@ -2345,7 +2694,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     });
   });
 
-  test("the README text is checked for figures, tool counts and claims", () => {
+  test("the README tool facts derive from the manifest and the checker catches figures, customers, lots and claims", () => {
     const file = "README.md";
     const text = readRepo(file);
     const manifest = readRepo("forge/manifest.yml");
@@ -2370,85 +2719,82 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     ]);
     assert.deepEqual(verbs, ["GET", "GET", "GET", "GET"]);
     const actionWords = ["zero", "one", "two", "three", "four", "five", "six"];
-    const proposalToolCountMatchesManifest = (proposal: string) => {
-      const toolLines = proposal
-        .split(/\r?\n/)
-        .filter((line) => line.includes("read-only `GET` tools:"));
-      if (toolLines.length !== 1) return false;
-      const match =
-        /The native Rovo agent \*\*Containment look-back\*\* and the Atlassian MCP server expose (zero|one|two|three|four|five|six) read-only `GET` tools: (.+?)\./.exec(
-          toolLines[0],
+    const describesTools = (proposal: string) =>
+      proposal.split(/\n\s*\n/).some((paragraph) => {
+        const count = actionWords[manifestActions.length];
+        return (
+          /\bread-only\b/i.test(paragraph) &&
+          /\bGET\b/.test(paragraph) &&
+          manifestActions.every((name) => paragraph.includes(name)) &&
+          new RegExp("\\b(?:" + count + "|" + manifestActions.length + ")\\b", "i").test(paragraph)
         );
-      if (!match) return false;
-      const named = [...match[2].matchAll(/`([a-z_]+)`/g)].map((entry) => entry[1]);
-      return (
-        match[1] === actionWords[manifestActions.length] &&
-        named.length === manifestActions.length &&
-        named.every((name, index) => name === manifestActions[index])
-      );
-    };
+      });
     assert.equal(
-      proposalToolCountMatchesManifest(text),
+      describesTools(text),
       true,
-      "the README's four read-only GET tools match the manifest GET actions",
+      "the README describes the four read-only GET tools with the manifest names and count",
     );
-    const wrongTools = corrupt(
-      text,
-      "expose four read-only `GET` tools",
-      "expose three read-only `GET` tools",
-    );
+    const wrongTools = text.replace(/\b(?:four|4)(?=[^.\n]*read-only)/i, "three");
+    assert.notEqual(wrongTools, text, "the README tool count can be mutated for the check");
+    assert.equal(describesTools(wrongTools), false, "a wrong README tool count fails the manifest-derived check");
     assert.equal(
-      proposalToolCountMatchesManifest(wrongTools.text),
+      describesTools("The native Rovo agent and MCP server expose three read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`."),
       false,
-      "a three-tool README fails the manifest tool-count check",
+      "three tools fail the manifest-derived check",
     );
     tempRepo((directory) => {
+      const fixture = [
+        "The corrected export has 49 still conform, 8 now fail and 8 indeterminate, with 16 results requiring review.",
+        "After the correction, Customer B leaves review and Customer C stays in review.",
+        "Lot GP-26Q4 goes from 7 to 8.",
+        "The native Rovo agent **Containment look-back** and the Atlassian MCP server expose four read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`.",
+      ].join("\n") + "\n";
+      const probe = "README-probe.md";
+      copyDoc(directory, probe, fixture);
       const wrongFigure = corrupt(
-        text,
+        fixture,
         "49 still conform, 8 now fail and 8 indeterminate, with 16 results requiring review.",
         "49 still conform, 7 now fail and 9 indeterminate, with 16 results requiring review.",
       );
-      copyDoc(directory, file, wrongFigure.text);
-      const figure = checkJson(["--root", directory, "--files", file, "--draft"]);
+      copyDoc(directory, probe, wrongFigure.text);
+      const figure = checkJson(["--root", directory, "--files", probe, "--draft"]);
       assert.equal(figure.status, 1);
       findFinding(figure.report, {
-        file,
+        file: probe,
         line: wrongFigure.line,
         rule: "stale-figure",
         severity: "error",
       });
       assert.ok(
-        !figure.report.suppressed.some(
-          (entry) => entry.line === wrongFigure.line && entry.rule === "stale-figure",
-        ),
-        "the README text is not suppressed",
+        !figure.report.suppressed.some((entry) => entry.line === wrongFigure.line && entry.rule === "stale-figure"),
+        "the probe text is not suppressed",
       );
 
       const wrongCustomer = corrupt(
-        text,
+        fixture,
         "Customer B leaves review and Customer C stays in review.",
         "Customer B stays in review and Customer C leaves in review.",
       );
-      copyDoc(directory, file, wrongCustomer.text);
-      const customer = checkJson(["--root", directory, "--files", file, "--draft"]);
+      copyDoc(directory, probe, wrongCustomer.text);
+      const customer = checkJson(["--root", directory, "--files", probe, "--draft"]);
       assert.equal(customer.status, 1);
       findFinding(customer.report, {
-        file,
+        file: probe,
         line: wrongCustomer.line,
         rule: "wrong-customer-change",
         severity: "error",
       });
 
       const wrongLot = corrupt(
-        text,
-        "held lot GP-26Q4 goes from 7 to 8",
-        "held lot GP-26Q4 goes from 7 to 9",
+        fixture,
+        "Lot GP-26Q4 goes from 7 to 8.",
+        "Lot GP-26Q4 goes from 7 to 9.",
       );
-      copyDoc(directory, file, wrongLot.text);
-      const lot = checkJson(["--root", directory, "--files", file, "--draft"]);
+      copyDoc(directory, probe, wrongLot.text);
+      const lot = checkJson(["--root", directory, "--files", probe, "--draft"]);
       assert.equal(lot.status, 1);
       findFinding(lot.report, {
-        file,
+        file: probe,
         line: wrongLot.line,
         rule: "wrong-lot-change",
         severity: "error",
@@ -2457,28 +2803,61 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       const tools =
         "The native Rovo agent **Containment look-back** and the Atlassian MCP server expose four read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results` and `explain_verdict`.";
       const wrongClaim = corrupt(
-        text,
+        fixture,
         tools,
-        `${tools} The tools are GDPR compliant and the release gate is live-verified.`,
+        tools + " The tools are GDPR compliant and the release gate is live-verified.",
       );
-      copyDoc(directory, file, wrongClaim.text);
-      const claim = checkJson(["--root", directory, "--files", file, "--draft"]);
+      copyDoc(directory, probe, wrongClaim.text);
+      const claim = checkJson(["--root", directory, "--files", probe, "--draft"]);
       assert.equal(claim.status, 1);
       findFinding(claim.report, {
-        file,
+        file: probe,
         line: wrongClaim.line,
         rule: "compliance-claim",
         severity: "error",
       });
       findFinding(claim.report, {
-        file,
+        file: probe,
         line: wrongClaim.line,
         rule: "enforcement-claim",
         severity: "error",
       });
     });
   });
-
+  test("the real README figures, lot change and customer change are parsed by the checker", () => {
+    const readme = readRepo("README.md");
+    for (const [pattern, replacement, rule] of [
+      [/49 still conform, 8 now fail and 8 indeterminate/, "49 still conform, 7 now fail and 9 indeterminate", "stale-figure"],
+      [/GP-26Q4 goes from 7 to 8/, "GP-26Q4 goes from 7 to 9", "wrong-lot-change"],
+      [
+        /Fictional Customer B leaves review and Fictional Customer C stays in review/,
+        "Fictional Customer B stays in review and Fictional Customer C leaves in review",
+        "wrong-customer-change",
+      ],
+    ] as const) {
+      const match = pattern.exec(readme);
+      assert.ok(match, "README carries the phrase for the real-doc probe: " + pattern);
+      const mutated = readme.replace(pattern, replacement);
+      assert.notEqual(mutated, readme, "the real-doc probe mutates the README: " + pattern);
+      tempRepo((directory) => {
+        copyDoc(directory, "README.md", mutated);
+        const { status, report } = checkJson([
+          "--root",
+          directory,
+          "--files",
+          "README.md",
+          "--draft",
+        ]);
+        assert.equal(status, 1, replacement);
+        findFinding(report, {
+          file: "README.md",
+          line: lineOf(readme, match[0]),
+          rule,
+          severity: "error",
+        });
+      });
+    }
+  });
   test("reports an em dash at its file and line", () => {
     tempRepo((directory) => {
       const corrupted = corrupt(

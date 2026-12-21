@@ -34,12 +34,18 @@ function element<T extends HTMLElement>(id: string): T {
   if (!found) throw new Error(`Missing admin control ${id}`);
   return found as T;
 }
-const LEGAL_PLACEHOLDER_PATHS = {
-  "privacy-link": "./privacy.html",
-  "terms-link": "./terms.html",
+const LEGAL_LINKS = {
+  "privacy-link": "https://ridwannurudeen.github.io/containment-legal/privacy",
+  "terms-link": "https://ridwannurudeen.github.io/containment-legal/terms",
 };
-for (const [id, path] of Object.entries(LEGAL_PLACEHOLDER_PATHS))
-  element<HTMLAnchorElement>(id).setAttribute("href", path);
+for (const [id, url] of Object.entries(LEGAL_LINKS)) {
+  const link = element<HTMLAnchorElement>(id);
+  link.setAttribute("href", url);
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    void router.open(url);
+  });
+}
 
 const root = element("admin");
 const form = element<HTMLFormElement>("settings-form");
