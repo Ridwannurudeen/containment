@@ -89,13 +89,13 @@ Of the 23 BAL-01 readings from the June adjustment, there are 151 eligible cross
 
 | Check | Result | Date and source |
 | --- | --- | --- |
-| `forge`: `npm test` | 2,822 tests in 28 suites; 2,822 pass, 0 fail, 0 skipped | Measured on 21 December 2026 with `cd forge && npm run build && npm test`; `docs/release/claims-ledger.md` |
+| `forge`: `npm test` | 2,886 tests in 29 suites; 2,886 pass, 0 fail, 0 skipped | Measured on 21 December 2026 with `cd forge && npm run build && npm test`; `docs/release/claims-ledger.md` |
 | `forge`: `npm run test:lifecycle` | 302 of 302 lifecycle runs; pass 1, fail 0 | Measured on 21 December 2026 with `cd forge && npm run test:lifecycle`; `docs/release/claims-ledger.md` |
-| `node --test scripts/judge-rehearsal/rehearsal.test.mjs` | 55 tests; 55 pass, 0 fail | Measured on 21 December 2026 with `node --test scripts/judge-rehearsal/rehearsal.test.mjs`; `docs/release/claims-ledger.md` |
+| `node --test scripts/judge-rehearsal/rehearsal.test.mjs` | 56 tests; 56 pass, 0 fail | Measured on 21 December 2026 with `node --test scripts/judge-rehearsal/rehearsal.test.mjs`; `docs/release/claims-ledger.md` |
 | `bench-bridge`: `npm test` | 20 tests in 4 suites; 20 pass, 0 fail | Measured on 21 December 2026 with `cd bench-bridge && npm test`; `docs/release/claims-ledger.md` |
 | `node scripts/check-notice.mjs` | exit 0; 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages; 84 retained texts | Measured on 21 December 2026 with `node scripts/check-notice.mjs`; `docs/release/claims-ledger.md` |
 
-Parameterized suites expand the static test declarations to the runtime counts above. `forge` runs 28 suites on the judging path.
+Parameterized suites expand the static test declarations to the runtime counts above. `forge` runs 29 suites on the judging path.
 
 ## Permissions and scopes
 
