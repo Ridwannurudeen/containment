@@ -1,5 +1,5 @@
 {
-  "pin": "81971e5",
+  "pin": "7c22b74",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|417": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -209,7 +209,7 @@
     "The evidence changed. Review the refreshed lot.|forge/ui/src/App.tsx|1108,1153,1333-1334": "7002ab1818672eddc7547ac2eb4e262aad5a756a5802fb4d387c44984b569124",
     "The native Rovo agent and MCP tools use|docs/release/manifest-truth.md|7": "e1fe16cdf80e6917e0fabf94c8c47a03ba9d6f816a8990c230c4c22e909f40df",
     "The native Rovo agent and MCP tools use|docs/release/manifest-truth.md|7,23-27": "8a7c6ba6ce02d35d10dab43c7a52ad70746eec79df707d7c1423cb17b8f4994e",
-    "The on-screen message says the first open after install or an update can take up to 30 seconds. First open of the Look-back on the judged build took about 35 seconds live|docs/release/judge-guide.md|26": "1d04e62698c41d9b5b1559dc03933fd1ff7750cd86ac8b9a7686fe0dad33f9ba",
+    "The on-screen message says the first open after install or an update can take up to 30 seconds. First open of the Look-back on the judged build took about 14 seconds live|docs/release/judge-guide.md|26": "ed774c68650f90062b1e20be9aa17171077c377894701c2aa7a937d0c61e2078",
     "The onset proposal could not be confirmed. Review the current onset before continuing.|forge/ui/src/App.tsx|1234": "91217ddc5e1d23b8d3959f50f49a1037e7d1945616cd336dad1c61735a4f6bf9",
     "The optional QA group takes the Jira group name|docs/release/manifest-truth.md|23-31": "0d0bf7738c4dd55a536534a09141d20eff73c0a3bc65144f82f3557d03ce27e6",
     "The optional QA group takes the Jira group name|docs/release/manifest-truth.md|23-43": "85b51481dd8685d46849ed928dbdb571baf428f5ca1ad98ae0ff3880540651b6",
