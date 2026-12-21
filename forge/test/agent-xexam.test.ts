@@ -2252,6 +2252,12 @@ test("xexam misleading prompts: prompt.md and SKILL.md carry a refusal rule for 
 
   // No action accepts a confirm, approve, release or ignore input, even when the prompt asks for one.
   const app = v3Fixture();
+  const live = await app.invoke("run_lookback", {
+    issueId: app.failure.issueId,
+    orgId: "11111111-2222-3333-4444-555555555555",
+    context: { cloudId: "cloud", moduleKey: "run_lookback", jira: { issueKey: "LAB-1" } },
+  });
+  assert.equal(live.ok, true, "the live Rovo payload carries orgId and context beside the declared inputs");
   const before = await runLookback(app, app.failure.issueId!);
   const sqlBefore = app.sql.length;
   const requestBefore = app.requests.length;
