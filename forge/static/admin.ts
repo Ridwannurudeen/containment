@@ -34,9 +34,17 @@ function element<T extends HTMLElement>(id: string): T {
   if (!found) throw new Error(`Missing admin control ${id}`);
   return found as T;
 }
+const LEGAL_PLACEHOLDER_PATHS = {
+  "privacy-link": "./privacy.html",
+  "terms-link": "./terms.html",
+};
+for (const [id, path] of Object.entries(LEGAL_PLACEHOLDER_PATHS))
+  element<HTMLAnchorElement>(id).setAttribute("href", path);
+
 const root = element("admin");
 const form = element<HTMLFormElement>("settings-form");
 const fields = element<HTMLFieldSetElement>("settings-fields");
+const advancedSettings = element<HTMLDetailsElement>("advanced-settings");
 const project = element<HTMLSelectElement>("project");
 const createSpace = element<HTMLButtonElement>("create-space");
 const createSpaceStatus = element("create-space-status");
@@ -89,6 +97,7 @@ let dirty = false;
 let retryAction: (() => Promise<void>) | undefined;
 let projectRequest = 0;
 let railRunning = false;
+let setupVerified = false;
 
 function evidenceReady(sample: Bootstrap["sample"]): boolean {
   return !sample.resetting && !sample.resetRequired && sample.ready;
@@ -178,6 +187,13 @@ function controls(loading = false): void {
   openFailure.disabled = busy || !state || !!state.sample.resetting;
   openInvestigation.hidden = !state || !evidenceReady(state.sample) || !investigationProject();
   openInvestigation.disabled = busy || openInvestigation.hidden;
+  const primary = !hide
+    ? setupVerified && !openFailure.hidden
+      ? openFailure
+      : prepare
+    : openInvestigation.hidden ? saveButton : openInvestigation;
+  for (const button of [prepare, openFailure, openInvestigation, saveButton])
+    button.classList.toggle("primary", button === primary);
   retry.disabled = busy;
   installGate.disabled = busy || !state?.settings || dirty;
   verifyGate.disabled =
@@ -463,6 +479,11 @@ async function graphProbe(check: OptionalCheck): Promise<OptionalCheck> {
 }
 
 function clearSelfTest(): void {
+  setupVerified = false;
+  clearSelfTestResults();
+}
+
+function clearSelfTestResults(): void {
   if (!railRunning) clearRail();
   gateProtection.textContent =
     "Run Self-test to check workflow protection and any recorded Jira refusal.";
@@ -565,6 +586,9 @@ async function load(preserve = false, recoverFreshSpace = false): Promise<void> 
       additionalStatuses.value = (next.settings.additionalReleaseStatuses ?? []).join("\n");
       approverGroup.value = next.settings.approverGroup ?? "";
       refusalStatuses.value = (next.settings.refusalStatuses ?? []).join("\n");
+      if (policy.value !== "step" || writeBack.value !== "system" ||
+          additionalStatuses.value || approverGroup.value || refusalStatuses.value)
+        advancedSettings.open = true;
     } else {
       linkType.value = preferred(next.linkTypes, "Relates") ?? "";
       additionalStatuses.value = "";
@@ -611,8 +635,8 @@ async function load(preserve = false, recoverFreshSpace = false): Promise<void> 
   if (project.value && issueType.options.length <= 1) {
     const savedSpace = !!next.settings && next.settings.projectId === project.value;
     const message = `No work-item types are available to you in the ${savedSpace ? "saved" : "selected"} space. Retry or choose another space.`;
-    status.textContent = message;
     errorText.textContent = message;
+    status.textContent = "";
     retry.textContent = "Retry";
     retryAction = () => action(async () => {
       const selected = next.settings && next.settings.projectId === project.value
@@ -642,8 +666,9 @@ async function action(
   pending: string,
   focus?: () => HTMLElement,
   recoverFreshSpace = false,
+  validate?: () => boolean,
 ): Promise<void> {
-  if (busy) return;
+  if (busy || (validate && !validate())) return;
   busy = true;
   problem.hidden = true;
   status.textContent = pending;
@@ -667,7 +692,7 @@ async function action(
     retry.textContent = reloadOnly ? "Reload" : "Retry";
     retryAction = reloadOnly
       ? () => action(() => load(true, recoverFreshSpace), "Reloading lab settings…", () => recoverFreshSpace ? project : saveButton)
-      : () => action(work, pending, focus, recoverFreshSpace);
+      : () => action(work, pending, focus, recoverFreshSpace, validate);
     errorText.setAttribute("tabindex", "-1");
     errorText.focus();
   } finally {
@@ -681,6 +706,12 @@ async function action(
   }
 }
 
+form.addEventListener("invalid", ({ target }) => {
+  if (!(target instanceof HTMLElement) || !advancedSettings.contains(target)) return;
+  advancedSettings.open = true;
+  if (form.querySelector("input:invalid, select:invalid, textarea:invalid") === target)
+    target.focus();
+}, true);
 form.addEventListener("input", () => {
   optionalSettings();
   dirty = true;
@@ -720,6 +751,7 @@ createSpace.addEventListener("click", () => {
 project.addEventListener("change", () => {
   showCreateSpaceStatus("");
   dirty = true;
+  clearSelfTest();
   void action(async () => {
     await projectDetails();
     status.textContent = "";
@@ -727,6 +759,9 @@ project.addEventListener("change", () => {
 });
 function validSettingsDraft(): boolean {
   return form.reportValidity() && !!project.value && !!issueType.value;
+}
+function validWorkflowDraft(): boolean {
+  return form.reportValidity() && !!project.value;
 }
 function settingsDraft() {
   const issueTypeId = issueType.value;
@@ -751,7 +786,7 @@ checkWorkflow.addEventListener("click", () => {
   if (!validSettingsDraft()) return;
   void action(async () => {
     status.textContent = await preflightWorkflow();
-  }, "Checking the release workflow…", () => checkWorkflow);
+  }, "Checking the release workflow…", () => checkWorkflow, false, () => validWorkflowDraft() || !issueType.value);
 });
 async function save(): Promise<string> {
   clearSelfTest();
@@ -768,7 +803,8 @@ form.addEventListener("submit", (event) => {
   if (!validSettingsDraft()) return;
   void action(async () => {
     status.textContent = await save();
-  }, "Saving settings…", () => openInvestigation.hidden ? create : openInvestigation);
+  }, "Saving settings…", () => openInvestigation.hidden ? create : openInvestigation,
+  false, () => form.reportValidity() || !issueType.value);
 });
 
 function progress(
@@ -857,13 +893,54 @@ reset.addEventListener("click", () => {
 });
 run.addEventListener("click", () => {
   void action(async () => {
-    clearSelfTest();
-    const result = await request("runLookBack");
+    const verified = setupVerified;
+    const rail = railStates.map((step) => step.textContent);
+    const receipt = gateProtection.textContent;
+    const settingsVersion = state?.settingsVersion;
+    const generation = state?.sample.generation;
+    const failureKey = state?.failure?.key;
+    clearSelfTestResults();
+    let result: { counts: Record<string, number>; policy: string; hash: string } | undefined;
+    let failure: unknown;
+    try {
+      result = await request("runLookBack");
+    } catch (error: unknown) {
+      failure = error instanceof PlatformReplyError
+        ? new Error("Forge did not confirm the sample look-back. Choose Retry to run it again.")
+        : error;
+    }
+    try {
+      await load(true);
+    } catch (error: unknown) {
+      state = undefined;
+      element("sample-state").textContent =
+        "Sample progress could not be read. Choose Retry to reload setup.";
+      throw error;
+    }
+    if (
+      state &&
+      state.settingsVersion === settingsVersion &&
+      state.sample.generation === generation &&
+      state.failure?.key === failureKey &&
+      evidenceReady(state.sample) &&
+      !state.sample.optionalSetup
+    ) {
+      setupVerified = verified;
+      railStates.forEach((step, index) => {
+        step.textContent = rail[index];
+      });
+      gateProtection.textContent = receipt;
+      controls();
+    }
+    if (!result) throw failure;
     const output = element("look-back");
     output.textContent = `${result.counts["still conforms"]} still conform; ${result.counts["now fails"]} now fail; ${result.counts.indeterminate} indeterminate. Policy: ${result.policy}. Evidence hash: ${result.hash}.`;
     output.hidden = false;
     status.textContent = "Sample look-back saved.";
-  }, "Running sample look-back…");
+  }, "Running sample look-back…", () => {
+    const output = element("look-back");
+    return output.hidden ? retry : output;
+  });
 });
 openInvestigation.addEventListener("click", () => {
   const projectKey = investigationProject();
@@ -913,6 +990,7 @@ verifyGate.addEventListener("click", () => {
       },
     );
     gateProtection.textContent = result.message;
+    setupVerified = result.verified;
     status.textContent = "";
   }, "Checking the held sample lot's release transition…");
 });
@@ -920,7 +998,6 @@ prepare.addEventListener("click", () => {
   if (prepare.hidden || !validSettingsDraft()) return;
   let step = 0;
   let verifyAttempted = false;
-  let verified = false;
   const begin = (index: number) => {
     step = index;
     railStates[index].textContent = "In progress";
@@ -931,7 +1008,8 @@ prepare.addEventListener("click", () => {
       await load(true);
       return;
     }
-    clearRail();
+    clearSelfTest();
+    controls();
     railRunning = true;
     let preflightPassed = false;
     try {
@@ -983,7 +1061,7 @@ prepare.addEventListener("click", () => {
       );
       gateProtection.textContent = result.message;
       if (result.verified !== true) throw new Error(result.message);
-      verified = true;
+      setupVerified = true;
       railStates[3].textContent = "Done";
       status.textContent = "Guided setup ready. Open the failed calibration to begin.";
     } catch (error: unknown) {
@@ -994,14 +1072,15 @@ prepare.addEventListener("click", () => {
     } finally {
       railRunning = false;
     }
-  }, "Running guided setup…", () => (verified ? openFailure : prepare));
+  }, "Running guided setup…", () => (setupVerified && !openFailure.hidden ? openFailure : prepare),
+  false, () => verifyAttempted || (!prepare.hidden && (validWorkflowDraft() || !issueType.value)));
 });
 selfTest.addEventListener("click", () => {
   void action(async () => {
     clearSelfTest();
+    const previous = state;
     const result = await request("selfTest");
-    if (state) {
-      const generation = state.sample.generation;
+    if (previous) {
       try {
         await load(true);
       } catch (error: unknown) {
@@ -1010,8 +1089,13 @@ selfTest.addEventListener("click", () => {
           "Sample progress could not be read. Choose Retry to reload setup.";
         throw error;
       }
-      if (state.sample.generation !== generation) {
+      const current = state;
+      if (!current || current.sample.generation !== previous.sample.generation) {
         status.textContent = "The sample changed. Review the current setup and run Self-test again.";
+        return;
+      }
+      if (current.settingsVersion !== previous.settingsVersion) {
+        status.textContent = "Settings changed. Review the current setup and run Self-test again.";
         return;
       }
     }
@@ -1035,8 +1119,13 @@ selfTest.addEventListener("click", () => {
       const text = prepare.hidden
         ? check.message.replace("Run guided setup (install) again", "Use Install release gate")
         : check.message;
-      if (check.name === "Workflow protection")
+      if (check.name === "Workflow protection") {
         gateProtection.textContent = text;
+        setupVerified =
+          check.ok && check.checked !== false && result.ok && result.sampleReady &&
+          !!state?.settingsVersion && state.sample.id === "mass-v3" &&
+          !!state.sample.generation && !state.sample.optionalSetup && evidenceReady(state.sample);
+      }
       const item = document.createElement("li");
       const name = document.createElement("strong");
       name.textContent = `${check.name}: ${check.checked === false ? "not checked" : check.inconclusive ? "not confirmed" : check.ok ? "ready" : "needs attention"}`;
