@@ -15,14 +15,14 @@ const forgeDirectory = path.resolve(
 // the commit message states the old figure, the new figure and why the growth
 // is needed. Do not widen the 5 percent margin to make room.
 //
-// Measured 2026-12-21 after `npm run build` on w3-split (Node 24.22.3, zlib
+// Measured 2026-12-21 after `npm run build` on w3-theme (Node 24.22.3, zlib
 // gzip level 9). The Lab route is a lazy chunk, so it is deferred and left out
 // of the initial total. Initial assets:
-//   static/lookback/assets/index-DWRmoOfC.js 129862
-//   static/lookback/assets/index-CX9CHyzM.css 5917
-//   static/build/admin.css 2267
+//   static/lookback/assets/index-Dg10Q1Jt.js 129861
+//   static/lookback/assets/index-Dd7d25Iq.css 6070
+//   static/build/admin.css 2334
 //   static/build/admin.js 45760
-const BASELINE_INITIAL_GZIP_BYTES = 183_806;
+const BASELINE_INITIAL_GZIP_BYTES = 184_025;
 const BASELINE_MEASURED_ON = "2026-12-21";
 const BUDGET_PERCENT = 1.05;
 const DEFAULT_BUDGET_BYTES = Math.ceil(

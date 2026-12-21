@@ -585,7 +585,7 @@ test("first-three-minute styles keep strip bars at 3:1, non-colour selection cue
   const css = readFileSync(new URL("../../../../ui/src/styles.css", import.meta.url), "utf8");
   const adminCss = readFileSync(new URL("../../../../static/admin.css", import.meta.url), "utf8");
   const bar = css.match(/\.strip-bar\s*\{([^}]*)\}/)![1];
-  assert.match(bar, /opacity:\s*0?\.85\b/);
+  assert.doesNotMatch(bar, /opacity\s*:/);
   assert.match(bar, /border:\s*1px solid currentColor/);
   assert.match(
     css,
@@ -618,12 +618,10 @@ test("first-three-minute styles keep strip bars at 3:1, non-colour selection cue
     const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
     return (high + 0.05) / (low + 0.05);
   };
-  const blend = (fg: number[], bg: number[], alpha: number) =>
-    fg.map((value, index) => value * alpha + bg[index] * (1 - alpha));
   for (const [palette, name] of [[light, "light"], [dark, "dark"]] as const) {
     const background = rgb(palette.selected);
     for (const role of ["success", "danger", "warning"]) {
-      const measure = ratio(blend(rgb(palette[role]), background, 0.85), background);
+      const measure = ratio(rgb(palette[role]), background);
       assert.ok(measure >= 3, `${name} ${role} strip bar contrast ${measure.toFixed(2)}`);
     }
   }
