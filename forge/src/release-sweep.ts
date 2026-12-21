@@ -138,8 +138,12 @@ export async function sweepReleasedLots(dependencies: {
   };
 
   const examineLot = async (id: string): Promise<void> => {
-    const issue = await jira.issue(id);
-    if (issue.id !== id || issue.fields.project.id !== settings!.projectId)
+    // A lot deleted in Jira has nothing left to review.
+    const issue = await jira.issue(id).catch((error: unknown) => {
+      if (error instanceof JiraError && error.status === 404) return undefined;
+      throw error;
+    });
+    if (!issue || issue.id !== id || issue.fields.project.id !== settings!.projectId)
       return;
     if (
       !isReleaseStatus(

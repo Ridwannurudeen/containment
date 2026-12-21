@@ -51,7 +51,7 @@ import {
   LEGACY_RELEASE_STATUS,
   type OnsetCalibration,
 } from "../src/records.ts";
-import { onsetKey } from "../src/onset-key.ts";
+import { evidenceRevisionKey, onsetKey } from "../src/onset-key.ts";
 import { WorkflowSetup } from "../src/workflow.ts";
 import {
   LabService,
@@ -4468,6 +4468,31 @@ test("onset: restoring a later dormant calibration keeps the original release ap
   assert.equal(final.report!.hash, baseline.report!.hash);
   assert.notEqual(final.revision, baseline.revision);
   assert.equal((await f.release()).result, false);
+});
+
+test("onset: an approval and a restoration are reported as saved when the evidence revision mark fails", async () => {
+  const f = onsetFixture();
+  const save = f.states.set.bind(f.states);
+  let failedMarks = 0;
+  f.states.set = (key, state) => {
+    if (key === evidenceRevisionKey()) {
+      failedMarks += 1;
+      throw new Error("Simulated SQL failure on the revision mark");
+    }
+    return save(key, state);
+  };
+  const key = onsetKey(SAMPLES["mass-v3"].failureId);
+  const adopt = (await f.propose()).proposal!.generation;
+  await f.containment.approveOnset(SITE, f.failure.issueId, adopt, SIGNER, undefined, undefined, f.access);
+  assert.equal(failedMarks, 1);
+  assert.equal(f.states.get(key)?.onset?.applied?.date, TAG_AT);
+  const restore = (await f.containment.proposeOnset(
+    SITE, f.failure.issueId, "LAB-EVT1", HOLDER, undefined, f.access, "Restore baseline.", true,
+  )).proposal!.generation;
+  await f.containment.approveOnset(SITE, f.failure.issueId, restore, SIGNER, undefined, undefined, f.access);
+  assert.equal(failedMarks, 2);
+  assert.equal(f.states.get(key)?.onset?.applied, undefined);
+  assert.equal(f.states.get(key)?.onset?.revision, restore);
 });
 
 test("onset: a hold and an approval bound to the old identity go stale when the onset changes", async () => {

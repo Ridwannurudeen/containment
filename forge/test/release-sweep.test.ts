@@ -19,6 +19,7 @@ import {
 } from "../src/containment.ts";
 import {
   Jira,
+  JiraError,
   SAMPLE_LABEL,
   type JiraIssue,
   type JiraTransport,
@@ -1583,6 +1584,79 @@ test("a Jira read error skips the lot without flagging it and the next run flags
   await f.reconcile({}, { cloudId: SITE });
   assert.equal(issue.fields.labels.includes(REVIEW_LABEL), true);
   assert.equal(f.reviewComments(issue.id).length, 1);
+});
+
+test("a deleted tracked lot neither fails the scheduled run nor stops the other lots or cases preparation", async () => {
+  const f = fixture();
+  const deleted = "30001";
+  f.states.set(deleted, {
+    version: 1,
+    lotId: "LOT-DELETED",
+    lotIssueId: deleted,
+  } as TestState);
+  const issue = f.issues.get(f.lot.issueId!)!;
+  f.commitStatus(issue.id, "42", "Done");
+  const prepared: (string | undefined)[] = [];
+  (f.db as unknown as { ensureSchema(feature?: string): Promise<void> }).ensureSchema =
+    async (feature) => {
+      prepared.push(feature);
+    };
+  await f.reconcile({}, { cloudId: SITE });
+  assert.ok(f.calls.some((call) => call.path.includes(`/issue/${deleted}`)));
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), true);
+  assert.equal(f.reviewComments(issue.id).length, 1);
+  assert.deepEqual(prepared, [undefined, "cases"]);
+});
+
+test("any Jira error other than a deleted lot still fails the scheduled run after the other lots", async () => {
+  const f = fixture();
+  const refused = "30001";
+  f.states.set(refused, {
+    version: 1,
+    lotId: "LOT-REFUSED",
+    lotIssueId: refused,
+  } as TestState);
+  const issue = f.issues.get(f.lot.issueId!)!;
+  f.commitStatus(issue.id, "42", "Done");
+  const read = f.jira.issue.bind(f.jira);
+  f.jira.issue = async (...args) => {
+    if (args[0] === refused) throw new JiraError(403, "Simulated Jira refusal");
+    return read(...args);
+  };
+  await assert.rejects(
+    f.reconcile({}, { cloudId: SITE }),
+    /Simulated Jira refusal/,
+  );
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), true);
+});
+
+test("a failed sweep bookkeeping write never stops the issue-update guard", async () => {
+  const f = fixture();
+  const issue = f.issues.get(f.lot.issueId!)!;
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  (f.db as unknown as { forgetReleaseSweepDecision(): Promise<void> }).forgetReleaseSweepDecision =
+    async () => {
+      throw new StoragePendingError("Preparing storage.");
+    };
+  f.commitStatus(issue.id, "42", "Done");
+  await f.issueUpdated(eventFor(issue), { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Held");
+  assert.equal(f.guards.size, 0);
+});
+
+test("a failed release work probe falls back to the plain guard list", async () => {
+  const f = fixture();
+  const issue = f.issues.get(f.lot.issueId!)!;
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  f.commitStatus(issue.id, "42", "Done");
+  await f.service.queueReleaseGuard(SITE, issue.id, { id: "777", from: "41" });
+  (f.db as unknown as { reconcileReleaseWork(): Promise<never> }).reconcileReleaseWork =
+    async () => {
+      throw new Error("probe SQL failed");
+    };
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Held");
+  assert.equal(f.guards.size, 0);
 });
 
 test("a SQL read error skips the lot without flagging it and the next run flags it", async () => {

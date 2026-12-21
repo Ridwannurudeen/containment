@@ -2877,8 +2877,16 @@ export class ContainmentService {
     });
     // A real transition into a release status (re)opens the sweep's check for
     // this lot, so an earlier confirmation or review flag cannot hide a new entry.
-    const forget = this.db.forgetReleaseSweepDecision;
-    if (forget) await forget.call(this.db, site, issueId);
+    // It is secondary: a failure here must not stop the guard, and the hourly
+    // recheck compares entry times, so a kept decision cannot cover a new entry.
+    try {
+      await this.db.forgetReleaseSweepDecision?.(site, issueId);
+    } catch (error: unknown) {
+      console.error(
+        "Release sweep decision was not cleared; the guard continues:",
+        errorSummary(error),
+      );
+    }
     return true;
   }
 
@@ -2912,7 +2920,13 @@ export class ContainmentService {
     site: string,
     labPath: (projectKey: string) => string,
   ): Promise<boolean | undefined> {
-    const work = await this.db.reconcileReleaseWork?.(site);
+    const work = await this.db.reconcileReleaseWork?.(site).catch((error: unknown) => {
+      console.error(
+        "Release work probe failed; the plain guard list is read instead:",
+        errorSummary(error),
+      );
+      return undefined;
+    });
     const failures: unknown[] = [];
     for (const guard of work?.guards ?? await this.db.listReleaseGuards(site)) {
       try {
@@ -3480,25 +3494,32 @@ export class ContainmentService {
         };
         const revisionWrittenAt = new Date().toISOString();
         await this.db.putContainment(site, state);
-        await recordEvidenceRevision(
-          this.db,
-          site,
-          snapshotRevision({
-            settings: snapshot.settings,
-            lab: {
-              ...snapshot.lab,
-              calibrations: snapshot.lab.calibrations.map((entry) => {
-                if (entry.id !== found.failure.id) return entry;
-                const { savedOnset: _saved, onsetRevision: _old, ...base } =
-                  entry as OnsetCalibration;
-                return { ...base, onsetRevision: generation };
-              }),
-            },
-            records: snapshot.records,
-            failures: snapshot.failures,
-          }),
-          revisionWrittenAt,
-        );
+        try {
+          await recordEvidenceRevision(
+            this.db,
+            site,
+            snapshotRevision({
+              settings: snapshot.settings,
+              lab: {
+                ...snapshot.lab,
+                calibrations: snapshot.lab.calibrations.map((entry) => {
+                  if (entry.id !== found.failure.id) return entry;
+                  const { savedOnset: _saved, onsetRevision: _old, ...base } =
+                    entry as OnsetCalibration;
+                  return { ...base, onsetRevision: generation };
+                }),
+              },
+              records: snapshot.records,
+              failures: snapshot.failures,
+            }),
+            revisionWrittenAt,
+          );
+        } catch (error: unknown) {
+          console.error(
+            "Evidence revision time mark failed; the save continues:",
+            errorSummary(error),
+          );
+        }
         return {};
       }
       // The approver must read the same ticket, and it must still say the same.
@@ -3558,25 +3579,32 @@ export class ContainmentService {
       // Failures after this write resume without reverting saved evidence.
       const revisionWrittenAt = new Date().toISOString();
       await this.db.putContainment(site, state);
-      await recordEvidenceRevision(
-        this.db,
-        site,
-        snapshotRevision({
-          settings: snapshot.settings,
-          lab: {
-            ...snapshot.lab,
-            calibrations: snapshot.lab.calibrations.map((entry) => {
-              if (entry.id !== found.failure.id) return entry;
-              const { savedOnset: _saved, onsetRevision: _old, ...base } =
-                entry as OnsetCalibration;
-              return { ...base, savedOnset: applied, onsetRevision: generation };
-            }),
-          },
-          records: snapshot.records,
-          failures: snapshot.failures,
-        }),
-        revisionWrittenAt,
-      );
+      try {
+        await recordEvidenceRevision(
+          this.db,
+          site,
+          snapshotRevision({
+            settings: snapshot.settings,
+            lab: {
+              ...snapshot.lab,
+              calibrations: snapshot.lab.calibrations.map((entry) => {
+                if (entry.id !== found.failure.id) return entry;
+                const { savedOnset: _saved, onsetRevision: _old, ...base } =
+                  entry as OnsetCalibration;
+                return { ...base, savedOnset: applied, onsetRevision: generation };
+              }),
+            },
+            records: snapshot.records,
+            failures: snapshot.failures,
+          }),
+          revisionWrittenAt,
+        );
+      } catch (error: unknown) {
+        console.error(
+          "Evidence revision time mark failed; the save continues:",
+          errorSummary(error),
+        );
+      }
       return phase === "complete" ? {} : { pending: true };
     }, 30, userLeaseWaitMs(started, this.leaseWaitMs));
   }
