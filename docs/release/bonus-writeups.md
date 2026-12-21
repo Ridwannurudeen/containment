@@ -13,7 +13,7 @@ All lab, lot and customer names below come from the fictional `mass-v3` sample.
 
 ## Recommendation
 
-**Best Teamwork Graph integration (Recommended), if proven live.** It has a recorded staging example and a direct comparison a judge can repeat. The owner live check on the judged build is pending.
+**Best Teamwork Graph integration (Recommended).** It has a direct comparison a judge can repeat. Teamwork Graph returned one onset candidate that direct links did not, labelled `Teamwork Graph: two links away` (seen live on the judged build, receipt `L7-teamwork-graph`).
 
 Staging candidate 3 found one clue beyond the direct Jira links on 19 Dec 2026 [26].
 
@@ -27,7 +27,7 @@ MCP's proof needs an external OAuth client plus the live enforcement test, and M
 | --- | --- | --- | --- |
 | Best Agents | `rovo:agent`, `rovo:agentConnector`, or reusable `rovo:skill` and `rovo:action` modules other agents can invoke as tools [R1] | `rovo:agent`, `rovo:skill` and five actions [1][2] | Modules present; on the judged build the Containment look-back Rovo agent answered one question from production data (seen live on the judged build, receipt `L5-rovo-answer`); the full three-state conversation, skill reuse, MCP enablement and restricted-user refusal are pending live proof [VERIFY LIVE] (checklist row 27) |
 | Best app with Atlassian MCP | Exposes tools through the Atlassian MCP server with `rovo:mcp`; may add open-source skill.md files [R1] | `rovo:mcp` with the same five tools [3] | **Not yet supported**: live MCP test open [6] |
-| Best Teamwork Graph integration | Connects data into the graph and/or consumes data from the Teamwork Graph API [R1] | Consumes Teamwork Graph as the current user: linked items, parent and siblings, and items two links away, each source-labelled; one Graph-only clue in the fictional sample [4][8][23] | Staging candidate 3 found one Graph-only clue [26]. Judged-build proof is pending the owner live check. |
+| Best Teamwork Graph integration | Connects data into the graph and/or consumes data from the Teamwork Graph API [R1] | Consumes Teamwork Graph as the current user: linked items, parent and siblings, and items two links away, each source-labelled; one Graph-only clue in the fictional sample [4][8][23] | Teamwork Graph returned one onset candidate that direct links did not, labelled `Teamwork Graph: two links away` (seen live on the judged build, receipt `L7-teamwork-graph`). |
 | Best Marketplace published app | Published to the Marketplace, or submitted for listing, with the listing or review-ticket link [R1] | Nothing listed or submitted | **Not yet supported**: no review ticket |
 
 If the form accepts several bonuses, select each only after its gate passes. If it accepts one, select Best Agents if the full three-state Rovo conversation is proven live. Otherwise select Best Teamwork Graph integration if proven live. If both remain pending, keep the submission focused on the core workflow.
@@ -100,7 +100,7 @@ Until all four pass, leave this bonus out of the form and out of the video.
 
 ## 3. Best Teamwork Graph integration (if proven live)
 
-Staging candidate 3 recorded a single Graph-only clue on 19 Dec 2026 [26]. The owner live check on the judged build is pending.
+Staging candidate 3 recorded a single Graph-only clue on 19 Dec 2026 [26]. On 22 Dec 2026 Teamwork Graph returned one onset candidate that direct links did not, labelled `Teamwork Graph: two links away` (seen live on the judged build, receipt `L7-teamwork-graph`).
 
 ### Draft write-up if proven live
 

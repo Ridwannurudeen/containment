@@ -533,7 +533,7 @@ test("any first-open time stated in docs matches the latest measured receipt", (
     stale.violations.some((violation) =>
       violation.kind === "number/count" &&
       /first-open/i.test(violation.message) &&
-      /document says 30, runtime value is 35/.test(violation.message)),
+      /document says 30, runtime value is 14/.test(violation.message)),
     `stale first-open time reports number/count: ${stale.violations.map((violation) => violation.message).join(" | ")}`,
   );
 });
@@ -595,6 +595,7 @@ test("every Pending live proof item and unbacked item claimed seen live is red",
     "The full walkthrough with Draft notice and Withdraw draft was seen live on the judged build (receipt `L1-guided-setup`, guided setup).",
     "MCP enablement was seen live on the judged build (receipt `L5-rovo-answer`), no longer pending.",
     "MCP enablement was seen live on candidate 18.",
+    "A Teamwork Graph candidate was seen live on the judged build (receipt `L6-first-open`).",
     "Restricted-user refusal by Rovo was confirmed live on the judged build (receipt `L5-rovo-answer`).",
   ];
   for (const sentence of unbacked) {
@@ -672,7 +673,7 @@ test("a judged-build receipt version is accepted only after app version", () => 
   const context = verifyAll({ overlays: new Map([["README.md", `${readme}\n\nForge CLI 4.3.0.\n`]]) });
   assert.equal(context.ok, false, "Forge CLI 4.3.0 is not the recorded CLI version and must be red");
   assert.ok(
-    context.violations.some((violation) => violation.source === "README.md" && /version 4\.1\.0 is not the recorded CLI or schema version/.test(violation.message)),
+    context.violations.some((violation) => violation.source === "README.md" && /version 4\.3\.0 is not the recorded CLI or schema version/.test(violation.message)),
     `Forge CLI 4.3.0 reports the CLI version violation: ${context.violations.map((violation) => violation.message).join(" | ")}`,
   );
 });

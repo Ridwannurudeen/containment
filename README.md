@@ -25,7 +25,7 @@ Containment runs natively on Forge and Jira. The manifest (`forge/manifest.yml`)
 - **Two people decide.** An authorized person holds a lot or repairs a hold, and a different authorized person approves release of the current evidence. A real human hold needs two distinct authorized people; one person cannot approve their own hold. In the fictional sample the hold is attributed to the fictional sample technician, so on the designated solo exchange (1 of the 151 exchange pairs, 2 of the 302 lifecycle runs) one reviewer can rehearse the whole sequence. On the other 150 exchange pairs the repaired hold becomes a human hold and the same person's approval is refused.
 - **Customer notice drafts.** Containment prepares customer notice drafts in Jira for people to review and send. Newly generated Jira notice text names the lot and shows a fixed placeholder where the customer name is held in protected Forge SQL; drafts created by earlier versions may name the customer and the app does not rewrite them. Withdrawing an obsolete draft keeps the Jira draft and its edits. An authorized person decides on customer contact; the app prepares drafts only.
 - **Optional native Rovo and Atlassian MCP.** The native Rovo agent **Containment look-back** and the Atlassian MCP server expose five read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict` and `list_open_investigations`. They read evidence the asking person can access in Jira and save and post nothing. On the judged build, the Containment look-back Rovo agent answered from production data that GP-26Q4 is held and waiting for approval (seen live on the judged build, receipt `L5-rovo-answer`); MCP enablement and restricted-user refusal on the judged build are pending live proof.
-- **Optional Teamwork Graph.** With a ready sample in Jira records mode, the app can ask Teamwork Graph for dated onset candidates the user can access and re-reads every candidate under that person's Jira access. Direct Jira links remain the fallback. A live Graph candidate on the judged build and consent are pending live proof.
+- **Optional Teamwork Graph.** With a ready sample in Jira records mode, the app can ask Teamwork Graph for dated onset candidates the user can access and re-reads every candidate under that person's Jira access. Direct Jira links remain the fallback. Teamwork Graph returned one onset candidate that direct links did not, labelled `Teamwork Graph: two links away` (seen live on the judged build, receipt `L7-teamwork-graph`).
 
 ## Judge quickstart
 
@@ -53,6 +53,7 @@ The production candidate 20 build (main `c38db63`, app version 4.3.0) was observ
 - Seen live on the judged build (receipt `L4-edit-lab`): Edit lab opened the production Lab page.
 - Seen live on the judged build (receipt `L5-rovo-answer`): the Containment look-back Rovo agent answered from production data that GP-26Q4 is held and waiting for approval.
 - Seen live on the judged build (receipt `L6-first-open`): the first open of the Look-back took about 14 seconds live.
+- Seen live on the judged build (receipt `L7-teamwork-graph`): Teamwork Graph returned one onset candidate that direct links did not.
 
 ### Fictional mass-v3 sample
 
@@ -198,10 +199,10 @@ node scripts/check-submission.mjs
 The following are open until recorded on the judged build and are not claimed as live results here:
 
 - Installation from the distribution link, fresh and populated upgrade, and the Get started link route. Creating a fresh software space from Configure on the judged build. Link install, Get started and space creation were observed on production candidate 19 (`S6-link-install`).
-- Validator refusal of a stale approval and release after renewal on the judged build (on staging, Jira Done on the stale-approved lot reverted to To Do, refused, on candidates 16 and 17, 21 Dec 2026, and the validator refused on candidate 3, 19 Dec 2026). The full refusal and renewal sequence was observed on production candidate 20 late on 21 Dec 2026 (`S7-stale-story`); a judged-build receipt is still open.
+- Validator refusal of a stale approval and release after renewal on the judged build (on staging, Jira Done on the stale-approved lot reverted to To Do, refused, on candidates 16 and 17, 21 Dec 2026, and the validator refused on candidate 3, 19 Dec 2026, with the full sequence also observed on production candidate 20 late on 21 Dec 2026, `S7-stale-story`).
 - Guard recovery, the scheduled release sweep and the five-minute reconciler.
 - A two-account run of the second-person rule.
-- A live Teamwork Graph onset candidate and consent.
+- The Teamwork Graph fallback on a site where consent is missing.
 - A cold first-open re-measure on the final production build, and the phone layout.
 - Other Rovo agent questions on the judged build, including the post-release escalation answer; Atlassian MCP enablement, authorized invocation and restricted-user refusal; and the `app.rovo` schema check with a CLI that accepts the field.
 - The independent metrologist ruling on the guard band and uncertainty convention, and practitioner sessions (none has been run).

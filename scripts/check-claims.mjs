@@ -61,6 +61,7 @@ const PENDING_ITEM_PATTERNS = new Map([
   ["edit-lab", /\bedit lab\b/i],
   ["rovo-answer", /\brovo (?:agent )?(?:live )?answers?\b/i],
   ["first-open", /\bcold first-open timing\b/i],
+  ["teamwork-graph", /\blive Teamwork Graph onset candidate\b/i],
 ]);
 const LIVE_CLAIM_ANY = /\b(?:seen|observed|verified|confirmed|measured)\s+live\s+on\s+(?:the\s+judged\s+build|production|candidate\s+\d+)\b/i;
 const CLAIM_ITEM_PATTERNS = new Map([
@@ -70,8 +71,9 @@ const CLAIM_ITEM_PATTERNS = new Map([
   ["edit-lab", /edit lab|lab page/i],
   ["rovo-answer", /rovo/i],
   ["first-open", /first open/i],
+  ["teamwork-graph", /Teamwork Graph/i],
 ]);
-const UNRECEIPTED_ITEMS = /\b(?:MCP|two-account|second-person rule|reconciler|guard recovery|Teamwork Graph|Graph candidate|phone layout|upgrade|distribution link|Get started|fresh software space|stale[- ]approv\w*|renewed approval|walkthrough|Draft notice|Withdraw draft|restricted-user|escalation|app\.rovo|metrologist|practitioner)\b/i;
+const UNRECEIPTED_ITEMS = /\b(?:MCP|two-account|second-person rule|reconciler|guard recovery|phone layout|upgrade|distribution link|Get started|fresh software space|stale[- ]approv\w*|renewed approval|walkthrough|Draft notice|Withdraw draft|restricted-user|escalation|app\.rovo|metrologist|practitioner)\b/i;
 
 // Parses docs/release/live-receipts.md. Judged-build rows (L<n>-item) need
 // candidate, commit, version, environment "production", date, tester and an

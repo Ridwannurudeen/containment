@@ -12,6 +12,7 @@ A judged-build claim that something was seen live on the judged build must name 
 | L4-edit-lab | edit-lab | candidate 20 | c38db63 | 4.3.0 | production | 22 Dec 2026 | orchestrator | Edit lab opened the production Lab page. | not timed |
 | L5-rovo-answer | rovo-answer | candidate 20 | c38db63 | 4.3.0 | production | 22 Dec 2026 | orchestrator | The Containment look-back Rovo agent was asked which failed calibrations can be reviewed, without being given a Jira key. It answered from production data: one failed calibration, 49 still conform, 8 now fail, 8 indeterminate, and GP-26Q4 is held and waiting for approval. | not timed |
 | L6-first-open | first-open | candidate 20 | c38db63 | 4.3.0 | production | 22 Dec 2026 | orchestrator | First open of the Look-back took about 14 s live, from choosing Look-back under View app actions to the evidence on screen. | 14 s |
+| L7-teamwork-graph | teamwork-graph | candidate 20 | c38db63 | 4.3.0 | production | 22 Dec 2026 | orchestrator | The Look-back read "Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so." The candidate, a 14 July maintenance follow-up in the fictional sample, was labelled "Teamwork Graph: two links away". A direct Jira link gives the same date. | not timed |
 
 ## Staging observations (candidates 16 and 17, same app code path)
 
