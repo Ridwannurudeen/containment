@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Measures the manual route against the app route on the fictional mass-v3
-// sample. Every count is derived from the fixture, the engine, the published
-// CSV exports and the pinned call counts in the existing count test.
+// Measures two things on the fictional mass-v3 sample: how far the failed
+// calibration narrows the review scope, and how many cross-object Jira hops
+// one release decision ties together. Every count is derived from the fixture,
+// the engine, the published CSV exports and the pinned call counts in the
+// existing count test.
 // Usage: node scripts/impact-measure.mjs [--json | --write | --check]
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -14,7 +16,6 @@ const DOC = "docs/validation/impact-measure.md";
 const WALL_TIME = "live first open measured separately";
 
 const read = (relative) => readFileSync(path.join(root, relative), "utf8");
-const formatInt = (value) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
 function lineOf(file, needle, after = "") {
   const lines = read(file).split(/\r?\n/);
@@ -38,52 +39,6 @@ function readExport(name) {
     const [id, instrumentId, at, value, lot] = line.split(",");
     return { id, instrumentId, at, value: Number(value), lot };
   });
-}
-
-function flaggedByLotOf(report) {
-  const counts = {};
-  for (const row of report.results.filter(flagged))
-    counts[row.lot] = (counts[row.lot] ?? 0) + 1;
-  return counts;
-}
-
-function allLotsFlagged(report) {
-  const counts = {};
-  for (const row of report.results) {
-    counts[row.lot] ??= 0;
-    if (flagged(row)) counts[row.lot] += 1;
-  }
-  return counts;
-}
-
-/**
- * Arithmetic per in-scope reading: two Bounded corrected endpoints (the Step
- * corrected value is one of them), one expanded uncertainty for the Step
- * corrected value, two band comparisons against the inner guard limits plus
- * two against the outer guard limits when the Bounded range does not conform.
- */
-function arithmetic(rows) {
-  let correctedValues = 0;
-  let uncertainties = 0;
-  let bandComparisons = 0;
-  for (const row of rows) {
-    const bounded = row.models.bounded.corrected;
-    const step = row.models.step;
-    correctedValues += bounded[0] === bounded[1] ? 1 : 2;
-    uncertainties += 1;
-    const band = row.decisionRule.kind === "guarded" ? row.decisionRule.guardBand : 0;
-    const innerLower = row.lower + band;
-    const innerUpper = row.upper - band;
-    const boundedConforms = bounded[0] >= innerLower && bounded[1] <= innerUpper;
-    if (boundedConforms) bandComparisons += 2;
-    else bandComparisons += step.verdict === "conforms" ? 2 : 4;
-  }
-  return {
-    correctedValues,
-    uncertainties,
-    bandComparisons,
-    total: correctedValues + uncertainties + bandComparisons,
-  };
 }
 
 function measureApp() {
@@ -157,64 +112,47 @@ function appSources() {
   };
 }
 
+/** The review scope the engine returns for one lab state. */
+function reviewScope(report, lab) {
+  const flaggedRows = report.results.filter(flagged);
+  const flaggedLots = [...new Set(flaggedRows.map((row) => row.lot))].sort();
+  const allLots = [...new Set(lab.measurements.map((row) => row.lot))].sort();
+  const flaggedByLot = Object.fromEntries(allLots.map((lot) => [lot, 0]));
+  for (const row of flaggedRows) flaggedByLot[row.lot] += 1;
+  const shippedCustomers = [
+    ...new Set(flaggedRows.filter((row) => row.shipped).map((row) => row.customer)),
+  ].sort();
+  const heldLots = [
+    ...new Set(flaggedRows.filter((row) => !row.shipped).map((row) => row.lot)),
+  ].sort();
+  return {
+    recordedMeasurements: lab.measurements.length,
+    inScopeReadings: report.results.length,
+    outOfScopeReadings: lab.measurements.length - report.results.length,
+    stillConforms: report.counts["still conforms"],
+    nowFails: report.counts["now fails"],
+    indeterminate: report.counts.indeterminate,
+    flaggedReadings: flaggedRows.length,
+    flaggedByLot,
+    flaggedLots,
+    flaggedLotCount: flaggedLots.length,
+    totalLots: allLots.length,
+    shippedCustomers,
+    heldLots,
+  };
+}
+
 export function measureImpact() {
   const sample = SAMPLES["mass-v3"];
   const lab = sample.lab();
   const failure = sample.failure;
   const baseline = lookBack(lab, failure, "step");
-
-  // Baseline fixture counts and the work items sampleRecords builds from them.
-  const instruments = lab.instruments.length;
-  const fixtureCalibrations = lab.calibrations.length;
-  const failedCalibrationListed = lab.calibrations.some((row) => row.id === sample.failureId);
-  const calibrations = fixtureCalibrations + (failedCalibrationListed ? 0 : 1);
-  const measurements = lab.measurements.length;
-  const checks = lab.checks?.length ?? 0;
-  const lotIds = [...new Set(lab.measurements.map((row) => row.lot))];
-  const customerNames = [...new Set(lab.measurements.map((row) => row.customer))];
-  const jiraWorkItems = instruments + calibrations + lotIds.length;
-  const items = [
-    { key: "instruments", label: "Instrument records to open", count: instruments },
-    { key: "calibrations", label: "Calibration records to open", count: calibrations },
-    { key: "lots", label: "Lot records to open", count: lotIds.length },
-    { key: "measurements", label: "Measurement rows to open", count: measurements },
-    { key: "interimChecks", label: "Interim check rows to open", count: checks },
-    { key: "customers", label: "Customer names to resolve", count: customerNames.length },
-  ];
-  const itemsTotal = jiraWorkItems + measurements + checks + customerNames.length;
-
-  const results = baseline.results;
-  const inScope = results.length;
-  const flaggedRows = results.filter(flagged);
-  const flaggedByLot = flaggedByLotOf(baseline);
-  const flaggedLots = Object.keys(flaggedByLot).sort();
-  const shippedCustomers = baseline.customers.map((group) => group.customer).sort();
-  const heldLots = [...baseline.held].sort();
-  const baseArithmetic = arithmetic(results);
-
-  const baselineBlock = {
-    items,
-    itemsTotal,
-    jiraWorkItems,
-    recordedMeasurements: measurements,
-    inScopeReadings: inScope,
-    outOfScopeReadings: measurements - inScope,
-    stillConforms: baseline.counts["still conforms"],
-    nowFails: baseline.counts["now fails"],
-    indeterminate: baseline.counts.indeterminate,
-    flaggedReadings: flaggedRows.length,
-    readingsTracedToLot: results.length,
-    flaggedByLot,
-    flaggedLotsTraced: flaggedLots.length,
-    shippedCustomers,
-    heldLots,
-    arithmetic: baseArithmetic,
-  };
+  const baselineScope = reviewScope(baseline, lab);
 
   // Canonical correction: the published corrected export against the original.
   const originalExport = readExport("original-export.csv");
   const correctedExport = readExport("corrected-export.csv");
-  if (originalExport.length !== measurements || correctedExport.length !== measurements)
+  if (originalExport.length !== lab.measurements.length || correctedExport.length !== lab.measurements.length)
     throw new Error("published CSV exports do not hold one row per recorded measurement");
   const changedExportRows = [];
   for (let index = 0; index < originalExport.length; index++) {
@@ -238,129 +176,72 @@ export function measureImpact() {
     })),
   };
   const corrected = lookBack(correctedLab, failure, "step");
-  const baselineById = new Map(results.map((row) => [row.measurementId, row]));
-  const changedReadings = corrected.results.filter(
-    (row) => baselineById.get(row.measurementId).value !== row.value,
-  );
-  const verdictsChanged = corrected.results
-    .map((row) => ({
-      id: row.measurementId,
-      before: baselineById.get(row.measurementId).overall,
-      after: row.overall,
-    }))
-    .filter((row) => row.before !== row.after);
-  const correctionArithmetic = arithmetic(changedReadings);
-  const affectedLots = [...new Set(changedReadings.map((row) => row.lot))].sort();
-  const customersBefore = baseline.customers.map((group) => group.customer).sort();
-  const customersAfter = corrected.customers.map((group) => group.customer).sort();
-
-  const correctionBlock = {
+  const correctedScope = reviewScope(corrected, correctedLab);
+  const correction = {
     exportRowsCompared: originalExport.length,
     changedExportRows,
     changedReadings: changedExportRows.length,
-    readingsReevaluated: changedReadings.length,
-    readingsTracedToLot: changedReadings.length,
-    lotsTraced: affectedLots.length,
-    arithmetic: correctionArithmetic,
-    approvalsToReverify: baseline.held.length,
+    stillConforms: correctedScope.stillConforms,
+    nowFails: correctedScope.nowFails,
+    indeterminate: correctedScope.indeterminate,
+    flaggedReadings: correctedScope.flaggedReadings,
+    flaggedByLot: correctedScope.flaggedByLot,
+    flaggedLots: correctedScope.flaggedLots,
+    flaggedLotCount: correctedScope.flaggedLotCount,
+    totalLots: correctedScope.totalLots,
+    shippedCustomers: correctedScope.shippedCustomers,
+    removedCustomers: baselineScope.shippedCustomers.filter(
+      (name) => !correctedScope.shippedCustomers.includes(name),
+    ),
+    heldLots: correctedScope.heldLots,
+    approvalsStale: baseline.held.length,
     evidenceHashChanged: baseline.hash !== corrected.hash,
-    customersBefore,
-    customersAfter,
-    removedCustomers: customersBefore.filter((name) => !customersAfter.includes(name)),
-    addedCustomers: customersAfter.filter((name) => !customersBefore.includes(name)),
-    flaggedByLotBefore: allLotsFlagged(baseline),
-    flaggedByLotAfter: allLotsFlagged(corrected),
-    verdictsChanged,
-    fromScratch: {
-      readingsReevaluated: results.length,
-      arithmeticTotal: baseArithmetic.total,
+  };
+
+  // Cross-object hops for one release decision on the held lot.
+  const chainInstruments = [...new Set(baseline.exposures.flatMap((entry) => entry.path))].sort();
+  const chainCalibrations = [
+    ...new Set(
+      baseline.exposures
+        .map((entry) => entry.calibrationId)
+        .filter((id) => id !== undefined),
+    ),
+  ].sort();
+  const failedCalibration =
+    lab.calibrations.some((row) => row.id === sample.failureId) ? 0 : 1;
+  const measurements = lab.measurements.length;
+  const lots = baselineScope.totalLots;
+  const secondPersonApproval = baseline.held.length;
+  const noticeDrafts = baseline.customers.reduce((sum, group) => sum + group.lots.length, 0);
+  const noticeDraftsAfter = corrected.customers.reduce((sum, group) => sum + group.lots.length, 0);
+  const chainRecords = chainInstruments.length + chainCalibrations.length;
+  const totalObjects =
+    failedCalibration + chainRecords + measurements + lots + secondPersonApproval + noticeDrafts;
+  const totalAfterCorrection =
+    failedCalibration + chainRecords + measurements + lots + corrected.held.length + noticeDraftsAfter;
+  const hops = {
+    failedCalibration,
+    chainInstruments: chainInstruments.length,
+    chainCalibrations: chainCalibrations.length,
+    chainRecords,
+    measurements,
+    measurementsInScope: baselineScope.inScopeReadings,
+    lots,
+    secondPersonApproval,
+    noticeDrafts,
+    totalObjects,
+    afterCorrection: {
+      noticeDrafts: noticeDraftsAfter,
+      totalObjects: totalAfterCorrection,
     },
   };
 
-  // 151-exchange census: every unordered cross-lot pair of in-scope BAL-01 readings.
-  const balanceRows = results.filter((row) => row.instrumentId === "BAL-01");
-  const lotCounts = {};
-  for (const row of balanceRows) lotCounts[row.lot] = (lotCounts[row.lot] ?? 0) + 1;
-  const pairs = [];
-  for (let left = 0; left < balanceRows.length; left++) {
-    for (let right = left + 1; right < balanceRows.length; right++) {
-      if (balanceRows[left].lot !== balanceRows[right].lot)
-        pairs.push([balanceRows[left].measurementId, balanceRows[right].measurementId]);
-    }
-  }
-  const valueById = new Map(lab.measurements.map((row) => [row.id, row.value]));
-  const baselineFlaggedKey = flaggedRows.map((row) => row.measurementId).sort().join("|");
-  const baselineCustomersKey = customersBefore.join("|");
-  const censusArithmetic = { correctedValues: 0, uncertainties: 0, bandComparisons: 0, total: 0 };
-  let fromScratchArithmeticTotal = 0;
-  let evaluations = 0;
-  let exchangesChangingShippedCustomers = 0;
-  let exchangesChangingFlaggedReadings = 0;
-  let exchangesChangingFlaggedIdsSameCustomers = 0;
-  let exchangesWithSameFlaggedDifferentVerdicts = 0;
-  let exchangesWithSameIndividualVerdicts = 0;
-  let exchangesChangingAnyVerdict = 0;
-  for (const [left, right] of pairs) {
-    const measurementsAfterSwap = lab.measurements.map((row) =>
-      row.id === left
-        ? { ...row, value: valueById.get(right) }
-        : row.id === right
-          ? { ...row, value: valueById.get(left) }
-          : row,
-    );
-    const swapped = lookBack({ ...lab, measurements: measurementsAfterSwap }, failure, "step");
-    const changed = swapped.results.filter(
-      (row) => row.measurementId === left || row.measurementId === right,
-    );
-    const rowArithmetic = arithmetic(changed);
-    evaluations += changed.length;
-    censusArithmetic.correctedValues += rowArithmetic.correctedValues;
-    censusArithmetic.uncertainties += rowArithmetic.uncertainties;
-    censusArithmetic.bandComparisons += rowArithmetic.bandComparisons;
-    censusArithmetic.total += rowArithmetic.total;
-    fromScratchArithmeticTotal += arithmetic(swapped.results).total;
-    const flaggedChanged =
-      swapped.results.filter(flagged).map((row) => row.measurementId).sort().join("|") !==
-      baselineFlaggedKey;
-    const customersChanged =
-      swapped.customers.map((group) => group.customer).sort().join("|") !== baselineCustomersKey;
-    const verdictChanged = swapped.results.some(
-      (row) => baselineById.get(row.measurementId).overall !== row.overall,
-    );
-    if (customersChanged) exchangesChangingShippedCustomers += 1;
-    if (flaggedChanged) exchangesChangingFlaggedReadings += 1;
-    if (flaggedChanged && !customersChanged) exchangesChangingFlaggedIdsSameCustomers += 1;
-    if (!flaggedChanged && verdictChanged) exchangesWithSameFlaggedDifferentVerdicts += 1;
-    if (!flaggedChanged && !verdictChanged) exchangesWithSameIndividualVerdicts += 1;
-    if (verdictChanged) exchangesChangingAnyVerdict += 1;
-  }
-  const manualReevaluations = pairs.length * 2;
-  const censusBlock = {
-    eligibleExchanges: pairs.length,
-    readingsChangedPerExchange: 2,
-    manualReevaluations,
-    fromScratchReevaluations: pairs.length * inScope,
-    fromScratchRows: pairs.length * measurements,
-    readingsTracedToLot: evaluations,
-    lotsTracedToCustomer: evaluations,
-    arithmetic: censusArithmetic,
-    fromScratchArithmeticTotal,
-    exchangesChangingShippedCustomers,
-    exchangesChangingFlaggedReadings,
-    exchangesChangingFlaggedIdsSameCustomers,
-    exchangesWithSameFlaggedDifferentVerdicts,
-    exchangesWithSameIndividualVerdicts,
-    exchangesChangingAnyVerdict,
-    lotCounts,
-  };
-
-  const app = measureApp();
   return {
     sample: "mass-v3",
-    baseline: baselineBlock,
-    correction: correctionBlock,
-    census: censusBlock,
-    app,
+    baseline: baselineScope,
+    correction,
+    hops,
+    app: measureApp(),
   };
 }
 
@@ -370,12 +251,12 @@ function docMarkdown(m) {
   const SV = "forge/src/service.ts";
   const ES = "forge/test/error-surface.test.ts";
   const CT = "forge/src/containment.ts";
+  const JR = "forge/src/jira.ts";
   const v3 = "export function sampleLabV3(): Lab {";
 
   const fixture = ref(SL, v3);
   const instrumentsAt = ref(SL, "instruments: [", v3);
   const calibrationsAt = ref(SL, "calibrations: [", v3);
-  const checksAt = ref(SL, "checks: (", v3);
   const rowsAt = ref(SL, "measurements: [", v3);
   const preAt = ref(SL, '"GP-BAL01-PRE"', v3);
   const bal02At = ref(SL, '"GP-BAL02"', v3);
@@ -383,12 +264,11 @@ function docMarkdown(m) {
   const bal03At = ref(SL, '"GP-BAL03"', v3);
   const doseAt = ref(SL, '"GP-DOSE01"', v3);
   const lotsAt = ref(SL, "const gravimetricLot");
-  const customersAt = ref(SL, "const V3_CUSTOMERS");
   const correctionsAt = ref(SL, "export const MASS_V3_CORRECTIONS");
-  const failureAt = ref(SL, "export const SAMPLE_V3_FAILURE: Failure");
-  const eventsAt = ref(SL, "export const SAMPLE_V3_EVENTS");
   const recordsAt = ref(SV, "export function sampleRecords(");
   const failedWorkItemAt = ref(SV, "id: sample.failureId,");
+  const putMeasurementsAt = ref(SV, "this.db.putMeasurements(", "const stored = new Set(");
+  const noticeAt = ref(JR, "Draft customer notice:");
   const lookBackAt = ref(EN, "export function lookBack(");
   const scopeAt = ref(EN, "const found = lab.measurements.filter(");
   const resultsAt = ref(EN, "const results = [...hits.values()]");
@@ -397,121 +277,90 @@ function docMarkdown(m) {
   const shippedAt = ref(EN, "if (r.shipped) {");
   const heldAt = ref(EN, "else held.add(r.lot);");
   const flaggedAt = ref(EN, "export function flagged(r: MeasurementResult): boolean {");
-  const boundedAt = ref(EN, 'if (model === "bounded") return unique([...prev.ends, ...knots[j].ends]);');
-  const limitsAt = ref(EN, "function decisionLimits(m: Measurement) {");
-  const judgeAt = ref(EN, "function judge(");
-  const modelAt = ref(EN, "function modelResult(");
-  const correctedAt = ref(EN, "const corrected = value.subtract(bias);");
-  const uncertaintyAt = ref(EN, "const U = k * Math.hypot(m.U / k, e.ua, e.us * m.value);");
-  const rangeAt = ref(EN, "const low = value.subtract(bHigh);");
-  const overallAt = ref(EN, "const overall: Overall = !accepted");
   const hashAt = ref(EN, ".update(canonical({ lab, input: body }))");
   const matchAt = ref(CT, "function matchesEvidence(");
   const identityAt = ref(CT, "identity.hash === snapshot.report?.hash &&");
-  const automationAt = ref(SV, "this.db.putMeasurements(");
+  const holdMatchAt = ref(CT, "export function matchesHoldEvidence(");
+  const releaseAt = ref(CT, "private async releaseAllowed(");
+  const releaseHashAt = ref(CT, "if (!matchesHoldEvidence(hold, hold.calibrationIssueId, snapshot)) {");
+  const approvalAt = ref(CT, "export function holdApprovalRecorded(");
+  const approvalRuleAt = ref(CT, "return hold.ready && !!hold.signer && hold.signer !== hold.by;");
 
   const b = m.baseline;
   const c = m.correction;
-  const n = m.census;
+  const h = m.hops;
   const app = m.app;
   const appLines = appSources();
   const appSource = (key) => `${appLines.file}:${appLines[key]}`;
   const flaggedLotsText = Object.entries(b.flaggedByLot)
-    .sort(([a], [bLot]) => a.localeCompare(bLot))
+    .filter(([, count]) => count > 0)
+    .sort(([left], [right]) => left.localeCompare(right))
     .map(([lot, count]) => `${lot} (${count})`)
     .join(", ");
-  const censusLots = Object.entries(n.lotCounts)
-    .sort(([a], [bLot]) => a.localeCompare(bLot));
-  const pairTerms = [];
-  for (let i = 0; i < censusLots.length; i++) {
-    for (let j = i + 1; j < censusLots.length; j++) {
-      pairTerms.push(`${censusLots[i][1]} x ${censusLots[j][1]}`);
-    }
-  }
-  const pairEquation = `${pairTerms.join(" + ")} = ${n.eligibleExchanges}`;
+  const afterFlaggedLotsText = Object.entries(c.flaggedByLot)
+    .filter(([, count]) => count > 0)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([lot, count]) => `${lot} (${count})`)
+    .join(", ");
   const changedText = c.changedExportRows
     .map((row) => `\`${row.id}\` (${row.from} mg to ${row.to} mg)`)
     .join(" and ");
-  const changedFlagged = (n.arithmetic.bandComparisons - 2 * n.manualReevaluations) / 2;
-  const conformingChanged = n.manualReevaluations - changedFlagged;
-  const beforeQ4 = c.flaggedByLotBefore["GP-26Q4"];
-  const afterQ4 = c.flaggedByLotAfter["GP-26Q4"];
-  const beforeQ2 = c.flaggedByLotBefore["GP-26Q2"] ?? 0;
-  const afterQ2 = c.flaggedByLotAfter["GP-26Q2"] ?? 0;
+  const beforeQ4 = b.flaggedByLot["GP-26Q4"];
+  const afterQ4 = c.flaggedByLot["GP-26Q4"];
+  const beforeQ2 = b.flaggedByLot["GP-26Q2"];
+  const afterQ2 = c.flaggedByLot["GP-26Q2"];
   const text = `
 # Manual route and app route: measured work on the fictional mass-v3 sample
 
 Generated by \`node scripts/impact-measure.mjs --write\`; verify with \`node scripts/impact-measure.mjs --check\`.
 The script reads the fictional mass-v3 fixture in \`${SL}\`, the engine in \`${EN}\`, the published CSV exports \`docs/validation/original-export.csv\` and \`docs/validation/corrected-export.csv\`, and the pinned call counts in \`${ES}\`. Every count below is computed from those inputs, not estimated. No time or money claim is made here.
 
-## Saved Step look-back on the original sample
+## Review-scope narrowing on the original sample
 
 | Count | Value | How it is derived |
 | --- | ---: | --- |
-| Jira work items to open | ${b.jiraWorkItems} | ${b.items[0].count} instrument + ${b.items[1].count} calibration + ${b.items[2].count} lot records; \`sampleRecords\` turns instrument, calibration and lot records into work items (\`${recordsAt}\`) |
-| - instrument records | ${b.items[0].count} | \`lab.instruments.length\` (\`${instrumentsAt}\`) |
-| - calibration records | ${b.items[1].count} | 7 recorded calibrations (\`${calibrationsAt}\`) plus the failed calibration \`CAL-REF100G-NOV-FAILED\` (\`${failureAt}\`), which is the eighth item (\`${failedWorkItemAt}\`) |
-| - lot records | ${b.items[2].count} | distinct lot values GP-26Q1, GP-26Q2, GP-26Q3 and GP-26Q4 assigned by \`gravimetricLot\` (\`${lotsAt}\`) |
-| Measurement rows to open | ${b.items[3].count} | \`lab.measurements.length\` = 6 + 19 + 23 + 12 + 11 rows from the five series starting at \`${preAt}\`, \`${bal02At}\`, \`${bal01At}\`, \`${bal03At}\` and \`${doseAt}\`; applied to the lot items at \`${automationAt}\` |
-| Interim check rows to open | ${b.items[4].count} | \`lab.checks.length\` = CHECK-REF-DEC, CHECK-REF-JAN, CHECK-REF-FEB, CHECK-REF-MAR and CHECK-REF-APR (\`${checksAt}\`) |
-| Customer names to resolve | ${b.items[5].count} | distinct \`customer\` values on the 4 lot records (\`${customersAt}\` and \`${lotsAt}\`) |
-| Records to open or read, total | ${b.itemsTotal} | ${b.jiraWorkItems} + ${b.items[3].count} + ${b.items[4].count} + ${b.items[5].count}; the fixture starts at \`${fixture}\` |
-| Readings screened for scope | ${b.recordedMeasurements} | every recorded measurement is traced through its calibration chain |
-| Readings re-evaluated against the guard band at the as-found error | ${b.inScopeReadings} | in-scope results returned by the engine (\`${resultsAt}\`), out of ${b.recordedMeasurements} recorded; ${b.outOfScopeReadings} readings are outside the REF-100G window because their calibration starts at REF-B (\`${scopeAt}\`) |
-| Readings traced to a lot | ${b.readingsTracedToLot} | every in-scope result is counted into its lot (\`${aggregateAt}\`); ${b.flaggedReadings} of the ${b.readingsTracedToLot} are flagged |
-| Flagged readings | ${b.flaggedReadings} | ${b.nowFails} now fails + ${b.indeterminate} indeterminate = ${b.flaggedReadings} (\`${flaggedAt}\`); ${b.stillConforms} still conform |
-| Flagged lots traced to a customer or shipment record | ${b.flaggedLotsTraced} | ${flaggedLotsText} (\`${flaggedLoopAt}\` to \`${heldAt}\`) |
-| Shipped customers requiring review | ${b.shippedCustomers.length} | ${b.shippedCustomers.join(" and ")} (\`${shippedAt}\`) |
-| Unshipped lots requiring review | ${b.heldLots.length} | ${b.heldLots.join(", ")} (\`${heldAt}\`) |
-| Arithmetic operations, total | ${b.arithmetic.total} | ${b.arithmetic.correctedValues} corrected values + ${b.arithmetic.uncertainties} expanded uncertainties + ${b.arithmetic.bandComparisons} band comparisons |
-| - corrected values | ${b.arithmetic.correctedValues} | 2 per in-scope reading: the two Bounded endpoints, one of which is the Step corrected value (\`${rangeAt}\` and \`${boundedAt}\`) |
-| - expanded uncertainties | ${b.arithmetic.uncertainties} | 1 per in-scope reading: the expanded uncertainty of the Step corrected value, k times the square root of (U/k) squared plus the propagated bias standard uncertainty squared (\`${correctedAt}\` and \`${uncertaintyAt}\`) |
-| - band comparisons | ${b.arithmetic.bandComparisons} | 2 per in-scope reading against the inner guard limits, plus 2 more against the outer guard limits for each of the ${b.flaggedReadings} flagged readings (\`${limitsAt}\` and \`${judgeAt}\`, model result at \`${modelAt}\`) |
+| Measurement rows recorded | ${b.recordedMeasurements} | \`lab.measurements.length\` = 6 + 19 + 23 + 12 + 11 rows from the five series starting at \`${preAt}\`, \`${bal02At}\`, \`${bal01At}\`, \`${bal03At}\` and \`${doseAt}\` (\`${rowsAt}\`); stored against the lot work item at \`${putMeasurementsAt}\` |
+| Readings in scope | ${b.inScopeReadings} | in-scope results returned by the engine (\`${resultsAt}\`), out of ${b.recordedMeasurements} recorded; ${b.outOfScopeReadings} rows are outside the REF-100G window because their calibration path starts at REF-B (\`${scopeAt}\`) |
+| Results needing review | ${b.flaggedReadings} | ${b.nowFails} now fails + ${b.indeterminate} indeterminate = ${b.flaggedReadings} flagged readings (\`${flaggedAt}\`); ${b.stillConforms} still conform |
+| Lots with results needing review | ${b.flaggedLotCount} of ${b.totalLots} | ${flaggedLotsText}; 4 lot records GP-26Q1 to GP-26Q4 assigned by \`gravimetricLot\` (\`${lotsAt}\`), counted at \`${aggregateAt}\` |
+| Shipped customers requiring review | ${b.shippedCustomers.length} | ${b.shippedCustomers.join(" and ")} (\`${flaggedLoopAt}\` and \`${shippedAt}\`) |
+| Unshipped lot requiring review | ${b.heldLots.length} | ${b.heldLots.join(", ")} (\`${heldAt}\`) |
 
-Plain English: on the fictional sample, the manual route requires opening or reading ${b.itemsTotal} records (${b.jiraWorkItems} Jira work items, ${b.items[3].count} measurement rows, ${b.items[4].count} interim check rows and ${b.items[5].count} customer names), screening ${b.recordedMeasurements} recorded readings so that ${b.inScopeReadings} in-scope readings are re-evaluated against the guard band at the +80 mg as-found error, tracing those ${b.readingsTracedToLot} readings to their ${b.items[2].count} lots, tracing the ${b.flaggedLotsTraced} flagged lots to their customer and shipment records, and performing ${b.arithmetic.total} arithmetic operations (${b.arithmetic.correctedValues} corrected values, ${b.arithmetic.uncertainties} expanded uncertainties and ${b.arithmetic.bandComparisons} band comparisons). The answer is ${b.flaggedReadings} flagged readings, ${b.flaggedLotsTraced} flagged lots and ${b.shippedCustomers.length} shipped customers requiring review (${b.shippedCustomers.join(" and ")}), with ${b.heldLots.join(", ")} unshipped.
+Plain English: on the fictional sample, the manual route narrows ${b.recordedMeasurements} recorded measurement rows to ${b.inScopeReadings} in scope and ${b.flaggedReadings} results needing review (${b.nowFails} now fails and ${b.indeterminate} indeterminate), across ${b.flaggedLotCount} of the ${b.totalLots} lots and ${b.shippedCustomers.length} shipped customers (${b.shippedCustomers.join(" and ")}), with ${b.heldLots.join(", ")} held and GP-26Q1 clear of review.
 
-## Canonical correction (GP-BAL01-03 and GP-BAL01-20 exchanged)
+## Review-scope narrowing after the canonical correction (GP-BAL01-03 and GP-BAL01-20 exchanged)
 
-The corrected export \`docs/validation/corrected-export.csv\` keeps every identity and changes two recorded values. The counts below are the incremental manual work needed after the baseline results are already worked by hand; the from-scratch route is the baseline table again.
+The corrected export \`docs/validation/corrected-export.csv\` keeps every identity and changes two recorded values.
 
 | Count | Value | How it is derived |
 | --- | ---: | --- |
 | Corrected export rows compared with the recorded values | ${c.exportRowsCompared} | all data rows of both exports matched by id; ${c.changedExportRows.length} rows differ in value only |
 | Readings with a changed recorded value | ${c.changedReadings} | ${changedText} (\`${correctionsAt}\`) |
-| Readings re-evaluated against the guard band at the as-found error | ${c.readingsReevaluated} | only the changed readings; each reading's verdict depends on its own recorded value and the unchanged calibration chain (\`${resultsAt}\`). Engine result: GP-BAL01-03 moves from now fails to still conforms and GP-BAL01-20 moves from still conforms to now fails, with the totals unchanged at ${b.stillConforms} / ${b.nowFails} / ${b.indeterminate} |
-| Readings traced to a lot | ${c.readingsTracedToLot} | GP-BAL01-03 in GP-26Q2 and GP-BAL01-20 in GP-26Q4 (\`${aggregateAt}\`) |
-| Lots traced to a customer or shipment record | ${c.lotsTraced} | GP-26Q2 (Fictional Customer B, shipped) and GP-26Q4 (unshipped, held) |
-| Arithmetic operations, total | ${c.arithmetic.total} | ${c.arithmetic.correctedValues} corrected values + ${c.arithmetic.uncertainties} expanded uncertainties + ${c.arithmetic.bandComparisons} band comparisons (2 for the conforming reading and 4 for the failing reading) |
-| Existing approvals to re-verify against the new evidence | ${c.approvalsToReverify} | the recorded approval on held lot GP-26Q4 was bound to the earlier evidence hash; the corrected export changes the look-back hash (\`${hashAt}\`), and the approval check compares the approved hash with the current report hash (\`${matchAt}\` and \`${identityAt}\`) |
-| Shipped customers removed from the review list | ${c.removedCustomers.length} | ${c.removedCustomers.join(", ")} leaves and ${c.customersAfter.join(", ")} remains; GP-26Q2 flagged readings ${beforeQ2} to ${afterQ2} and GP-26Q4 flagged readings ${beforeQ4} to ${afterQ4} |
+| Results needing review | ${c.flaggedReadings} | unchanged: ${c.nowFails} now fails + ${c.indeterminate} indeterminate = ${c.flaggedReadings} (\`${flaggedAt}\`); ${c.stillConforms} still conform. The engine swaps the two changed verdicts: GP-BAL01-03 moves from now fails to still conforms and GP-BAL01-20 moves from still conforms to now fails (\`${resultsAt}\`) |
+| Lots with results needing review | ${c.flaggedLotCount} of ${c.totalLots} | ${afterFlaggedLotsText}; GP-26Q2 falls from ${beforeQ2} to ${afterQ2} flagged readings and GP-26Q4 rises from ${beforeQ4} to ${afterQ4} (\`${aggregateAt}\` and \`${flaggedAt}\`) |
+| Shipped customers requiring review | ${c.shippedCustomers.length} | ${c.shippedCustomers.join(", ")} remains; ${c.removedCustomers.join(", ")} leaves the review list (\`${shippedAt}\`) |
+| Recorded approvals to re-verify against the new evidence | ${c.approvalsStale} | the recorded approval on held lot GP-26Q4 was bound to the earlier evidence hash; the corrected export changes the look-back hash (\`${hashAt}\`), the approval check compares the approved hash with the current report hash (\`${matchAt}\` and \`${identityAt}\`), and a current approval requires a different signer (\`${approvalAt}\` and \`${approvalRuleAt}\`); this recorded approval is now stale |
 
-Plain English: for the canonical correction the manual route requires comparing ${c.exportRowsCompared} export rows with the recorded values, re-evaluating the ${c.readingsReevaluated} changed readings against the guard band at the as-found error, tracing those ${c.readingsTracedToLot} readings to the ${c.lotsTraced} affected lots (GP-26Q2 and GP-26Q4), tracing those ${c.lotsTraced} lots to their customer and shipment records, performing ${c.arithmetic.total} arithmetic operations (${c.arithmetic.correctedValues} corrected values, ${c.arithmetic.uncertainties} expanded uncertainties and ${c.arithmetic.bandComparisons} band comparisons), and re-checking ${c.approvalsToReverify} recorded approval (GP-26Q4) against the new evidence identity, to find that Fictional Customer B leaves the shipped review list and that the GP-26Q4 approval is stale. Working the corrected export from scratch instead repeats the baseline route: ${c.fromScratch.readingsReevaluated} readings re-evaluated and ${c.fromScratch.arithmeticTotal} arithmetic operations.
+Plain English: for the canonical correction the manual route compares ${c.exportRowsCompared} export rows with the recorded values and re-evaluates ${c.changedReadings} changed readings (${changedText}). The ${c.flaggedReadings} results needing review stay unchanged (${c.stillConforms} still conform, ${c.nowFails} now fails, ${c.indeterminate} indeterminate), but they now span ${c.flaggedLotCount} of the ${c.totalLots} lots instead of ${b.flaggedLotCount}: Fictional Customer B leaves the shipped review list and Fictional Customer C remains, so ${c.shippedCustomers.length} shipped customer needs review. The ${c.approvalsStale} recorded approval on GP-26Q4 no longer matches the new evidence hash and is stale.
 
-## 151-exchange census
+## Cross-object Jira hops for one release decision
 
-Eligibility is the ${Object.values(n.lotCounts).reduce((sum, count) => sum + count, 0)} in-scope BAL-01 readings from the June adjustment (${censusLots.map(([lot, count]) => `${lot} ${count}`).join(", ")}). Unordered cross-lot pairs: ${pairEquation}.
+One release decision on the held lot GP-26Q4 has to tie together the objects in the table below. The app binds them to the release transition through the evidence hash: the engine hashes the lab input and the report body (\`${hashAt}\`); the recorded hold and approval carry that hash and the lab revision (\`${matchAt}\`, \`${identityAt}\` and \`${holdMatchAt}\`); and the release validator refuses the configured transition unless the hold still matches the current report hash (\`${releaseAt}\` and \`${releaseHashAt}\`). A spreadsheet row cannot bind to a Jira workflow transition.
 
-| Count | Value | How it is derived |
+| Object | Count | Where it lives and how it is derived |
 | --- | ---: | --- |
-| Eligible cross-lot BAL-01 exchanges | ${formatInt(n.eligibleExchanges)} | unordered pairs of in-scope BAL-01 readings in different lots (fixture \`${bal01At}\`; enumerated from the engine baseline results \`${lookBackAt}\` and \`${resultsAt}\`) |
-| Readings changed per exchange | ${n.readingsChangedPerExchange} | only the two exchanged recorded values move; every other reading keeps its value and calibration chain |
-| Manual reading re-evaluations to know which exchanges change shipped customers | ${formatInt(n.manualReevaluations)} | ${formatInt(n.eligibleExchanges)} exchanges x ${n.readingsChangedPerExchange} changed readings; only the two re-evaluated readings can change the flagged list and therefore the shipped customer list |
-| Readings re-evaluated if each exchange is recalculated from scratch | ${formatInt(n.fromScratchReevaluations)} | ${formatInt(n.eligibleExchanges)} x ${b.inScopeReadings} in-scope readings (${formatInt(n.fromScratchRows)} recorded rows including the ${b.outOfScopeReadings} out-of-scope rows) |
-| Readings traced to a lot | ${formatInt(n.readingsTracedToLot)} | ${formatInt(n.manualReevaluations)} changed readings, one lot each; eligible exchanges always touch two different lots |
-| Lots traced to a customer or shipment record | ${formatInt(n.lotsTracedToCustomer)} | 2 lots per exchange |
-| Corrected values | ${formatInt(n.arithmetic.correctedValues)} | ${formatInt(n.manualReevaluations)} changed readings x 2 Bounded endpoints |
-| Expanded uncertainties | ${formatInt(n.arithmetic.uncertainties)} | ${formatInt(n.manualReevaluations)} changed readings x 1 |
-| Band comparisons | ${formatInt(n.arithmetic.bandComparisons)} | ${formatInt(conformingChanged)} conforming changed readings x 2 + ${formatInt(changedFlagged)} flagged changed readings x 4 (\`${judgeAt}\`) |
-| Arithmetic operations, total | ${formatInt(n.arithmetic.total)} | ${formatInt(n.arithmetic.correctedValues)} + ${formatInt(n.arithmetic.uncertainties)} + ${formatInt(n.arithmetic.bandComparisons)} |
-| Arithmetic operations if each exchange is recalculated from scratch | ${formatInt(n.fromScratchArithmeticTotal)} | ${formatInt(n.eligibleExchanges)} exchanges x ${b.arithmetic.total} operations (every exchange keeps the same verdict totals) |
-| Exchanges that change shipped customers | ${n.exchangesChangingShippedCustomers} | engine comparison of the shipped customer list before and after each exchange (\`${shippedAt}\`) |
-| Exchanges that change flagged readings | ${n.exchangesChangingFlaggedReadings} | engine comparison of the flagged reading IDs (\`${flaggedAt}\`) |
-| Exchanges that change flagged IDs while shipped customers stay the same | ${n.exchangesChangingFlaggedIdsSameCustomers} | of the ${n.exchangesChangingFlaggedReadings} flagged-reading changes |
-| Exchanges with the same flagged IDs and a different verdict | ${n.exchangesWithSameFlaggedDifferentVerdicts} | flagged IDs unchanged, at least one individual verdict changed |
-| Exchanges that keep every individual verdict | ${n.exchangesWithSameIndividualVerdicts} | no flagged ID and no individual verdict changes |
-| Exchanges that change at least one individual verdict | ${n.exchangesChangingAnyVerdict} | sum of the previous three change categories |
+| Failed calibration | ${h.failedCalibration} | the failed calibration \`CAL-REF100G-NOV-FAILED\` added by \`sampleRecords\` (\`${failedWorkItemAt}\`); the fixture holds 7 passing calibrations (\`${calibrationsAt}\`) and the failed one is the eighth record |
+| Instrument chain | ${h.chainRecords} | every instrument and passing calibration link on a traceability path from REF-100G (${h.chainInstruments} instruments + ${h.chainCalibrations} calibration links) |
+| - Chain instruments | ${h.chainInstruments} | REF-100G, BAL-01, BAL-02, BAL-03 and DOSE-01 on the exposure paths; REF-B is outside the chain (\`${instrumentsAt}\`) |
+| - Chain calibration links | ${h.chainCalibrations} | CAL-BAL01-0608, CAL-BAL02-MAR, CAL-BAL03-AUG and CAL-DOSE01-SEP, the passing calibrations against REF-100G that open each in-scope path (\`${calibrationsAt}\`) |
+| Measurement rows | ${h.measurements} | \`lab.measurements.length\`, ${h.measurementsInScope} in scope; stored in Forge SQL against the lot work item (\`${putMeasurementsAt}\`) |
+| Lot records | ${h.lots} | GP-26Q1, GP-26Q2, GP-26Q3 and GP-26Q4 (\`${lotsAt}\`) |
+| Second-person approval | ${h.secondPersonApproval} | the recorded approval on held lot GP-26Q4 for the failed calibration source; a current approval needs a different signer (\`${approvalAt}\` and \`${approvalRuleAt}\`) |
+| Notice drafts | ${h.noticeDrafts} | one draft per shipped lot needing review: GP-26Q2 for Fictional Customer B and GP-26Q3 for Fictional Customer C (\`${noticeAt}\` and \`${shippedAt}\`) |
+| Objects tied together, total | ${h.totalObjects} | ${h.failedCalibration} + ${h.chainInstruments} + ${h.chainCalibrations} + ${h.measurements} + ${h.lots} + ${h.secondPersonApproval} + ${h.noticeDrafts} |
+| Objects tied together after the canonical correction | ${h.afterCorrection.totalObjects} | notice drafts fall from ${h.noticeDrafts} to ${h.afterCorrection.noticeDrafts} (GP-26Q3 for Fictional Customer C); the ${h.secondPersonApproval} recorded approval on GP-26Q4 is stale and needs re-approval; the other counts are unchanged |
 
-Plain English: for the 151-exchange census the manual route requires ${formatInt(n.manualReevaluations)} manual reading re-evaluations to know which exchanges change shipped customers, because each exchange moves two recorded values and only those two readings need re-evaluating; recalculating all ${b.inScopeReadings} in-scope readings for every exchange would require ${formatInt(n.fromScratchReevaluations)} re-evaluations. Across the ${n.eligibleExchanges} exchanges that work is ${formatInt(n.arithmetic.correctedValues)} corrected values, ${formatInt(n.arithmetic.uncertainties)} expanded uncertainties, ${formatInt(n.arithmetic.bandComparisons)} band comparisons and ${formatInt(n.arithmetic.total)} arithmetic operations in total. The result is ${n.exchangesChangingShippedCustomers} exchanges that change shipped customers, ${n.exchangesChangingFlaggedReadings} that change which readings are flagged, and ${n.exchangesWithSameIndividualVerdicts} that keep every individual verdict.
+Plain English: for one release decision on GP-26Q4 the manual route ties together ${h.totalObjects} objects: ${h.failedCalibration} failed calibration, ${h.chainRecords} instrument-chain records (${h.chainInstruments} instruments and ${h.chainCalibrations} passing calibration links), ${h.measurements} measurement rows, ${h.lots} lot records, ${h.secondPersonApproval} recorded second-person approval and ${h.noticeDrafts} notice drafts (one for each shipped lot needing review). After the canonical correction the same decision ties together ${h.afterCorrection.totalObjects} objects because only ${h.afterCorrection.noticeDrafts} notice draft is needed (GP-26Q3 for Fictional Customer C), while the ${h.secondPersonApproval} recorded approval on GP-26Q4 is stale. The app binds them to the release transition through the evidence hash, so Jira refuses the transition when the evidence changes; a spreadsheet has no such binding to the workflow transition.
 
 ## App side
 
@@ -528,64 +377,62 @@ Plain English: for the 151-exchange census the manual route requires ${formatInt
 
 Plain English: on the app side, one open of the Look-back panel returns the same answer from one \`panelSnapshot\` with ${app.sqlStatements} SQL statements and ${app.jiraRequests} Jira requests (${app.appJiraRequests} as the app and ${app.userJiraRequests} as the user), including ${app.mappedAuthorizationReads} mapped authorization issue reads and ${app.panelIssueReads} panel issue reads. The live first open wall time is measured separately and is left unfilled here.
 
-## Time it yourself: manual route protocol
+## Builder spreadsheet benchmark (n=1), screen-recorded
 
-This protocol lets the owner or a practitioner produce a real timing for the manual route on the fictional sample. It has not been run in this document. Record what the stopwatch shows for the person, date and method you observe. Do not convert it into money and do not claim time saved from it.
+This is a template for one disclosed builder run, labelled builder spreadsheet benchmark (n=1), screen-recorded. It is not a user study, not a practitioner timing and not an independent measurement. It times one task: detecting that the recorded second-person approval on GP-26Q4 is stale after the canonical correction, across Jira and the CSV. It does not time calculator speed. The run has not been recorded in this document. Leave every timing field blank until the screen recording exists; then record what the recording shows and nothing more. Make no claim of minutes or money saved from it.
 
 ### Materials
 
-- \`docs/validation/original-export.csv\` as the CSV export of the recorded measurements, and \`docs/validation/corrected-export.csv\` for the optional correction round.
-- The fictional mass-v3 calibration, instrument, interim check and lot records, printed from \`${SL}\` or opened in Jira from Create, including the failed calibration and its linked dated events.
-- A stopwatch or a screen recording with visible timestamps.
+- The fictional mass-v3 sample in the Jira site: the failed calibration \`CAL-REF100G-NOV-FAILED\`, the 5 chain instruments, the 4 passing chain calibration links, the 4 lot records, the measurements, the recorded approval on GP-26Q4 and the notice drafts.
+- \`docs/validation/original-export.csv\` and \`docs/validation/corrected-export.csv\`.
+- A spreadsheet workbook holding the original export and its formulas.
+- A screen recording with visible timestamps that shows the whole task in one take.
 - Do not use the Look-back panel, the reference calculator or the oracle workbook during the timed run.
 
-### Steps for the baseline run
+### Task steps
 
-1. Start the clock when opening the first instrument record.
-2. Open the 6 instrument and 8 calibration records and reconstruct the traceability chain from REF-100G down to each balance and to DOSE-01.
-3. Open the 5 interim check records of REF-100G, the 4 lot records and the 3 customer names.
-4. Screen the 71 rows of \`docs/validation/original-export.csv\` by tracing each reading's instrument to its calibration path and deciding whether it is in scope. Expect 6 out-of-scope rows and 65 in-scope rows; note any mismatch.
-5. For each in-scope reading, compute the two Bounded corrected values, the expanded uncertainty of the Step corrected value and the guard-band comparisons, and record the verdict (still conforms, now fails or indeterminate).
-6. Trace the 65 verdicts to their lots; list the flagged readings by lot; trace the 3 flagged lots to their customer and shipment records; write the shipped customers requiring review and the unshipped lots.
-7. Stop the clock when the final review list is written.
-8. Optional correction round: compare \`docs/validation/corrected-export.csv\` with the baseline results, time the 71-row comparison, the 2 changed reading evaluations, the 2 lot traces and the 1 approval re-check on GP-26Q4.
-9. Optional census round: time the whole 151-exchange census (302 changed reading evaluations) or a stated number of exchanges. Record how many exchanges were completed; do not multiply a partial sample unless you report it as an extrapolation.
+1. Start the recording on the failed calibration work item in Jira with the original export open in the spreadsheet.
+2. Locate lot GP-26Q4 and its recorded second-person approval in Jira and note the evidence it was approved against.
+3. Compare \`docs/validation/corrected-export.csv\` with the spreadsheet copy of the original export and find the changed rows (GP-BAL01-03 and GP-BAL01-20).
+4. Update the two changed rows in the spreadsheet and trace them to their lots and customer shipments.
+5. Decide whether the recorded approval on GP-26Q4 still covers the current evidence, and write down the finding: the approval is stale and which shipped customer leaves review.
+6. Stop the recording when the finding is written. The timed task is detecting the stale approval across Jira and the CSV, not calculator speed.
 
 ### Run record
 
 - Date (ISO 8601):
-- Person (initials or role):
+- Builder (role, disclosed as builder):
+- Run label: builder spreadsheet benchmark (n=1), screen-recorded
+- Recording reference:
 - Sample and policy: fictional mass-v3, saved Step policy
-- Method: stopwatch or screen recording with visible timestamps
+- Spreadsheet tool and version:
 - Materials used:
-- Errors found while working the route:
-- Final review list matched the Look-back (${b.flaggedReadings} flagged readings, ${b.flaggedLotsTraced} flagged lots, ${b.shippedCustomers.join(" and ")} shipped, ${b.heldLots.join(", ")} unshipped): yes or no, with notes
+- Errors found while working the task:
+- Task completed (found that the recorded approval on GP-26Q4 is stale and named the shipped customer that leaves review): yes or no, with notes
 
 ### Timing sheet
 
-Copy this sheet and fill every blank cell from the stopwatch or recording timestamps.
+Copy this sheet and leave every blank cell empty until the recording is reviewed.
 
-| Phase | Work | Start | Stop | Elapsed | Count recorded | Notes |
-| --- | --- | --- | --- | --- | ---: | --- |
-| P1 | Open the 6 instrument, 8 calibration and 5 interim check records | | | | 19 records | |
-| P2 | Open the 4 lot records and 3 customer names | | | | 7 records | |
-| P3 | Screen the 71 export rows for scope | | | | 71 rows | |
-| P4 | Re-evaluate the 65 in-scope readings against the guard band | | | | ${b.arithmetic.total} arithmetic operations | |
-| P5 | Trace verdicts to lots, list flagged readings, trace flagged lots to customers and write the review list | | | | ${b.flaggedReadings} flagged readings, ${b.flaggedLotsTraced} lots | |
-| Total | Start at P1 start, stop after P5 | | | | | |
-| C1 | Optional correction round on the corrected export | | | | ${c.arithmetic.total} arithmetic operations | |
-| X1 | Optional census round over the whole 151-exchange cohort | | | | ${formatInt(n.manualReevaluations)} re-evaluations | |
+| Phase | Work | Start | Stop | Elapsed | Notes |
+| --- | --- | --- | --- | --- | --- |
+| B1 | Open the failed calibration and locate the recorded approval on GP-26Q4 in Jira | | | | |
+| B2 | Compare the corrected CSV export with the spreadsheet and find the two changed rows | | | | |
+| B3 | Update the two changed rows and trace their lots and customer shipments | | | | |
+| B4 | Detect and write the stale approval finding on GP-26Q4 | | | | |
+| Total | Start at B1 start, stop after B4 | | | | |
 
-Reporting rule: report the elapsed time with the run record above. Keep the app wall time row as \`${WALL_TIME}\` until a live open is timed, and make no claim of minutes or money saved from this sheet.
+Reporting rule: report the elapsed time exactly as the screen recording shows it, labelled "builder spreadsheet benchmark (n=1), screen-recorded", with the run record above. Keep the app wall time row as \`${WALL_TIME}\` until a live open is timed, and make no claim of minutes or money saved from this sheet.
 
 ## Counting rules and limits
 
 - These counts cover the fictional mass-v3 sample under the saved Step policy and the guard-band rule in \`${EN}\`. They are offline counts from the fixture, engine, exports and count test, not a live Jira measurement.
-- The arithmetic unit is one corrected value, one expanded uncertainty or one band comparison. Per in-scope reading: two corrected values (the two Bounded endpoints, one of which is the Step corrected value), one expanded uncertainty (for the Step corrected value) and two band comparisons against the inner guard limits, plus two more against the outer guard limits when the Bounded range does not conform (4 for a flagged reading).
-- The baseline table does not count the 4 dated sample events (EV-0512-MAINT, EV-0714-TAG, EV-0714-LABEL and EV-0803-DEV, \`${eventsAt}\`), which the saved Step baseline look-back does not use.
-- The correction table counts the incremental work from the baseline results; worked from scratch it repeats the baseline counts.
-- The census count of ${formatInt(n.manualReevaluations)} is the exact minimum for a person who already holds the baseline verdicts; the from-scratch count of ${formatInt(n.fromScratchReevaluations)} re-evaluations is also shown.
+- A reading needs review when the engine flags it: its overall verdict is now fails or indeterminate (\`${flaggedAt}\`). Lots with results needing review counts the lots holding at least one flagged reading out of the 4 recorded lots.
+- The instrument chain starts at the failed standard REF-100G and includes every instrument and passing calibration link on the engine exposure paths; REF-B is outside the chain because no in-scope reading depends on it.
+- Notice drafts counts one draft per shipped lot needing review, the unit the app creates as a draft customer notice work item (\`${noticeAt}\`), not the number of drafts a particular run happened to create.
+- The second-person approval count is ${h.secondPersonApproval}: the single recorded approval on the held lot GP-26Q4 for the failed calibration source; after the canonical correction it is stale and must be renewed by a different person.
 - The app side counts come from the existing offline count tests and are offline implementation counts; the live first open wall time is measured separately and is not reported here.
+- The builder spreadsheet benchmark is a template only: one disclosed builder run (n=1), screen-recorded, with the timing fields left blank. No minutes or money saved are claimed.
 `;
   return text.replace(/\n\n\n+/g, "\n\n");
 }

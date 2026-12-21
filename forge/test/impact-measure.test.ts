@@ -18,19 +18,9 @@ function runNode(file: string, args: string[]): string {
   });
 }
 
-interface Arithmetic {
-  correctedValues: number;
-  uncertainties: number;
-  bandComparisons: number;
-  total: number;
-}
-
 interface ImpactMeasurement {
   sample: string;
   baseline: {
-    items: { key: string; label: string; count: number }[];
-    itemsTotal: number;
-    jiraWorkItems: number;
     recordedMeasurements: number;
     inScopeReadings: number;
     outOfScopeReadings: number;
@@ -38,49 +28,46 @@ interface ImpactMeasurement {
     nowFails: number;
     indeterminate: number;
     flaggedReadings: number;
-    readingsTracedToLot: number;
     flaggedByLot: Record<string, number>;
-    flaggedLotsTraced: number;
+    flaggedLots: string[];
+    flaggedLotCount: number;
+    totalLots: number;
     shippedCustomers: string[];
     heldLots: string[];
-    arithmetic: Arithmetic;
   };
   correction: {
     exportRowsCompared: number;
     changedExportRows: { id: string; from: number; to: number }[];
     changedReadings: number;
-    readingsReevaluated: number;
-    readingsTracedToLot: number;
-    lotsTraced: number;
-    arithmetic: Arithmetic;
-    approvalsToReverify: number;
-    evidenceHashChanged: boolean;
-    customersBefore: string[];
-    customersAfter: string[];
+    stillConforms: number;
+    nowFails: number;
+    indeterminate: number;
+    flaggedReadings: number;
+    flaggedByLot: Record<string, number>;
+    flaggedLots: string[];
+    flaggedLotCount: number;
+    totalLots: number;
+    shippedCustomers: string[];
     removedCustomers: string[];
-    addedCustomers: string[];
-    flaggedByLotBefore: Record<string, number>;
-    flaggedByLotAfter: Record<string, number>;
-    verdictsChanged: { id: string; before: string; after: string }[];
-    fromScratch: { readingsReevaluated: number; arithmeticTotal: number };
+    heldLots: string[];
+    approvalsStale: number;
+    evidenceHashChanged: boolean;
   };
-  census: {
-    eligibleExchanges: number;
-    readingsChangedPerExchange: number;
-    manualReevaluations: number;
-    fromScratchReevaluations: number;
-    fromScratchRows: number;
-    readingsTracedToLot: number;
-    lotsTracedToCustomer: number;
-    arithmetic: Arithmetic;
-    fromScratchArithmeticTotal: number;
-    exchangesChangingShippedCustomers: number;
-    exchangesChangingFlaggedReadings: number;
-    exchangesChangingFlaggedIdsSameCustomers: number;
-    exchangesWithSameFlaggedDifferentVerdicts: number;
-    exchangesWithSameIndividualVerdicts: number;
-    exchangesChangingAnyVerdict: number;
-    lotCounts: Record<string, number>;
+  hops: {
+    failedCalibration: number;
+    chainInstruments: number;
+    chainCalibrations: number;
+    chainRecords: number;
+    measurements: number;
+    measurementsInScope: number;
+    lots: number;
+    secondPersonApproval: number;
+    noticeDrafts: number;
+    totalObjects: number;
+    afterCorrection: {
+      noticeDrafts: number;
+      totalObjects: number;
+    };
   };
   app: {
     panelOpens: number;
@@ -129,22 +116,7 @@ interface ReferencePackage {
   };
 }
 
-interface CensusPair {
-  left: string;
-  right: string;
-  lots: string;
-  bothInScope: boolean;
-  crossLot: boolean;
-  sameTotals: boolean;
-  reviewChanged: boolean;
-  customersChanged: boolean;
-  verdictsChanged: boolean;
-  category: string;
-  report: ReferenceReport;
-}
-
 const reference = JSON.parse(runNode(generate, ["--json"])) as ReferencePackage;
-const census = JSON.parse(runNode(generate, ["--census"])) as CensusPair[];
 const rawMeasurement = runNode(script, ["--json"]);
 const measurement = JSON.parse(rawMeasurement) as ImpactMeasurement;
 
@@ -188,31 +160,18 @@ function inScopeFromFixture(lab: Lab, failureInstrument: string, failureAt: stri
   return ids.sort();
 }
 
-function flaggedByLotOf(rows: { lot: string; flagged: boolean }[]): Record<string, number> {
-  const counts: Record<string, number> = {};
-  for (const row of rows) if (row.flagged) counts[row.lot] = (counts[row.lot] ?? 0) + 1;
-  return counts;
-}
-
-test("the impact measurement script reports the baseline manual route recomputed from the fixture and the engine", () => {
+test("the impact measurement script reports the baseline review-scope narrowing recomputed from the fixture and the engine", () => {
   const sample = SAMPLES["mass-v3"];
   const lab = sample.lab();
   const engine = lookBack(lab, sample.failure, "step");
 
   const inScopeIds = inScopeFromFixture(lab, sample.failure.instrumentId, sample.failure.at);
-  const lotIds = [...new Set(lab.measurements.map((row) => row.lot))];
-  const customerNames = [...new Set(lab.measurements.map((row) => row.customer))];
-  const calibrations = lab.calibrations.length +
-    (lab.calibrations.some((row) => row.id === sample.failureId) ? 0 : 1);
+  const allLots = [...new Set(lab.measurements.map((row) => row.lot))].sort();
 
   assert.equal(lab.measurements.length, 71);
-  assert.equal(lab.instruments.length, 6);
-  assert.equal(calibrations, 8);
-  assert.equal(lab.checks?.length, 5);
-  assert.equal(lotIds.length, 4);
-  assert.equal(customerNames.length, 3);
   assert.equal(inScopeIds.length, 65);
   assert.equal(lab.measurements.length - inScopeIds.length, 6);
+  assert.equal(allLots.length, 4);
 
   // The independent reference calculator uses its own transcription and agrees with the engine on the fixture.
   assert.equal(reference.results.baseline.rows.length, lab.measurements.length);
@@ -234,71 +193,48 @@ test("the impact measurement script reports the baseline manual route recomputed
   assert.equal(stillConforms, engine.counts["still conforms"]);
   assert.equal(nowFails, engine.counts["now fails"]);
   assert.equal(indeterminate, engine.counts.indeterminate);
+  assert.equal(stillConforms, 49);
+  assert.equal(nowFails, 8);
+  assert.equal(indeterminate, 8);
+  assert.equal(engineFlagged.length, 16);
 
-  let correctedValues = 0;
-  let uncertainties = 0;
-  let bandComparisons = 0;
-  for (const row of engine.results) {
-    const bounded = row.models.bounded.corrected;
-    const step = row.models.step.corrected;
-    const endpoints = bounded[0] === bounded[1] ? 1 : 2;
-    assert.equal(endpoints, 2, `${row.measurementId} keeps two Bounded endpoints`);
-    assert.ok(
-      Math.abs(step[0] - bounded[0]) < 1e-9 || Math.abs(step[0] - bounded[1]) < 1e-9,
-      `${row.measurementId} Step corrected value is a Bounded endpoint`,
-    );
-    correctedValues += endpoints;
-    uncertainties += 1;
-    bandComparisons += flagged(row) ? 4 : 2;
-  }
-  const expectedArithmetic: Arithmetic = {
-    correctedValues,
-    uncertainties,
-    bandComparisons,
-    total: correctedValues + uncertainties + bandComparisons,
-  };
-
-  const expectedFlaggedByLot = flaggedByLotOf(
-    engineFlagged.map((row) => ({ lot: row.lot, flagged: true })),
-  );
+  const flaggedLots = [...new Set(engineFlagged.map((row) => row.lot))].sort();
+  const expectedFlaggedByLot: Record<string, number> = Object.fromEntries(allLots.map((lot) => [lot, 0]));
+  for (const row of engineFlagged) expectedFlaggedByLot[row.lot] += 1;
+  assert.deepEqual(expectedFlaggedByLot, {
+    "GP-26Q1": 0,
+    "GP-26Q2": 1,
+    "GP-26Q3": 8,
+    "GP-26Q4": 7,
+  });
   const shippedCustomers = [
     ...new Set(engineFlagged.filter((row) => row.shipped).map((row) => row.customer)),
   ].sort();
   const heldLots = [
     ...new Set(engineFlagged.filter((row) => !row.shipped).map((row) => row.lot)),
   ].sort();
+  assert.deepEqual(flaggedLots, ["GP-26Q2", "GP-26Q3", "GP-26Q4"]);
+  assert.deepEqual(shippedCustomers, ["Fictional Customer B", "Fictional Customer C"]);
+  assert.deepEqual(heldLots, ["GP-26Q4"]);
 
-  const baseline = measurement.baseline;
-  const items = Object.fromEntries(baseline.items.map((entry) => [entry.key, entry.count]));
-  assert.deepEqual(items, {
-    instruments: lab.instruments.length,
-    calibrations,
-    lots: lotIds.length,
-    measurements: lab.measurements.length,
-    interimChecks: lab.checks?.length,
-    customers: customerNames.length,
+  assert.deepEqual(measurement.baseline, {
+    recordedMeasurements: lab.measurements.length,
+    inScopeReadings: inScopeIds.length,
+    outOfScopeReadings: lab.measurements.length - inScopeIds.length,
+    stillConforms,
+    nowFails,
+    indeterminate,
+    flaggedReadings: engineFlagged.length,
+    flaggedByLot: expectedFlaggedByLot,
+    flaggedLots,
+    flaggedLotCount: flaggedLots.length,
+    totalLots: allLots.length,
+    shippedCustomers,
+    heldLots,
   });
-  assert.equal(baseline.jiraWorkItems, lab.instruments.length + calibrations + lotIds.length);
-  assert.equal(
-    baseline.itemsTotal,
-    baseline.jiraWorkItems + lab.measurements.length + (lab.checks?.length ?? 0) + customerNames.length,
-  );
-  assert.equal(baseline.recordedMeasurements, lab.measurements.length);
-  assert.equal(baseline.inScopeReadings, inScopeIds.length);
-  assert.equal(baseline.outOfScopeReadings, 6);
-  assert.equal(baseline.stillConforms, stillConforms);
-  assert.equal(baseline.nowFails, nowFails);
-  assert.equal(baseline.indeterminate, indeterminate);
-  assert.equal(baseline.flaggedReadings, engineFlagged.length);
-  assert.equal(baseline.readingsTracedToLot, engine.results.length);
-  assert.deepEqual(baseline.flaggedByLot, expectedFlaggedByLot);
-  assert.equal(baseline.flaggedLotsTraced, Object.keys(expectedFlaggedByLot).length);
-  assert.deepEqual(baseline.shippedCustomers, shippedCustomers);
-  assert.deepEqual(baseline.heldLots, heldLots);
-  assert.deepEqual(baseline.arithmetic, expectedArithmetic);
 });
 
-test("the impact measurement script reports the canonical correction manual route recomputed from the exports", () => {
+test("the impact measurement script reports the review-scope narrowing after the canonical correction recomputed from the exports", () => {
   const sample = SAMPLES["mass-v3"];
   const lab = sample.lab();
   const baseline = lookBack(lab, sample.failure, "step");
@@ -320,6 +256,7 @@ test("the impact measurement script reports the canonical correction manual rout
     changedRows.map((row) => [row.id, row.to]),
     MASS_V3_CORRECTIONS.map(([id, value]) => [id, value]),
   );
+  assert.equal(changedRows.length, 2);
 
   const changedValues = new Map(changedRows.map((row) => [row.id, row.to]));
   const correctedLab: Lab = {
@@ -355,147 +292,143 @@ test("the impact measurement script reports the canonical correction manual rout
     reference.results.baseline.shippedCustomers,
   );
 
-  const baselineById = new Map(baseline.results.map((row) => [row.measurementId, row]));
-  const changedReadings = after.results.filter(
-    (row) => baselineById.get(row.measurementId)!.value !== row.value,
-  );
-  assert.equal(changedReadings.length, 2);
-  let correctedValues = 0;
-  let uncertainties = 0;
-  let bandComparisons = 0;
-  for (const row of changedReadings) {
-    const bounded = row.models.bounded.corrected;
-    correctedValues += bounded[0] === bounded[1] ? 1 : 2;
-    uncertainties += 1;
-    bandComparisons += flagged(row) ? 4 : 2;
-  }
-  const expectedArithmetic: Arithmetic = {
-    correctedValues,
-    uncertainties,
-    bandComparisons,
-    total: correctedValues + uncertainties + bandComparisons,
-  };
+  const allLots = [...new Set(lab.measurements.map((row) => row.lot))].sort();
+  const afterFlagged = after.results.filter(flagged);
+  assert.equal(afterFlagged.length, 16);
+  assert.equal(after.counts["still conforms"], 49);
+  assert.equal(after.counts["now fails"], 8);
+  assert.equal(after.counts.indeterminate, 8);
+  const afterFlaggedLots = [...new Set(afterFlagged.map((row) => row.lot))].sort();
+  const expectedAfterFlaggedByLot: Record<string, number> = Object.fromEntries(allLots.map((lot) => [lot, 0]));
+  for (const row of afterFlagged) expectedAfterFlaggedByLot[row.lot] += 1;
+  assert.deepEqual(expectedAfterFlaggedByLot, {
+    "GP-26Q1": 0,
+    "GP-26Q2": 0,
+    "GP-26Q3": 8,
+    "GP-26Q4": 8,
+  });
+  assert.deepEqual(afterFlaggedLots, ["GP-26Q3", "GP-26Q4"]);
+  const afterShippedCustomers = [
+    ...new Set(afterFlagged.filter((row) => row.shipped).map((row) => row.customer)),
+  ].sort();
+  assert.deepEqual(afterShippedCustomers, ["Fictional Customer C"]);
+  const beforeShippedCustomers = [
+    ...new Set(baseline.results.filter(flagged).filter((row) => row.shipped).map((row) => row.customer!)),
+  ].sort();
+  const removedCustomers = beforeShippedCustomers.filter((name) => !afterShippedCustomers.includes(name));
+  assert.deepEqual(removedCustomers, ["Fictional Customer B"]);
+  const afterHeldLots = [
+    ...new Set(afterFlagged.filter((row) => !row.shipped).map((row) => row.lot)),
+  ].sort();
+  assert.deepEqual(afterHeldLots, ["GP-26Q4"]);
 
-  const affectedLots = [...new Set(changedReadings.map((row) => row.lot))].sort();
-  assert.equal(affectedLots.length, 2);
-  const flaggedCounts = (rows: typeof baseline.results) => {
-    const counts: Record<string, number> = Object.fromEntries(rows.map((row) => [row.lot, 0]));
-    for (const row of rows) if (flagged(row)) counts[row.lot] += 1;
-    return counts;
-  };
-  const beforeByLot = flaggedCounts(baseline.results);
-  const afterByLot = flaggedCounts(after.results);
-  const customersBefore = baseline.customers.map((group) => group.customer).sort();
-  const customersAfter = after.customers.map((group) => group.customer).sort();
-
-  const correction = measurement.correction;
-  assert.equal(correction.exportRowsCompared, original.length);
-  assert.deepEqual(
-    correction.changedExportRows.map((row) => [row.id, row.from, row.to]),
-    changedRows.map((row) => [row.id, row.from, row.to]),
-  );
-  assert.equal(correction.changedReadings, changedRows.length);
-  assert.equal(correction.readingsReevaluated, changedReadings.length);
-  assert.equal(correction.readingsTracedToLot, changedReadings.length);
-  assert.equal(correction.lotsTraced, affectedLots.length);
-  assert.deepEqual(correction.arithmetic, expectedArithmetic);
-  assert.equal(correction.approvalsToReverify, baseline.held.length);
-  assert.equal(baseline.held.length, 1);
-  assert.equal(correction.evidenceHashChanged, baseline.hash !== after.hash);
-  assert.equal(baseline.hash !== after.hash, true);
-  assert.deepEqual(correction.customersBefore, customersBefore);
-  assert.deepEqual(correction.customersAfter, customersAfter);
-  assert.deepEqual(correction.removedCustomers, customersBefore.filter((name) => !customersAfter.includes(name)));
-  assert.deepEqual(correction.removedCustomers, ["Fictional Customer B"]);
-  assert.deepEqual(correction.addedCustomers, customersAfter.filter((name) => !customersBefore.includes(name)));
-  assert.deepEqual(correction.flaggedByLotBefore, beforeByLot);
-  assert.deepEqual(correction.flaggedByLotAfter, afterByLot);
-  assert.deepEqual(
-    correction.verdictsChanged.map((row) => [row.id, row.before, row.after]).sort(),
-    engineVerdictChanges.map((row) => [row.id, row.before, row.after]).sort(),
-  );
-  assert.equal(correction.fromScratch.readingsReevaluated, baseline.results.length);
-  assert.equal(correction.fromScratch.arithmeticTotal, measurement.baseline.arithmetic.total);
+  assert.deepEqual(measurement.correction, {
+    exportRowsCompared: original.length,
+    changedExportRows: changedRows,
+    changedReadings: changedRows.length,
+    stillConforms: after.counts["still conforms"],
+    nowFails: after.counts["now fails"],
+    indeterminate: after.counts.indeterminate,
+    flaggedReadings: afterFlagged.length,
+    flaggedByLot: expectedAfterFlaggedByLot,
+    flaggedLots: afterFlaggedLots,
+    flaggedLotCount: afterFlaggedLots.length,
+    totalLots: allLots.length,
+    shippedCustomers: afterShippedCustomers,
+    removedCustomers,
+    heldLots: afterHeldLots,
+    approvalsStale: baseline.held.length,
+    evidenceHashChanged: baseline.hash !== after.hash,
+  });
+  assert.equal(measurement.correction.approvalsStale, 1);
+  assert.equal(measurement.correction.evidenceHashChanged, true);
 });
 
-test("the impact measurement script reports the 151-exchange census manual route recomputed from the fixture", () => {
+test("the impact measurement script reports the cross-object Jira hops for one release decision recomputed from the fixture and the engine", () => {
   const sample = SAMPLES["mass-v3"];
   const lab = sample.lab();
-  const inScope = new Set(inScopeFromFixture(lab, sample.failure.instrumentId, sample.failure.at));
-  const balanceRows = lab.measurements.filter(
-    (row) => row.instrumentId === "BAL-01" && inScope.has(row.id),
+  const engine = lookBack(lab, sample.failure, "step");
+
+  const correctionValues = new Map(
+    MASS_V3_CORRECTIONS.map(([id, value]) => [id, value]),
   );
-  const lotCounts: Record<string, number> = {};
-  for (const row of balanceRows) lotCounts[row.lot] = (lotCounts[row.lot] ?? 0) + 1;
-  const lotNames = Object.keys(lotCounts).sort();
-  let eligibleExchanges = 0;
-  for (let i = 0; i < lotNames.length; i++) {
-    for (let j = i + 1; j < lotNames.length; j++) {
-      eligibleExchanges += lotCounts[lotNames[i]] * lotCounts[lotNames[j]];
-    }
-  }
-  assert.equal(eligibleExchanges, 151);
-  assert.equal(census.length, eligibleExchanges);
-  assert.deepEqual(
-    census.map((pair) => [pair.left, pair.right].sort().join("/")).sort(),
-    balanceRows
-      .flatMap((left, index) =>
-        balanceRows
-          .slice(index + 1)
-          .filter((right) => right.lot !== left.lot)
-          .map((right) => [left.id, right.id].sort().join("/")),
-      )
-      .sort(),
+  const after = lookBack(
+    {
+      ...lab,
+      measurements: lab.measurements.map((row) => ({
+        ...row,
+        value: correctionValues.get(row.id) ?? row.value,
+      })),
+    },
+    sample.failure,
+    "step",
   );
 
-  // Each exchange moves two recorded values, so two readings per exchange need re-evaluation.
-  const manualReevaluations = census.length * 2;
-  let correctedValues = 0;
-  let uncertainties = 0;
-  let bandComparisons = 0;
-  let evaluated = 0;
-  for (const pair of census) {
-    for (const id of [pair.left, pair.right]) {
-      const row = pair.report.rows.find((entry) => entry.id === id);
-      assert.ok(row, `${pair.left}/${pair.right} keeps ${id}`);
-      const isFlagged = row.verdict === "fail" || row.verdict === "indeterminate";
-      evaluated += 1;
-      correctedValues += 2;
-      uncertainties += 1;
-      bandComparisons += isFlagged ? 4 : 2;
-    }
+  // One failed calibration: the fixture records only passing calibrations, and Setup adds the failed record.
+  const recordedFailures = lab.calibrations.filter((row) => row.result === "fail").length;
+  const failedCalibration = recordedFailures === 0 && !lab.calibrations.some((row) => row.id === sample.failureId) ? 1 : 0;
+  assert.equal(failedCalibration, 1);
+
+  // The instrument chain is every instrument on a traceability path from the failed standard.
+  const chainInstruments = [...new Set(engine.exposures.flatMap((entry) => entry.path))].sort();
+  assert.deepEqual(chainInstruments, ["BAL-01", "BAL-02", "BAL-03", "DOSE-01", "REF-100G"]);
+  assert.equal(lab.instruments.length, 6);
+  assert.equal(chainInstruments.includes("REF-B"), false);
+  const chainCalibrations = [
+    ...new Set(
+      engine.exposures
+        .map((entry) => entry.calibrationId)
+        .filter((id): id is string => id !== undefined),
+    ),
+  ].sort();
+  assert.deepEqual(chainCalibrations, [
+    "CAL-BAL01-0608",
+    "CAL-BAL02-MAR",
+    "CAL-BAL03-AUG",
+    "CAL-DOSE01-SEP",
+  ]);
+  for (const id of chainCalibrations) {
+    const row = lab.calibrations.find((entry) => entry.id === id);
+    assert.ok(row, `${id} is a fixture calibration`);
+    assert.equal(row.result, "pass");
   }
-  assert.equal(evaluated, manualReevaluations);
-  const expectedArithmetic: Arithmetic = {
-    correctedValues,
-    uncertainties,
-    bandComparisons,
-    total: correctedValues + uncertainties + bandComparisons,
-  };
 
-  const baselineRows = new Map(reference.results.baseline.rows.map((row) => [row.id, row.verdict]));
-  const verdictChanges = census.filter((pair) => pair.verdictsChanged).length;
-  assert.equal(verdictChanges, census.filter((pair) => pair.report.rows.some((row) => baselineRows.get(row.id) !== row.verdict)).length);
+  const measurements = lab.measurements.length;
+  const inScope = inScopeFromFixture(lab, sample.failure.instrumentId, sample.failure.at).length;
+  const lots = [...new Set(lab.measurements.map((row) => row.lot))].length;
+  // The sample holds one lot (GP-26Q4), and that hold carries one recorded second-person approval.
+  assert.deepEqual(engine.held, ["GP-26Q4"]);
+  const secondPersonApproval = engine.held.length;
+  // One notice draft per shipped lot needing review.
+  const noticeDrafts = engine.customers.reduce((sum, group) => sum + group.lots.length, 0);
+  const noticeDraftsAfter = after.customers.reduce((sum, group) => sum + group.lots.length, 0);
+  assert.equal(noticeDrafts, 2);
+  assert.equal(noticeDraftsAfter, 1);
 
-  const result = measurement.census;
-  assert.equal(result.eligibleExchanges, eligibleExchanges);
-  assert.equal(result.readingsChangedPerExchange, 2);
-  assert.equal(result.manualReevaluations, manualReevaluations);
-  assert.equal(result.fromScratchReevaluations, eligibleExchanges * inScope.size);
-  assert.equal(result.fromScratchRows, eligibleExchanges * lab.measurements.length);
-  assert.equal(result.readingsTracedToLot, manualReevaluations);
-  assert.equal(result.lotsTracedToCustomer, manualReevaluations);
-  assert.deepEqual(result.arithmetic, expectedArithmetic);
-  assert.equal(result.fromScratchArithmeticTotal, eligibleExchanges * measurement.baseline.arithmetic.total);
-  assert.equal(result.exchangesChangingShippedCustomers, census.filter((pair) => pair.customersChanged).length);
-  assert.equal(result.exchangesChangingShippedCustomers, 16);
-  assert.equal(result.exchangesChangingFlaggedReadings, census.filter((pair) => pair.reviewChanged).length);
-  assert.equal(result.exchangesChangingFlaggedReadings, 52);
-  assert.equal(result.exchangesChangingFlaggedIdsSameCustomers, census.filter((pair) => !pair.customersChanged && pair.reviewChanged).length);
-  assert.equal(result.exchangesWithSameFlaggedDifferentVerdicts, census.filter((pair) => !pair.reviewChanged && pair.verdictsChanged).length);
-  assert.equal(result.exchangesWithSameIndividualVerdicts, census.filter((pair) => !pair.reviewChanged && !pair.verdictsChanged).length);
-  assert.equal(result.exchangesChangingAnyVerdict, verdictChanges);
-  assert.deepEqual(result.lotCounts, lotCounts);
+  const chainRecords = chainInstruments.length + chainCalibrations.length;
+  const totalObjects = failedCalibration + chainRecords + measurements + lots + secondPersonApproval + noticeDrafts;
+  assert.equal(chainRecords, 9);
+  assert.equal(totalObjects, 88);
+  const afterCorrectionTotal =
+    failedCalibration + chainRecords + measurements + lots + secondPersonApproval + noticeDraftsAfter;
+  assert.equal(afterCorrectionTotal, 87);
+
+  assert.deepEqual(measurement.hops, {
+    failedCalibration,
+    chainInstruments: chainInstruments.length,
+    chainCalibrations: chainCalibrations.length,
+    chainRecords,
+    measurements,
+    measurementsInScope: inScope,
+    lots,
+    secondPersonApproval,
+    noticeDrafts,
+    totalObjects,
+    afterCorrection: {
+      noticeDrafts: noticeDraftsAfter,
+      totalObjects: afterCorrectionTotal,
+    },
+  });
 });
 
 test("the impact measurement script reports the app side counts pinned by the existing count tests", () => {
@@ -535,15 +468,36 @@ test("the impact measurement script reports the app side counts pinned by the ex
   });
 });
 
-test("the generated impact measure document is current, uses the required wording and has no long dashes", () => {
+test("the generated impact measure document is current, keeps only the trusted counts and uses the disclosed benchmark template", () => {
   const output = runNode(script, ["--check"]);
   assert.match(output, /Verified docs\/validation\/impact-measure\.md/);
   const document = readFileSync(documentPath, "utf8");
-  assert.ok(document.includes("on the fictional sample, the manual route requires"));
+  assert.ok(document.includes("on the fictional sample, the manual route narrows"));
   assert.ok(document.includes("live first open measured separately"));
+  assert.ok(document.includes("Cross-object Jira hops"));
+  assert.ok(document.includes("binds them to the release transition through the evidence hash"));
+  assert.ok(document.includes("builder spreadsheet benchmark (n=1), screen-recorded"));
+  assert.ok(document.includes("detecting the stale approval"));
   assert.doesNotMatch(document, /[\u2013\u2014]/);
+  assert.doesNotMatch(document, /arithmetic operation/i);
+  assert.doesNotMatch(document, /manual reading re-evaluations/i);
+  assert.doesNotMatch(document, /151-exchange|151 exchanges/i);
+  assert.doesNotMatch(document, /time it yourself/i);
+  assert.doesNotMatch(document, /per-reading/i);
   assert.match(document, /scripts\/impact-measure\.mjs --write/);
   assert.match(document, /scripts\/impact-measure\.mjs --check/);
+  // Timing fields stay blank.
+  const timingRows = document.split(/\r?\n/).filter((line) => /^\| (B\d|Total) \|/.test(line));
+  assert.ok(timingRows.length >= 4, "benchmark timing sheet rows");
+  for (const row of timingRows) {
+    const cells = row.split("|").slice(1, -1).map((cell) => cell.trim());
+    assert.equal(cells[2], "", `Start stays blank in ${row}`);
+    assert.equal(cells[3], "", `Stop stays blank in ${row}`);
+    assert.equal(cells[4], "", `Elapsed stays blank in ${row}`);
+  }
+  assert.equal("census" in measurement, false);
+  assert.equal("arithmetic" in measurement.baseline, false);
+  assert.equal("arithmetic" in measurement.correction, false);
 });
 
 test("the impact measurement is deterministic", () => {
