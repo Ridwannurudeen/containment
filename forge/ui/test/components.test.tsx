@@ -750,6 +750,86 @@ test("charts and timeline fit a 375 px viewport on first render before ResizeObs
   assert.equal(chart.getAttribute("width"), null, "the control chart has no fixed pixel width attribute");
 });
 
+test("timeline lanes use the measured container width before ResizeObserver reports", () => {
+  const app = fixture("mass-v3");
+  const data = app.snapshot();
+  const report = data.report;
+  assert.ok(report, "the fixture has a look-back report");
+  const originalObserver = globalThis.ResizeObserver;
+  Object.defineProperty(globalThis, "ResizeObserver", {
+    value: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+    configurable: true,
+  });
+  const descriptor = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLElement.prototype,
+    "clientWidth",
+  );
+  Object.defineProperty(dom.window.HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get: () => 343,
+  });
+  let view: ReturnType<typeof render> | undefined;
+  try {
+    view = render(<Panel data={data} openIssue={() => {}} />);
+  } finally {
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      value: originalObserver,
+      configurable: true,
+    });
+    if (descriptor)
+      Object.defineProperty(dom.window.HTMLElement.prototype, "clientWidth", descriptor);
+    else
+      delete (dom.window.HTMLElement.prototype as { clientWidth?: unknown }).clientWidth;
+  }
+  assert.ok(view, "the panel renders");
+  const times = report.results.map((row) => Date.parse(row.at));
+  const from = Math.min(
+    ...report.exposures.flatMap((entry) =>
+      entry.from ? [Date.parse(entry.from)] : [],
+    ),
+    ...times,
+    Date.parse(report.failure.at),
+  );
+  const to = Math.max(Date.parse(report.failure.at), ...times);
+  const share = (time: number) => (time - from) / (to - from || 1);
+  const instruments = [
+    ...new Set(report.exposures.map((entry) => entry.instrumentId)),
+  ];
+  const tracks = [
+    ...view.container.querySelectorAll<HTMLElement>(".timeline-instrument"),
+  ];
+  assert.equal(tracks.length, instruments.length, "one timeline track per instrument");
+  instruments.forEach((id, index) => {
+    const rows = report.results
+      .filter((row) => row.instrumentId === id)
+      .sort(
+        (a, b) =>
+          Date.parse(a.at) - Date.parse(b.at) ||
+          a.measurementId.localeCompare(b.measurementId),
+      );
+    const lanes: number[] = [];
+    const expected = rows.map((row) => {
+      const x = share(Date.parse(row.at)) * (343 - 44);
+      let lane = lanes.findIndex((last) => x - last >= 44);
+      if (lane < 0) lane = lanes.length;
+      lanes[lane] = x;
+      return `${lane * 44}px`;
+    });
+    const dots = [
+      ...tracks[index].querySelectorAll<HTMLElement>(".measurement-dot"),
+    ];
+    assert.deepEqual(
+      dots.map((dot) => dot.style.top),
+      expected,
+      `${id} lanes match lanes computed for the measured 343 px width`,
+    );
+  });
+});
+
 test("the panel verdict counts lead with the measurement and scope totals from the sample", () => {
   const app = fixture("mass-v3");
   const data = app.snapshot();
