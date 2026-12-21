@@ -60,12 +60,17 @@ export type AgentTool =
   | "check_fit_for_use"
   | "run_lookback"
   | "list_suspect_results"
-  | "explain_verdict";
+  | "explain_verdict"
+  | "list_open_investigations";
 
 export interface ActionDependencies {
   db: Pick<
     Database,
-    "getSettings" | "listRecords" | "getContainment" | "getImportedCase"
+    | "getSettings"
+    | "listRecords"
+    | "getContainment"
+    | "getImportedCase"
+    | "listImportedCases"
   >;
   user: Pick<Jira, "issue" | "requirePermission">;
   service: Pick<LabService, "readSnapshot">;
@@ -871,11 +876,12 @@ function evaluateFitForUse(
 }
 
 function toolInput(tool: AgentTool, input: unknown) {
-  const fields = {
+  const fields: readonly string[] = {
     check_fit_for_use: ["instrumentId", "at"],
     run_lookback: ["issueId"],
     list_suspect_results: ["issueId", "hash", "offset"],
     explain_verdict: ["issueId", "hash", "measurementId", "lotId"],
+    list_open_investigations: [],
   }[tool];
   if (!input || typeof input !== "object" || Array.isArray(input))
     throw appError(APP_ERROR_CODE, "Invalid tool inputs.");
@@ -885,6 +891,7 @@ function toolInput(tool: AgentTool, input: unknown) {
       ? `Invalid tool inputs: unexpected field "${unexpected}".`
       : "Invalid tool inputs: unexpected field.");
   const value = input as Record<string, unknown>;
+  if (tool === "list_open_investigations") return value;
   if (tool === "check_fit_for_use") {
     identifier(value.instrumentId, "instrument");
     if (value.at !== undefined) parseWhatIf({ pinnedOnset: value.at });
@@ -1012,11 +1019,224 @@ function respondSuspects(
   };
 }
 
+const approvalStateOrder: ApprovalState[] = [
+  "repair",
+  "approval-interrupted",
+  "different-source",
+  "expired",
+  "stale-hold",
+  "awaiting",
+  "current",
+  "none",
+];
+
+function combineApprovalStates(states: ApprovalState[]): ApprovalState {
+  if (!states.length) return "none";
+  return approvalStateOrder.find((state) => states.includes(state)) ?? "none";
+}
+
+const MAX_OPEN_INVESTIGATIONS = 20;
+
+interface OpenInvestigation {
+  kind: "calibration" | "imported-case-review";
+  issueKey: string;
+  revision: string;
+  counts: LookBackReport["counts"];
+  heldLots: string[];
+  approvalState: ApprovalState;
+  releaseAuthority?: false;
+  reviewState?: "current" | "stale";
+}
+
+async function heldLotApprovalState(
+  dependencies: ActionDependencies,
+  site: string,
+  snapshot: LabSnapshot,
+  access: Awaited<ReturnType<typeof authorizeLabRead>>,
+  failureIssue: JiraIssue,
+  evidence: LookBackReport,
+  lotId: string,
+): Promise<ApprovalState> {
+  const mapped = snapshot.records.find(
+    (entry) => entry.record.kind === "lot" && entry.record.data.id === lotId,
+  );
+  const item = mapped?.issueId ? access.issues.get(mapped.issueId) : undefined;
+  if (!mapped?.issueId || !item) return "none";
+  const state = await dependencies.db.getContainment(site, mapped.issueId);
+  if (!state) return "none";
+  const hold = holdForSource(state, failureIssue.id);
+  const primaryHold = state.hold;
+  const flags = flaggedLots(evidence).has(lotId);
+  const fixtureValid =
+    hold?.by !== FIXTURE_HOLDER ||
+    (hold === primaryHold && lotId === FIXTURE_HOLD_LOT &&
+      matchesFixtureCalibration(failureIssue, snapshot.settings.projectId, failureIssue.id) &&
+      matchesFixtureEvidence(snapshot, failureIssue.id));
+  const matches = matchesHoldEvidence(hold, failureIssue.id, {
+    report: evidence,
+    revision: snapshot.revision,
+  });
+  const kind = chooseDirection(rovoDirections.source, {
+    flags,
+    hold,
+    matches,
+    fixtureValid,
+    reportHasLot: evidence.lots.some(({ lot }) => lot === lotId),
+    markerMatches: holdMarkerMatches(state, item, snapshot),
+  });
+  if (kind === "current") return "current";
+  if (kind === "approve") return "awaiting";
+  if (kind === "resume") return "approval-interrupted";
+  if (kind === "renew") return hold?.signer ? "expired" : "stale-hold";
+  if (kind === "repair") return "repair";
+  return "none";
+}
+
+async function listOpenInvestigations(
+  dependencies: ActionDependencies,
+  site: string,
+  settings: SiteSettings,
+) {
+  const access = await authorizeLabRead(
+    dependencies.db,
+    dependencies.user,
+    site,
+    settings,
+    undefined,
+    true,
+  );
+  const items: OpenInvestigation[] = [];
+  let truncated = false;
+  if (access.mappedRecords.length) {
+    const snapshot = await dependencies.service.readSnapshot(
+      site,
+      access.issues,
+      access.readIssue,
+    );
+    await access.verifySnapshot(snapshot);
+    if (snapshot.guardBandRepairs?.length)
+      throw appError(APP_ERROR_CODE, GUARD_BAND_REPAIR);
+    if (snapshot.records.some((entry) => !entry.ready))
+      throw appError(APP_ERROR_CODE, "Finish saving the lab before reading its evidence.");
+    for (const failure of snapshot.failures) {
+      let issue: JiraIssue;
+      try {
+        issue = await readEvidenceIssue(dependencies.user, settings.projectId, failure.issueId);
+      } catch (error: unknown) {
+        if (error instanceof EvidenceUnavailable) continue;
+        throw error;
+      }
+      if (!jiraKey.test(issue.key)) continue;
+      if (items.length >= MAX_OPEN_INVESTIGATIONS) {
+        truncated = true;
+        break;
+      }
+      const evidence = report(snapshot, failure.issueId);
+      const heldLots = [...evidence.held];
+      const states: ApprovalState[] = [];
+      for (const lotId of heldLots)
+        states.push(await heldLotApprovalState(
+          dependencies,
+          site,
+          snapshot,
+          access,
+          issue,
+          evidence,
+          lotId,
+        ));
+      items.push({
+        kind: "calibration",
+        issueKey: issue.key,
+        revision: snapshot.revision,
+        counts: evidence.counts,
+        heldLots,
+        approvalState: combineApprovalStates(states),
+      });
+    }
+  }
+
+  const seenReviewIssues = new Set<string>();
+  let cursor: { caseId: string; caseKey: string } | undefined;
+  let stopImported = false;
+  while (!stopImported) {
+    const page = await dependencies.db.listImportedCases(site, settings.projectId, cursor);
+    for (const entry of page.cases) {
+      if (stopImported) break;
+      const saved = await dependencies.db.getImportedCase(site, settings.projectId, entry.caseId);
+      if (!saved) continue;
+      for (const review of saved.reviews) {
+        if (!review.issueId || seenReviewIssues.has(review.issueId)) continue;
+        seenReviewIssues.add(review.issueId);
+        let issue: JiraIssue;
+        try {
+          issue = await readEvidenceIssue(dependencies.user, settings.projectId, review.issueId);
+        } catch (error: unknown) {
+          if (error instanceof EvidenceUnavailable) continue;
+          throw error;
+        }
+        if (!jiraKey.test(issue.key)) continue;
+        const ref = extractCaseReviewRef(issue);
+        if (!ref || ref.caseId !== entry.caseId || ref.calibrationId !== review.calibrationId) continue;
+        if (issue.id !== review.issueId && !issue.fields.labels.includes(review.label)) continue;
+        if (items.length >= MAX_OPEN_INVESTIGATIONS) {
+          truncated = true;
+          stopImported = true;
+          break;
+        }
+        const evaluated = evaluateImportedCase(
+          parseCase(saved.json),
+          saved.policy,
+          review.calibrationId,
+        );
+        if (!evaluated.report) continue;
+        const evidence = evaluated.report;
+        const reviewState =
+          review.revision !== saved.revision ||
+          review.reportHash !== evidence.hash ||
+          (ref.revision !== undefined && ref.revision !== saved.revision) ||
+          (ref.reportHash !== undefined && ref.reportHash !== evidence.hash) ||
+          review.jiraStale ||
+          issue.fields.labels.includes(CASE_REVIEW_STALE_LABEL)
+            ? ("stale" as const)
+            : ("current" as const);
+        items.push({
+          kind: "imported-case-review",
+          issueKey: issue.key,
+          revision: saved.revision,
+          counts: evidence.counts,
+          heldLots: [...evidence.held],
+          approvalState: "none",
+          releaseAuthority: false,
+          reviewState,
+        });
+      }
+    }
+    if (!page.nextCursor || stopImported) break;
+    cursor = page.nextCursor;
+  }
+
+  const nextStep = items.length === 0
+    ? "No visible failed Calibration or imported case review was returned for this Jira user. Ask for the visible Jira key if the person or their Jira page shows one, or open the Lab page to review saved cases."
+    : items.length === 1
+      ? `Call run_lookback with issueId ${items[0].issueKey} to read its current evidence.`
+      : "Ask which investigation the person means, then call run_lookback with its issueKey in issueId.";
+  return {
+    saved: false,
+    evidenceNote,
+    total: items.length,
+    truncated,
+    investigations: items,
+    nextStep,
+  };
+}
+
 export function createAgentActions(dependencies: ActionDependencies) {
   return async (tool: AgentTool, input: unknown, site: string) => {
     const value = toolInput(tool, input);
     const settings = await dependencies.db.getSettings(site);
     if (!settings) throw new EvidenceUnavailable();
+    if (tool === "list_open_investigations")
+      return listOpenInvestigations(dependencies, site, settings);
 
     const importedLookback = async (
       caseId: string,

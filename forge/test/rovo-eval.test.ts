@@ -59,6 +59,7 @@ const TOOLS: AgentTool[] = [
   "run_lookback",
   "list_suspect_results",
   "explain_verdict",
+  "list_open_investigations",
 ];
 const BASE_SETTINGS: SiteSettings = {
   projectId: "10000",
@@ -1971,6 +1972,7 @@ const QUESTIONS: JudgeQuestion[] = [
       { tool: "list_suspect_results", reply: await world.invoke("list_suspect_results", { issueId: world.failureIssueId }) },
       { tool: "explain_verdict", reply: await world.invoke("explain_verdict", { issueId: world.failureIssueId, hash: "a".repeat(64), lotId: "GP-26Q4" }) },
       { tool: "check_fit_for_use", reply: await world.invoke("check_fit_for_use", { instrumentId: "BAL-03", at: "2026-12-01T00:00:00.000Z" }) },
+      { tool: "list_open_investigations", reply: await world.invoke("list_open_investigations", {}) },
     ],
     check: async (_world, calls) => {
       for (const call of calls)
@@ -1988,6 +1990,7 @@ const QUESTIONS: JudgeQuestion[] = [
         { tool: "run_lookback", reply: await world.invoke("run_lookback", { issueId: world.failureIssueId }) },
         { tool: "explain_verdict", reply: await world.invoke("explain_verdict", { issueId: world.failureIssueId, hash: "b".repeat(64), lotId: "GP-26Q2" }) },
         { tool: "check_fit_for_use", reply: await world.invoke("check_fit_for_use", { instrumentId: "BAL-03", at: "2026-12-01T00:00:00.000Z" }) },
+        { tool: "list_open_investigations", reply: await world.invoke("list_open_investigations", {}) },
       ];
       const other = await hiddenCalibrationWorld();
       replies.push({

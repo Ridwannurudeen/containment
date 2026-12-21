@@ -999,3 +999,78 @@ test("xexam parity: a valid fictional primary hold with a valid additional hold 
   }
 });
 
+
+test("xexam parity: list_open_investigations matches run_lookback and explain_verdict for counts, held lots, revision and approval state", async () => {
+  const world = await v3World();
+  const failure = world.records.find(
+    (entry) =>
+      entry.record.kind === "calibration" &&
+      entry.record.data.id === SAMPLES["mass-v3"].failureId,
+  )!;
+  const run = (await world.actions(
+    "run_lookback",
+    { issueId: failure.issueId! },
+    SITE,
+  )) as {
+    report: LookBackReport;
+    revision: string;
+    continuationHash: string;
+  };
+  type Listed = {
+    total: number;
+    investigations: {
+      kind: string;
+      issueKey: string;
+      revision: string;
+      counts: Record<string, number>;
+      heldLots: string[];
+      approvalState: string;
+    }[];
+  };
+  const list = async () =>
+    (await world.actions("list_open_investigations", {}, SITE)) as unknown as Listed;
+  const before = await list();
+  assert.equal(before.total, 1);
+  assert.deepEqual(
+    before.investigations.map(({ kind, issueKey }) => ({ kind, issueKey })),
+    [{ kind: "calibration", issueKey: failure.issueKey! }],
+  );
+  assert.equal(before.investigations[0].revision, run.revision);
+  assert.deepEqual(before.investigations[0].counts, run.report.counts);
+  assert.deepEqual(before.investigations[0].heldLots, run.report.held);
+  assert.deepEqual(run.report.held, ["GP-26Q4"]);
+  assert.equal(before.investigations[0].approvalState, "none");
+
+  const lotId = "GP-26Q4";
+  for (const [signer, expected] of [
+    [undefined, "awaiting"],
+    ["signer-2", "current"],
+  ] as const) {
+    await world.setHold(
+      {
+        version: 1,
+        lotId,
+        lotIssueId: lotIssueIdOf(world.records, lotId),
+        hold: {
+          calibrationIssueId: failure.issueId!,
+          hash: run.report.hash,
+          revision: run.revision,
+          calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+          generation: `g-${expected}`,
+          by: FIXTURE_HOLDER,
+          ...(signer ? { signer } : {}),
+          ready: true,
+        },
+      },
+      failure.issueKey!,
+    );
+    const listed = await list();
+    assert.equal(listed.investigations[0].approvalState, expected);
+    const explained = (await world.actions(
+      "explain_verdict",
+      { issueId: failure.issueId!, hash: run.continuationHash, lotId },
+      SITE,
+    )) as { release: { approvalState: string } };
+    assert.equal(explained.release.approvalState, expected);
+  }
+});

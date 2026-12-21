@@ -50,6 +50,21 @@ const TOOLS: AgentTool[] = [
   "list_suspect_results",
   "explain_verdict",
 ];
+const ALL_TOOLS: string[] = [...TOOLS, "list_open_investigations"];
+const MIGRATION_NAMES = [
+  "asfound_001_settings", "asfound_002_records", "asfound_003_measurements",
+  "asfound_004_checks", "asfound_005_runs", "asfound_006_results",
+  "asfound_007_leases", "asfound_008_schema", "asfound_009_containment",
+  "asfound_010_notebook_sync", "asfound_011_evidence_posts",
+  "asfound_012_evidence_sources", "asfound_014_evidence_inputs",
+  "asfound_015_run_posting_state", "asfound_016_evidence_confirmers",
+  "asfound_017_release_guards", "asfound_018_sample_events",
+  "asfound_019_sample_choice", "asfound_020_sample_creating",
+  "asfound_021_sample_operation", "asfound_022_imported_cases",
+  "asfound_023_privacy_accounts", "asfound_024_property_cleanup",
+  "asfound_025_privacy_reset_targets", "asfound_026_privacy_progress",
+  "asfound_027_lot_customer_conflicts", "asfound_028_case_review_bindings",
+];
 
 function fixture(
   policy: Model = "step",
@@ -121,9 +136,15 @@ function fixture(
         return { rows: coldSchema ? [] : [{ version: parameters[0] }] };
       if (statement === "SELECT name FROM __migrations") {
         assert.deepEqual(parameters, []);
-        return { rows: [{ name: "asfound_023_privacy_accounts" }] };
+        return { rows: MIGRATION_NAMES.map((name) => ({ name })) };
+      }
+      if (statement.includes("FROM asfound_case_review_bindings")) {
+        assert.match(statement, /binding_key = \?/);
+        return { rows: [{ binding_key: parameters[0] }] };
       }
       assert.equal(parameters[0], SITE);
+      if (statement.includes("FROM asfound_imported_cases")) return { rows: [] };
+      if (statement.includes("FROM asfound_lot_customer_conflicts")) return { rows: [] };
       if (statement.includes("FROM asfound_privacy_accounts")) {
         assert.match(statement, /WHERE site_id = \? AND action IS NOT NULL/);
         return { rows: [...pendingErasure].map((account_id) => ({ account_id })) };
@@ -1472,7 +1493,7 @@ test("R11 GET-only Jira transport blocks every mutation before delegation", asyn
   assert.equal(calls, 1);
 });
 
-test("the native agent and MCP server share four GET tools and keep the app identity", () => {
+test("the native agent and MCP server share five GET tools and keep the app identity", () => {
   const require = createRequire(import.meta.url);
   const manifest = require("yaml").parse(
     readFileSync(
@@ -1481,10 +1502,10 @@ test("the native agent and MCP server share four GET tools and keep the app iden
     ),
   );
   assert.equal(manifest.modules["rovo:mcp"].length, 1);
-  assert.deepEqual(manifest.modules["rovo:mcp"][0].tools, TOOLS);
+  assert.deepEqual(manifest.modules["rovo:mcp"][0].tools, ALL_TOOLS);
   assert.deepEqual(
     manifest.modules.action.map((action: { key: string }) => action.key),
-    TOOLS,
+    ALL_TOOLS,
   );
   for (const action of manifest.modules.action) {
     assert.equal(action.actionVerb, "GET");
@@ -1517,11 +1538,96 @@ test("the native agent and MCP server share four GET tools and keep the app iden
     );
     assert.equal(typeof exports[name], "function");
   }
+  const listAction = manifest.modules.action.find(
+    (entry: { key: string }) => entry.key === "list_open_investigations",
+  );
+  assert(listAction, "list_open_investigations action is missing");
+  assert.equal(listAction.actionVerb, "GET");
+  const listFunction = manifest.modules.function.find(
+    (fn: { key: string }) => fn.key === listAction.function,
+  );
+  assert.equal(
+    listFunction.handler,
+    "generated/forge/src/index.agentListOpenInvestigations",
+  );
   assert.equal(
     manifest.app.id,
     "ari:cloud:ecosystem::app/9b3a3d1a-3898-4fa6-b7b0-84d8d622eb52",
   );
-  assert.deepEqual(manifest.modules["rovo:agent"][0].actions, TOOLS);
+  assert.deepEqual(manifest.modules["rovo:agent"][0].actions, ALL_TOOLS);
   assert.equal(manifest.modules["rovo:agentConnector"], undefined);
   assert.equal(manifest.modules.endpoint, undefined);
+});
+
+test("MCP lists five tools, with action and MCP output parity for list_open_investigations", async (context) => {
+  const require = createRequire(import.meta.url);
+  const manifest = require("yaml").parse(
+    readFileSync(
+      fileURLToPath(new URL("../../../manifest.yml", import.meta.url)),
+      "utf8",
+    ),
+  );
+  assert.deepEqual(manifest.modules["rovo:mcp"][0].tools, ALL_TOOLS);
+  assert.equal(manifest.modules["rovo:mcp"][0].tools.length, 5);
+  const moduleExports = (await import("../src/index.ts")) as Record<string, unknown>;
+  assert.equal(typeof moduleExports.agentListOpenInvestigations, "function");
+  const app = fixture();
+  const { runtime } = registerTestRuntime(context, app);
+  const direct = await app.invoke("list_open_investigations" as AgentTool, {});
+  const registered = await (
+    moduleExports.agentListOpenInvestigations as (
+      payload: unknown,
+      context: unknown,
+    ) => Promise<{ ok: boolean; value?: unknown; error?: string }>
+  )(
+    { orgId: "11111111-2222-3333-4444-555555555555", context: { cloudId: SITE } },
+    { ...CONTEXT, principal: { accountId: runtime.aaid } },
+  );
+  assert.equal(direct.ok, true, direct.error);
+  assert.equal(registered.ok, true, registered.error);
+  assert.deepEqual(registered, direct);
+  const value = direct.value as unknown as {
+    saved: boolean;
+    evidenceNote: string;
+    total: number;
+    truncated: boolean;
+    investigations: {
+      kind: string;
+      issueKey: string;
+      revision: string;
+      counts: Record<string, number>;
+      heldLots: string[];
+      approvalState: string;
+    }[];
+    nextStep: string;
+  };
+  const run = success<{ report: LookBackReport }>(
+    await app.invoke("run_lookback", { issueId: app.failure.issueId }),
+  );
+  assert.equal(value.saved, false);
+  assert.equal(value.evidenceNote, "computed evidence; disposition by a qualified person");
+  assert.equal(value.investigations.length, 1);
+  assert.equal(value.investigations[0].kind, "calibration");
+  assert.equal(value.investigations[0].issueKey, app.failure.issueKey);
+  assert.equal(value.investigations[0].revision.length, 64);
+  assert.deepEqual(value.investigations[0].counts, run.report.counts);
+  assert.deepEqual(value.investigations[0].heldLots, run.report.held);
+  assert.equal(value.investigations[0].approvalState, "none");
+  assert.match(value.nextStep, /run_lookback/);
+});
+
+test("list_open_investigations accepts the live payload orgId and context beside no declared inputs and rejects every other field", async () => {
+  const app = fixture();
+  const accepted = await app.invoke("list_open_investigations" as AgentTool, {
+    orgId: "11111111-2222-3333-4444-555555555555",
+    context: { cloudId: "fictional-site", moduleKey: "list_open_investigations" },
+  });
+  assert.equal(accepted.ok, true, accepted.error);
+  const before = app.sql.length;
+  const rejected = await app.invoke("list_open_investigations" as AgentTool, {
+    issueId: app.failure.issueId,
+  });
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error ?? "", /^Invalid tool inputs: unexpected field "issueId"\.$/);
+  assert.equal(app.sql.length, before);
 });

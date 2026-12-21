@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAgentActions } from "../src/actions.ts";
+import { createAgentActions, type AgentTool } from "../src/actions.ts";
 import {
   evidenceLinkOf,
   FIXTURE_HOLDER,
@@ -166,11 +166,13 @@ function makeFixture(settingsOverrides: Partial<SiteSettings> = {}) {
   );
 
   const containment = new Map<string, ContainmentRecord>();
+  const sql: string[] = [];
   const adapter: SqlAdapter = {
     async migrate() {
       return 0;
     },
     async execute(statement, parameters = []) {
+      sql.push(statement);
       if (statement.includes("FROM asfound_schema"))
         return { rows: [{ version: parameters[0] }] };
       if (statement === "SELECT name FROM __migrations") return { rows: [] };
@@ -196,11 +198,14 @@ function makeFixture(settingsOverrides: Partial<SiteSettings> = {}) {
         const state = containment.get(String(parameters[1]));
         return { rows: state ? [{ state_json: JSON.stringify(state) }] : [] };
       }
+      if (statement.includes("FROM asfound_imported_cases"))
+        return { rows: [] };
       throw new Error(`Unexpected SQL: ${statement}`);
     },
   };
 
   const db = new Database(adapter).readOnly();
+  Object.defineProperty(db, "listImportedCases", { value: async () => ({ cases: [] }) });
   const user = new Jira(
     readOnlyJira(async (path) => {
       const response = (status: number, value: unknown) => ({
@@ -251,7 +256,7 @@ function makeFixture(settingsOverrides: Partial<SiteSettings> = {}) {
     service,
     now: () => "2026-08-15T00:00:00.000Z",
   });
-  return { actions, service, items, containment, records, measurements };
+  return { actions, service, items, containment, records, measurements, sql };
 }
 
 test("parseSettings and releaseStatusesOf support additionalReleaseStatuses, approverGroup, and refusalStatuses backward-compatibly", () => {
@@ -909,4 +914,214 @@ test("rovo requests a Jira status check before transition when the observed stat
   assert.match(instructions, /(?:check|confirm|verify).{0,80}(?:Jira )?status/i);
   assert(!instructions.includes(RELEASED_ESCALATION));
   assert.doesNotMatch(instructions, REPEATED_TRANSITION);
+});
+
+test("list_open_investigations returns the mapped failed Calibrations with revision, counts, held lots and approval state without writes", async () => {
+  const fixture = makeFixture();
+  const snapshot = await fixture.service.readSnapshot(SITE);
+  const run = (await fixture.actions("run_lookback", { issueId: "LAB-3" }, SITE)) as {
+    report: { counts: Record<string, number>; held: string[] };
+  };
+  fixture.sql.length = 0;
+  const value = (await fixture.actions(
+    "list_open_investigations" as AgentTool,
+    {},
+    SITE,
+  )) as unknown as {
+    saved: boolean;
+    evidenceNote: string;
+    total: number;
+    truncated: boolean;
+    investigations: {
+      kind: string;
+      issueKey: string;
+      revision: string;
+      counts: Record<string, number>;
+      heldLots: string[];
+      approvalState: string;
+    }[];
+    nextStep: string;
+  };
+  assert.equal(value.saved, false);
+  assert.equal(value.evidenceNote, "computed evidence; disposition by a qualified person");
+  assert.equal(value.total, 2);
+  assert.equal(value.truncated, false);
+  assert.deepEqual(
+    value.investigations.map(({ kind, issueKey }) => ({ kind, issueKey })),
+    [
+      { kind: "calibration", issueKey: "LAB-3" },
+      { kind: "calibration", issueKey: "LAB-4" },
+    ],
+  );
+  const first = value.investigations[0];
+  assert.equal(first.revision, snapshot.revision);
+  assert.deepEqual(first.counts, run.report.counts);
+  assert.deepEqual(first.heldLots, run.report.held);
+  assert.equal(first.approvalState, "none");
+  assert.match(value.nextStep, /run_lookback/);
+  assert.match(value.nextStep, /ask/i);
+  assert(fixture.sql.length > 0);
+  assert(fixture.sql.every((statement) => /^SELECT\b/.test(statement)));
+});
+
+test("list_open_investigations rejects every input field before any read and is read-only", async () => {
+  const fixture = makeFixture();
+  fixture.sql.length = 0;
+  for (const extra of [
+    { issueId: "LAB-3" },
+    { confirm: true },
+    { onset: "2026-07-14T09:00:00.000Z" },
+  ]) {
+    await assert.rejects(
+      () => fixture.actions("list_open_investigations" as AgentTool, extra, SITE),
+      /Invalid tool inputs: unexpected field/,
+    );
+  }
+  assert.equal(fixture.sql.length, 0);
+  const before = JSON.stringify([...fixture.items]);
+  const value = (await fixture.actions(
+    "list_open_investigations" as AgentTool,
+    {},
+    SITE,
+  )) as unknown as { investigations: { approvalState: string }[] };
+  assert.equal(value.investigations.length, 2);
+  assert.equal(JSON.stringify([...fixture.items]), before);
+});
+
+test("list_open_investigations reports awaiting, current, expired, stale-hold and repair approval states from recorded holds", async () => {
+  const fixture = makeFixture();
+  const snapshot = await fixture.service.readSnapshot(SITE);
+  const run = (await fixture.actions("run_lookback", { issueId: "LAB-3" }, SITE)) as {
+    report: { hash: string };
+  };
+  const baseHold = {
+    calibrationIssueId: "201",
+    hash: run.report.hash,
+    revision: snapshot.revision,
+    generation: "g1",
+    by: "holder-1",
+    ready: true,
+    calculationSemanticsVersion: CALCULATION_SEMANTICS_VERSION,
+  };
+  for (const [label, hold, expected] of [
+    ["awaiting", baseHold, "awaiting"],
+    ["current", { ...baseHold, signer: "signer-1" }, "current"],
+    ["expired", { ...baseHold, hash: "0".repeat(64), signer: "signer-1" }, "expired"],
+    ["stale-hold", { ...baseHold, hash: "0".repeat(64) }, "stale-hold"],
+    ["repair", { ...baseHold, ready: false }, "repair"],
+    ["none", undefined, "none"],
+  ] as const) {
+    if (hold)
+      fixture.containment.set("301", {
+        version: 1,
+        lotId: "LOT-1",
+        lotIssueId: "301",
+        hold,
+      });
+    else fixture.containment.delete("301");
+    const value = (await fixture.actions(
+      "list_open_investigations" as AgentTool,
+      {},
+      SITE,
+    )) as unknown as {
+      investigations: { issueKey: string; heldLots: string[]; approvalState: string }[];
+    };
+    const item = value.investigations.find(({ issueKey }) => issueKey === "LAB-3")!;
+    assert.ok(item.heldLots.includes("LOT-1"), `${label}: LOT-1 must be a held lot`);
+    assert.equal(item.approvalState, expected, label);
+  }
+});
+
+test("list_open_investigations returns at most 20 items and marks the list truncated", async () => {
+  const settings: SiteSettings = {
+    projectId: "10000",
+    issueTypeId: "10001",
+    linkTypeId: "10003",
+    policy: "step",
+    writeBack: "none",
+    recordsMode: "jira",
+    releaseStatus: "Released",
+  };
+  const records: MappedRecord[] = [];
+  const instruments: Instrument[] = [];
+  const calibrations: Calibration[] = [];
+  const failures: { id: string; issueId: string; issueKey: string }[] = [];
+  for (let index = 1; index <= 25; index++) {
+    const instrumentId = `I-${index}`;
+    const calibrationId = `CAL-${index}`;
+    const issueId = String(200 + index);
+    const issueKey = `LAB-${index}`;
+    instruments.push({ id: instrumentId, kind: "instrument", unit: "mg" });
+    calibrations.push({
+      id: calibrationId,
+      instrumentId,
+      at: "2026-08-01T00:00:00.000Z",
+      link: "offset",
+      result: "fail",
+      asFound: 8,
+      asFoundU: 0.5,
+      k: 2,
+      adjusted: false,
+      validUntil: "2027-08-01T00:00:00.000Z",
+    });
+    records.push({
+      record: {
+        version: 1,
+        kind: "calibration",
+        sample: true,
+        data: calibrations[calibrations.length - 1],
+      },
+      issueId,
+      issueKey,
+      ready: true,
+    });
+    failures.push({ id: calibrationId, issueId, issueKey });
+  }
+  const snapshot = {
+    settings,
+    revision: "a".repeat(64),
+    records,
+    lab: { instruments, calibrations, measurements: [], checks: [] },
+    failures,
+  };
+  const actions = createAgentActions({
+    db: {
+      getSettings: async () => settings,
+      listRecords: async () => records,
+      getContainment: async () => undefined,
+      getImportedCase: async () => undefined,
+      listImportedCases: async () => ({ cases: [] }),
+    },
+    user: {
+      issue: async (id: string) => ({
+        id,
+        key: records.find((entry) => entry.issueId === id)!.issueKey!,
+        fields: {
+          summary: id,
+          status: { name: "Open" },
+          labels: [],
+          project: { id: settings.projectId },
+          issuelinks: [],
+        },
+        properties: {},
+      }),
+      requirePermission: async () => undefined,
+    },
+    service: { readSnapshot: async () => snapshot },
+    now: () => "2026-08-15T00:00:00.000Z",
+  } as Parameters<typeof createAgentActions>[0]);
+  const value = (await actions(
+    "list_open_investigations" as AgentTool,
+    {},
+    SITE,
+  )) as unknown as {
+    total: number;
+    truncated: boolean;
+    investigations: { issueKey: string }[];
+  };
+  assert.equal(value.investigations.length, 20);
+  assert.equal(value.total, 20);
+  assert.equal(value.truncated, true);
+  assert.equal(value.investigations[0].issueKey, "LAB-1");
+  assert.equal(value.investigations[19].issueKey, "LAB-20");
 });
