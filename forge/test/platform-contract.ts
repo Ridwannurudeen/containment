@@ -111,7 +111,7 @@ export const PLATFORM_LIMITS = {
     status: "unverified",
     value: "unknown",
     source:
-      "No in-repo source for the server page size caps. Call sites: comments maxResults=100 at forge/src/jira.ts:1344,1496,1520; project/search maxResults=50 at forge/src/jira.ts:553; createmeta maxResults=50 at forge/src/jira.ts:656",
+      "No in-repo source for the server page size caps. Call sites: comments maxResults=100 at forge/src/jira.ts:1496,1520 and maxResults=10 or 11 at forge/src/jira.ts:1344; project/search maxResults=50 at forge/src/jira.ts:553; createmeta maxResults=50 at forge/src/jira.ts:656",
   },
 } as const satisfies Record<string, LimitEntry>;
 
