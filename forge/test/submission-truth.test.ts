@@ -703,7 +703,7 @@ describe("submission-truth facts match the engine and sample", () => {
     for (const truth of [
       "302 of 302 runs completed",
       "305 sequences",
-      "2,354 tests in 26 suites",
+      "2,560 tests in 28 suites",
       "`docs/release/judge-guide-final.md`",
       "pending live proof",
     ]) {
@@ -756,11 +756,43 @@ describe("submission-truth facts match the engine and sample", () => {
     const symbol = (name: string) => new RegExp(`(?<![A-Za-z0-9_])${escape(name)}(?![A-Za-z0-9_])`);
     const drift: string[] = [];
     let count = 0;
+    const assertRepoPath = (where: string, token: string, citedPath: string) => {
+      assert.equal(
+        /^(?:[A-Za-z]:)?[\\/]/.test(citedPath),
+        false,
+        `${where} must reject an absolute path: ${token}`,
+      );
+      assert.equal(
+        citedPath.split(/[\\/]/).includes(".."),
+        false,
+        `${where} must reject a parent path outside the repository: ${token}`,
+      );
+      assert.equal(
+        /^(?:codex-runs|research)(?:[\\/]|$)/.test(citedPath),
+        false,
+        `${where} must stay inside the repository: ${token}`,
+      );
+      const resolvedPath = path.resolve(repoRoot, citedPath);
+      assert.ok(
+        resolvedPath.startsWith(repoRoot + path.sep),
+        `${where} must resolve inside the repository root: ${token}`,
+      );
+    };
     for (const [index, line] of ledger.split(/\r?\n/).entries()) {
       for (const span of line.matchAll(/`([^`\n]+)`/g)) {
         const token = span[1];
         const found = citation.exec(token);
-        if (!found) continue;
+        if (!found) {
+          const barePathLike =
+            !/\s/.test(token) &&
+            (/^(?:\.\.[\\/]|[A-Za-z]:[\\/]|(?:codex-runs|research)[\\/])/.test(token) ||
+              /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(token) ||
+              (/[\\/]/.test(token) && /\.[A-Za-z0-9]{1,6}$/.test(token)));
+          if (barePathLike) {
+            assertRepoPath(`ledger line ${index + 1} bare path`, token, token);
+          }
+          continue;
+        }
         const parsed = named.exec(token);
         assert.ok(
           parsed,
@@ -768,26 +800,7 @@ describe("submission-truth facts match the engine and sample", () => {
         );
         const [, name, citedPath, ranges] = parsed;
         assert.ok(name.trim().length > 0, `ledger line ${index + 1} citation has an empty name: ${token}`);
-        assert.equal(
-          /^(?:[A-Za-z]:)?[\\/]/.test(citedPath),
-          false,
-          `ledger line ${index + 1} citation must reject an absolute path: ${token}`,
-        );
-        assert.equal(
-          citedPath.split(/[\\/]/).includes(".."),
-          false,
-          `ledger line ${index + 1} citation must reject a parent path outside the repository: ${token}`,
-        );
-        assert.equal(
-          /^(?:codex-runs|research)(?:[\\/]|$)/.test(citedPath),
-          false,
-          `ledger line ${index + 1} citation must stay inside the repository: ${token}`,
-        );
-        const resolvedPath = path.resolve(repoRoot, citedPath);
-        assert.ok(
-          resolvedPath.startsWith(repoRoot + path.sep),
-          `ledger line ${index + 1} citation must resolve inside the repository root: ${token}`,
-        );
+        assertRepoPath(`ledger line ${index + 1} citation`, token, citedPath);
         count += 1;
         const content = readRepo(citedPath);
         const symbolPattern = symbol(name);
@@ -812,6 +825,20 @@ describe("submission-truth facts match the engine and sample", () => {
     }
     assert.ok(count > 500, `the ledger carries numbered citations (${count})`);
     if (drift.length > 0) t.diagnostic(`ledger citation line drift: ${drift.join("; ")}`);
+    const proposal = readRepo("docs/release/readme-proposed-changes.md");
+    for (const [pattern, label] of [
+      [/[A-Za-z]:[\\/]/, "an absolute path"],
+      [/(?:^|[^A-Za-z0-9_-])\.\.[\\/](?!bench-bridge(?![A-Za-z0-9_.-]))/, "a parent path outside the repository"],
+      [/(?:^|[^A-Za-z0-9_-])(?:codex-runs|research)(?:[\\/]|$)/, "an out-of-repository path"],
+      [/(?:^|[^A-Za-z0-9_-])[\\/](?:home|Users|tmp|var|etc)[\\/]/, "an absolute path"],
+    ] as const) {
+      const match = pattern.exec(proposal);
+      assert.equal(
+        match,
+        null,
+        `readme-proposed-changes.md must reject ${label}: ${match?.[0] ?? ""}`,
+      );
+    }
   });
 
   test("the proposed README scope table and ledger scopes match the manifest", () => {

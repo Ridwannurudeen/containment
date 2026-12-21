@@ -8,12 +8,12 @@ Labels were checked against `beac0dd` and the in-flight lane commits named in ea
 
 | Rule | Source | How the script meets it |
 |---|---|---|
-| Video "less than five (5) minutes" | `research/08-rules-and-grand-prize-audit.md:38` (Codegeist rules) | Core cut is 3:50 (230 s, 6,900 frames). Optional inserts add at most 25 s, so the longest cut is 4:15 (255 s, 7,650 frames). |
+| Video "less than five (5) minutes" | Codegeist 2026 rules | Core cut is 3:50 (230 s, 6,900 frames). Optional inserts add at most 25 s, so the longest cut is 4:15 (255 s, 7,650 frames). |
 | Video "shows the Project functioning" | same row | Every product claim is filmed live on the judged build. No mocked Jira screens, refusals, releases or Rovo replies. |
 | Show "any relevant bonus prize specifics" | same row (overview) | Native Rovo agent in B13 (Best Agents inclusion gate 6) and the Teamwork Graph-only clue in B13 (Best Teamwork Graph integration inclusion gate 10). Both are gated on live proof and have fallbacks. Gates: `docs/release/bonus-writeups.md:69`, `:127`. |
 | Public on YouTube, in English, real owner narration, English captions | same row; `docs/release/checklist.md:100`; Filming plan notes below | The owner records the narration and uploads the cut public. English SRT captions are built from this script and corrected against the final voiceover. The owner finishes the edit, uploads the cut public, and verifies signed-out public playback and captions before submission. |
-| No third-party trademarks, copyrighted music or other material without permission | same row; audit risk 7 at `research/08-rules-and-grand-prize-audit.md:77` | Original or licensed music only. Cover maker plates on the balance and weight. Cite standards by number only. No customer logos. |
-| Function as depicted in the video | `research/08-rules-and-grand-prize-audit.md:35` | Film only the build judges install (P1). The live-proof list at the end of this file must be complete before the cut is locked. |
+| No third-party trademarks, copyrighted music or other material without permission | same row; audit risk 7 | Original or licensed music only. Cover maker plates on the balance and weight. Cite standards by number only. No customer logos. |
+| Function as depicted in the video | Codegeist 2026 rules | Film only the build judges install (P1). The live-proof list at the end of this file must be complete before the cut is locked. |
 | Fictional data labelled | `docs/numbers.md:3` | The app prints "Fictional Customer B" and the fictional technician note. A persistent "Fictional sample data" tag sits on every product and card frame except the rewind scrub and the labelled balance close-up. |
 | No em or en dashes, plain human narration, no AI attribution | owner rule | Checked mechanically before commit. No tool or model is named in any film text. |
 | No private identifiers | owner rule | No install link, app id, site names, cloud ids or personal domain appears in frame, on a card or in a caption. The top bar is cropped (capture settings). |
