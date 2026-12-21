@@ -699,7 +699,10 @@ describe("submission-truth facts match the engine and sample", () => {
       "## Pending live proof",
       "## License",
     ]) {
-      assert.ok(text.includes(`\n${heading}\n`), `the README carries heading: ${heading}`);
+      const found = heading === "# Containment"
+        ? text.startsWith(`${heading}\n`)
+        : text.includes(`\n${heading}\n`);
+      assert.ok(found, `the README carries heading: ${heading}`);
     }
     for (const truth of [
       "302 of 302 runs completed",
