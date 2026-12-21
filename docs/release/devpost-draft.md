@@ -24,7 +24,7 @@ Containment is built for calibration and manufacturing quality teams in Apps for
 - **Project and admin pages.** The **Lab** project page and the **Configure** admin page provide the guided setup, investigation and **Get started** route.
 - **Workflow validator.** `jira:workflowValidator` installs **Containment release gate** on configured release transitions.
 - **Triggers.** An issue-updated trigger, a five-minute reconciler and an hourly personal-data report run in the app.
-- **Native Rovo and MCP.** `rovo:agent` **Containment look-back**, `rovo:skill` and four read-only `GET` actions (`check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict`) are declared, and `rovo:mcp` exposes the same four tools.
+- **Native Rovo and MCP.** `rovo:agent` **Containment look-back**, `rovo:skill` and five read-only `GET` actions (`check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict`, `list_open_investigations`) are declared, and `rovo:mcp` exposes the same five tools.
 - **Teamwork Graph.** Optional two-link onset candidates are re-read under the user's own Jira access.
 
 ## Testing instructions

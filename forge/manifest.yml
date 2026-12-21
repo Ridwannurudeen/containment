@@ -19,20 +19,22 @@ modules:
         - run_lookback
         - list_suspect_results
         - explain_verdict
+        - list_open_investigations
   rovo:agent:
     - key: asfound-agent
       name: Containment look-back
       description: Reads current calibration evidence by Jira key and explains changed readings and lot approval state to the asking person. Saves and posts nothing.
       prompt: resource:asfound-agent-files;prompt.md
       conversationStarters:
-        - Which results now fail after this calibration failure?
-        - For this failed calibration, is a lot held and what does release need?
-        - Does this instrument have recorded refusal conditions?
+        - Which failed Calibrations can I review, and is any lot held or waiting for approval?
+        - What results need review, and what changed since earlier evidence?
+        - Is an instrument I name fit to use, or does it have recorded refusal conditions?
       actions:
         - check_fit_for_use
         - run_lookback
         - list_suspect_results
         - explain_verdict
+        - list_open_investigations
       skills:
         - asfound-lookback-review
   rovo:skill:
@@ -45,6 +47,7 @@ modules:
           - run_lookback
           - list_suspect_results
           - explain_verdict
+          - list_open_investigations
   action:
     - key: check_fit_for_use
       name: Check fitness for use
@@ -120,6 +123,11 @@ modules:
           type: string
           required: false
           description: One lot identifier from current evidence. Supply this or measurementId, never both.
+    - key: list_open_investigations
+      name: List open investigations
+      function: lab-agent-list
+      actionVerb: GET
+      description: List the mapped failed Calibrations and visible imported case reviews the asking person can open, with Jira key, evidence revision, counts, flagged lots (unshipped lots flagged for review), per-lot recorded hold state in lots and approval state. No required inputs.
   jira:workflowValidator:
     - key: asfound-release-gate
       name: Containment release gate
@@ -199,6 +207,8 @@ modules:
       handler: generated/forge/src/index.agentListSuspectResults
     - key: lab-agent-explain
       handler: generated/forge/src/index.agentExplainVerdict
+    - key: lab-agent-list
+      handler: generated/forge/src/index.agentListOpenInvestigations
     - key: lab-release-validator
       handler: generated/forge/src/index.releaseValidator
     - key: lab-ui-resolver
