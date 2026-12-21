@@ -1544,7 +1544,10 @@ export class ContainmentService {
           );
           const historicalLot = pendingHistorical && value.noticeUnresolved === "interrupted" ? lot.id : undefined;
           const hold = holdForSource(state, calibrationIssueId);
-          const observesStatus = !!state || (!!snapshot.report && snapshot.report.held.includes(lot.id));
+          const observesStatus = !!state || (!!snapshot.report && (
+            snapshot.report.held.includes(lot.id) ||
+            snapshot.report.customers.some(({ lots }) => lots.includes(lot.id))
+          ));
           if (observesStatus && lot.issueId) {
             const issue = await this.jira.issue(lot.issueId).catch((error: unknown) => {
               if (error instanceof JiraError && error.status === 404) return undefined;

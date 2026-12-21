@@ -1468,6 +1468,7 @@ export function App({
             onContainment={(action, lotId, noticeIssueId, resumeRevision) => void contain(action, lotId, noticeIssueId, resumeRevision)}
             onOnset={(action, input) => void changeOnset(action, input)}
             onLotAction={(action, calibrationIssueId) => void actOnLot(action, calibrationIssueId)}
+            hideEscalation
             containmentFeedback={containmentFeedback}
             impact={{
               blocked: Boolean(unresolved || unconfirmedOnset || panel.containment?.onset?.pending),

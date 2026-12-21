@@ -742,6 +742,7 @@ test("App uses the latest observed lot status, including a localized release ID 
     Array.from(region.querySelectorAll("p")).find((p) => p.textContent?.includes("Escalate to Quality"))?.textContent,
     "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.",
   );
+  assert.equal((view.container.textContent!.match(/Escalate to Quality/g) ?? []).length, 1);
   assert.deepEqual(calls, ["panelSnapshot"]);
 
   let finishOldRead!: (value: PanelData) => void;

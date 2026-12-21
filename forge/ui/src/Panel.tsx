@@ -1390,6 +1390,7 @@ export function Panel({
   attachRecord,
   impact,
   onLotAction,
+  hideEscalation,
 }: {
   data: PanelData;
   openIssue(key: string): void;
@@ -1416,6 +1417,8 @@ export function Panel({
   };
   /** Hold, approve or clear one source calibration's hold from the lot's own panel. */
   onLotAction?(action: LotAction, calibrationIssueId: string): void;
+  /** ReleaseBlockers already shows the council escalation sentence. */
+  hideEscalation?: boolean;
 }) {
   const historyTitle = useId();
   const reasonId = useId();
@@ -1559,9 +1562,11 @@ export function Panel({
       current:
         "Second-person approval is current for the held source calibration.",
       stale: staleGuidance,
-      repair: actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
-        ? "The Jira hold needs repair. Use Repair hold below."
-        : "The Jira hold needs repair. Open the source calibration and use Repair hold.",
+      repair: lot.blocked
+        ? "Containment actions on this lot are blocked. Repair the Jira hold from the source calibration."
+        : actionable && lot.sources.some(({ heldSource, hash, clearable }) => heldSource && hash && !clearable)
+          ? "The Jira hold needs repair. Use Repair hold below."
+          : "The Jira hold needs repair. Open the source calibration and use Repair hold.",
       "resume-approval": actionable
         ? "Your approval was interrupted. Finish it: use Approve release below."
         : "Your approval was interrupted. Open the source calibration and use Approve release to finish.",
@@ -1608,7 +1613,7 @@ export function Panel({
               </p>
             </section>
           )}
-          {escalating && !unknownReview && (
+          {escalating && !unknownReview && !hideEscalation && (
             <section className="advisory" role="note" data-state="released-stale">
               <p>{RELEASE_ESCALATION}</p>
               <p className="muted">
@@ -1684,7 +1689,9 @@ export function Panel({
                 awaiting: "A different person needs to approve this source.",
                 current: "Current approval covers this source.",
                 stale: "Review this source again. Its hold or approval is for older evidence.",
-                repair: "Repair this source's hold before approval.",
+                repair: lot.blocked
+                  ? "Containment actions on this lot are blocked. Repair this hold from the source calibration."
+                  : "Repair this source's hold before approval.",
                 "resume-approval": actionable
                   ? "Use Approve release to finish."
                   : "Open this source and use Approve release to finish.",
