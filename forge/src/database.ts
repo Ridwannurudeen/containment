@@ -1550,14 +1550,38 @@ export class Database {
   async getContainment(
     site: string,
     issueId: string,
-    pendingPrivacyIds?: Promise<string[]>,
   ): Promise<ContainmentRecord | undefined> {
     const [row] = await this.rows<{ state_json: string }>(
       "SELECT state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id = ?",
       [site, issueId],
     );
     if (!row) return undefined;
-    const value = JSON.parse(row.state_json) as ContainmentRecord;
+    return this.readContainment(row.state_json, issueId, () => this.pendingPrivacyActorIds(site));
+  }
+
+  async getContainments(
+    site: string,
+    issueIds: string[],
+  ): Promise<Map<string, ContainmentRecord>> {
+    if (!issueIds.length) return new Map();
+    let privacyIds: Promise<string[]> | undefined;
+    const pendingPrivacyIds = () => privacyIds ??= this.pendingPrivacyActorIds(site);
+    if (issueIds.length > 1) pendingPrivacyIds().catch(() => {});
+    const rows = await this.rows<{ lot_issue_id: string; state_json: string }>(
+      `SELECT lot_issue_id, state_json FROM asfound_containment WHERE site_id = ? AND lot_issue_id IN (${issueIds.map(() => "?").join(", ")})`,
+      [site, ...issueIds],
+    );
+    return new Map(await Promise.all(rows.map(async (row) =>
+      [row.lot_issue_id, await this.readContainment(row.state_json, row.lot_issue_id, pendingPrivacyIds)] as const,
+    )));
+  }
+
+  private async readContainment(
+    stateJson: string,
+    issueId: string,
+    pendingPrivacyIds: () => Promise<string[]>,
+  ): Promise<ContainmentRecord> {
+    const value = JSON.parse(stateJson) as ContainmentRecord;
     if (
       value.version !== 1 ||
       value.lotIssueId !== issueId ||
@@ -1566,10 +1590,8 @@ export class Database {
       throw appError(APP_ERROR_CODE, "Stored containment identity or version is invalid.");
     if (value.hold || value.additionalHolds?.length || value.onset || value.corrections?.length || value.pendingCorrections?.length) {
       const accounts = containmentAccounts(value);
-      const pending = pendingPrivacyIds
-        ? (await pendingPrivacyIds).filter((accountId) => accounts.includes(accountId))
-        : await this.pendingPrivacyActors(site, accounts);
-      for (const accountId of pending) eraseContainmentActor(value, accountId);
+      for (const accountId of await pendingPrivacyIds())
+        if (accounts.includes(accountId)) eraseContainmentActor(value, accountId);
     }
     return value;
   }

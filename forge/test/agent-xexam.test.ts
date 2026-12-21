@@ -293,8 +293,14 @@ function v3Fixture() {
           rows: checks.map((row) => ({ row_json: JSON.stringify(row) })),
         };
       if (statement.includes("FROM asfound_containment")) {
-        const state = holds.get(String(parameters[1]));
-        return { rows: state ? [{ state_json: JSON.stringify(state) }] : [] };
+        return {
+          rows: parameters.slice(1).flatMap((parameter) => {
+            const state = holds.get(String(parameter));
+            return state
+              ? [{ lot_issue_id: String(parameter), state_json: JSON.stringify(state) }]
+              : [];
+          }),
+        };
       }
       assert.fail(`Unexpected SQL ${statement}`);
     },
@@ -846,8 +852,14 @@ function twoCauseFixture(
         };
       if (statement.includes("FROM asfound_checks")) return { rows: [] };
       if (statement.includes("FROM asfound_containment")) {
-        const state = holds.get(String(parameters[1]));
-        return { rows: state ? [{ state_json: JSON.stringify(state) }] : [] };
+        return {
+          rows: parameters.slice(1).flatMap((parameter) => {
+            const state = holds.get(String(parameter));
+            return state
+              ? [{ lot_issue_id: String(parameter), state_json: JSON.stringify(state) }]
+              : [];
+          }),
+        };
       }
       assert.fail(`Unexpected SQL ${statement}`);
     },

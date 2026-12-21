@@ -196,8 +196,14 @@ function makeFixture(settingsOverrides: Partial<SiteSettings> = {}) {
         };
       if (statement.includes("FROM asfound_checks")) return { rows: [] };
       if (statement.includes("FROM asfound_containment")) {
-        const state = containment.get(String(parameters[1]));
-        return { rows: state ? [{ state_json: JSON.stringify(state) }] : [] };
+        return {
+          rows: parameters.slice(1).flatMap((parameter) => {
+            const state = containment.get(String(parameter));
+            return state
+              ? [{ lot_issue_id: String(parameter), state_json: JSON.stringify(state) }]
+              : [];
+          }),
+        };
       }
       if (statement.includes("FROM asfound_imported_cases"))
         return { rows: [] };

@@ -62,7 +62,7 @@ Plain English: for one look-back on the failed calibration, through to the GP-26
 | Count | Value | How it is derived |
 | --- | ---: | --- |
 | Look-back panel opens | 1 | one `panelSnapshot` request for the failed calibration panel (`forge/test/error-surface.test.ts:857`) |
-| SQL statements | 49 | pinned by the count test (`forge/test/error-surface.test.ts:873` and `forge/test/error-surface.test.ts:857`) |
+| SQL statements | 35 | pinned by the count test (`forge/test/error-surface.test.ts:873` and `forge/test/error-surface.test.ts:857`) |
 | Jira requests, total | 30 | pinned by the same count test (`forge/test/error-surface.test.ts:873`) |
 | of which: as the app | 15 | pinned by the same count test |
 | of which: as the user | 15 | pinned by the same count test |
@@ -70,7 +70,7 @@ Plain English: for one look-back on the failed calibration, through to the GP-26
 | Panel issue reads | 14 | pinned by the count test (`forge/test/error-surface.test.ts:883`) |
 | Live first open wall time | live first open measured separately | not filled in here |
 
-Plain English: on the app side, one open of the Look-back panel runs one `panelSnapshot` with 49 SQL statements and 30 Jira requests (15 as the app and 15 as the user), including 11 mapped authorization issue reads and 14 panel issue reads. The live first open wall time is measured separately and is left unfilled here.
+Plain English: on the app side, one open of the Look-back panel runs one `panelSnapshot` with 35 SQL statements and 30 Jira requests (15 as the app and 15 as the user), including 11 mapped authorization issue reads and 14 panel issue reads. The live first open wall time is measured separately and is left unfilled here.
 
 ## Builder spreadsheet benchmark (n=1), screen-recorded
 
