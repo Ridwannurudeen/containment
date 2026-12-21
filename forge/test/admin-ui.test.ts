@@ -397,10 +397,14 @@ test("a ready mass-v3 sample keeps one primary until Jira refusal is verified", 
   r.prepare.click();
   await f.settled();
   assert.deepEqual(primaryActions(f), ["prepare-walkthrough"]);
+  const panelHelp = f.document.getElementById("open-failure-help")!;
+  assert.equal(panelHelp.hidden, r.openFailure.hidden);
   verified = true;
   r.prepare.click();
   await f.settled();
   assert.deepEqual(primaryActions(f), ["open-failure"]);
+  assert.equal(panelHelp.hidden, false);
+  assert.match(panelHelp.textContent!, /View app actions\s+icon under the title and choose Look-back/);
   assert.ok(f.document.activeElement === r.openFailure);
 
   const release = f.document.getElementById("release-status") as HTMLInputElement;

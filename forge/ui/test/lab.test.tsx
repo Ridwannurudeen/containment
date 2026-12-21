@@ -116,12 +116,12 @@ test("renders plain-English opener and resolution readability metadata note with
   );
   assert(
     view.getByText(
-      "U′ (combined expanded uncertainty): the uncertainty around a corrected reading, not a guaranteed bound",
+      "Combined expanded uncertainty: the uncertainty around a corrected reading, not a guaranteed bound",
     ),
   );
   assert(
     view.getByText(
-      "TUR (test uncertainty ratio): tolerance width ÷ 2U′; below 4:1 is flagged",
+      "Test uncertainty ratio: tolerance width ÷ 2U′; below 4:1 is flagged",
     ),
   );
   assert(

@@ -148,7 +148,7 @@ export function Glossary() {
       <div>
         <dt>U′</dt>
         <dd>
-          U′ (combined expanded uncertainty): the uncertainty around a corrected
+          Combined expanded uncertainty: the uncertainty around a corrected
           reading, not a guaranteed bound
         </dd>
       </div>
@@ -160,7 +160,7 @@ export function Glossary() {
       </div>
       <div>
         <dt>TUR</dt>
-        <dd>TUR (test uncertainty ratio): tolerance width ÷ 2U′; below 4:1 is flagged</dd>
+        <dd>Test uncertainty ratio: tolerance width ÷ 2U′; below 4:1 is flagged</dd>
       </div>
       <div>
         <dt>Indeterminate</dt>

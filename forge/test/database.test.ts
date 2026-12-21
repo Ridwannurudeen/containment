@@ -1323,7 +1323,7 @@ describe("W1 cold database preparation", () => {
         assert.match(String(error), /Platform transport failed/);
       }
     }
-    assert.equal(storage.ddl.length, 23);
+    assert.equal(storage.ddl.length, 24);
     storage.reject(false);
     assert.equal(await storage.worker().migrate(migrations, () => true), 1);
     storage.advance(75);
@@ -4103,7 +4103,7 @@ test("case writes atomically refuse settings changes after their final read", as
   assert.deepEqual(await invoke("openCase", { caseId: saved.caseId }), saved);
 });
 
-test("fresh install completes all migrations inside one MIGRATION_DDL_BUDGET (22) window without cooldown while legacy upgrade still runs 015/019/020/021", async (t) => {
+test("fresh install completes all migrations inside one MIGRATION_DDL_BUDGET (23) window without cooldown while legacy upgrade still runs 015/019/020/021", async (t) => {
   const freshLedger = new DatabaseSync(":memory:");
   t.after(() => freshLedger.close());
   let freshMillis = 1_800_000_000_000;
@@ -4154,21 +4154,20 @@ test("fresh install completes all migrations inside one MIGRATION_DDL_BUDGET (22
     },
   } as unknown as NonNullable<Parameters<typeof forgeSqlAdapter>[0]>;
   const freshDb = new Database(forgeSqlAdapter(freshClient, async () => true), () => freshMillis);
-  for (let step = 0; step < 3; step++) {
-    try {
-      await freshDb.ensureSchema();
-      if (step < 2) assert.fail("Expected StoragePendingError on steps 1 and 2");
-    } catch (error: unknown) {
+  for (let step = 0; step < 2; step++) {
+    await assert.rejects(freshDb.ensureSchema(), (error: unknown) => {
       assert.ok(error instanceof StoragePendingError);
       assert.equal(error.retryAfterSeconds, undefined);
-      freshMillis += 3000;
-    }
+      return true;
+    });
+    freshMillis += 3000;
   }
+  await freshDb.ensureSchema();
   const tableDdls = freshDdl.filter((q) => !q.includes("__migrations"));
-  assert.equal(tableDdls.length, 22);
+  assert.equal(tableDdls.length, 23);
   assert.equal(tableDdls.some((q) => /^ALTER TABLE/i.test(q.trim())), false);
   const recorded = freshLedger.prepare("SELECT name FROM __migrations WHERE name LIKE 'asfound\\_%' ESCAPE '\\'").all().map((r) => String(r.name));
-  assert.equal(new Set(recorded).size, 26);
+  assert.equal(new Set(recorded).size, 27);
   for (const name of ["asfound_015_run_posting_state", "asfound_019_sample_choice", "asfound_020_sample_creating", "asfound_021_sample_operation"]) {
     assert.ok(recorded.includes(name), `Fresh install must record implied migration ${name}`);
   }
@@ -4177,7 +4176,7 @@ test("fresh install completes all migrations inside one MIGRATION_DDL_BUDGET (22
   freshLedger.prepare("DELETE FROM __migrations WHERE name = 'asfound_022_imported_cases'").run();
   freshLedger.prepare("DELETE FROM asfound_schema").run();
   const attemptsBefore = freshLedger.prepare("SELECT COUNT(*) AS n FROM __migrations WHERE name = 'asfound-ddl-attempt'").get() as { n: number };
-  assert.equal(attemptsBefore.n, 22);
+  assert.equal(attemptsBefore.n, 23);
   const blockedDb = new Database(forgeSqlAdapter(freshClient, async () => true), () => freshMillis);
   let cooldownError: unknown;
   try {
@@ -4541,7 +4540,7 @@ test("forgeSqlAdapter cooldown retryAfterSeconds is per-call across concurrent m
     CREATE TABLE __migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, migratedAt TEXT NOT NULL DEFAULT (TEST_TIMESTAMP()));
     CREATE TABLE asfound_schema (version INTEGER PRIMARY KEY);
   `);
-  for (let i = 0; i < 22; i++) {
+  for (let i = 0; i < 23; i++) {
     ledger.prepare("INSERT INTO __migrations (name) VALUES ('asfound-ddl-attempt')").run();
   }
   let pauseRelease: (() => void) | undefined;

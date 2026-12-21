@@ -505,8 +505,8 @@ const SCHEMA_STEP_STATEMENTS = 8;
 /** One schema step starts no statement after this, well inside the 25 s UI invocation limit. */
 const SCHEMA_STEP_MS = 10_000;
 const DDL_WINDOW_SECONDS = 60;
-// Leave space for ledger CREATE attempts from overlapping minute boundaries.
-const MIGRATION_DDL_BUDGET = 22;
+// A fresh install needs all 23 in one window. The 2 left cover ledger CREATE attempts at a minute boundary.
+const MIGRATION_DDL_BUDGET = 23;
 const DDL_ATTEMPT = "asfound-ddl-attempt";
 
 /** The schema is still being prepared; retrying continues where it stopped. */

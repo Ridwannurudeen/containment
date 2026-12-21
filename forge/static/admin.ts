@@ -296,6 +296,7 @@ function sampleState(): void {
       ? `${THERMAL_SAMPLE_NAME}. ${progress}`
       : progress;
   openFailure.hidden = !state.failure?.key;
+  element("open-failure-help").hidden = openFailure.hidden;
   if (state.failure?.key)
     openFailure.textContent = `Open failed calibration ${state.failure.key}`;
   create.textContent = optionalSetup ? "Finish optional sample setup" : "Create sample lab";
