@@ -998,7 +998,7 @@ test("timeline marker tracks expose named groups", async () => {
     <App mode="panel" client={clientFor(app.data, { candidates })} />,
   );
   await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
-  const onset = view.getByRole("group", { name: "Onset candidates" });
+  const onset = await view.findByRole("group", { name: "Onset candidates" });
   assert.ok(
     within(onset).getByRole("button", { name: "Pin onset to LAB-77" }),
     "the onset group contains its candidate marker",
