@@ -39,9 +39,6 @@ const PRODUCT_ROOTS = [
   "shared",
   "forge/manifest.yml",
 ];
-// Prompt and skill markdown is searched only for double-quoted strings, never
-// for bold control labels or backticked on-screen strings.
-const PROMPT_QUOTE_ROOTS = ["forge/agent", "forge/skills"];
 const PRODUCT_DIFF_ROOTS = [
   "forge/ui/src",
   "forge/static/index.html",
@@ -129,14 +126,10 @@ function findInEntries(entries, needle) {
 
 function buildProductIndex(reader) {
   const entries = indexEntries(reader, PRODUCT_ROOTS);
-  const quoteEntries = indexEntries(reader, [...PRODUCT_ROOTS, ...PROMPT_QUOTE_ROOTS]);
   return {
     entries,
     findLiteral(needle) {
       return findInEntries(entries, needle);
-    },
-    findQuoteLiteral(needle) {
-      return findInEntries(quoteEntries, needle);
     },
     contains(file, snippet) {
       if (!reader.exists(file)) return false;
@@ -465,7 +458,7 @@ function isNonLabelBold(value) {
 }
 
 const SPEECH_LABEL_LINE = /^\s*[-*]?\s*\*\*(?:Narration|Voiceover|Fallback captions?|SRT|Audio cue|Caption rules?)[^*]*\*\*/i;
-const NARRATION_SEGMENT = /\b(?:Narration(?: adds)?|Voiceover|Caption cue[^:"]*|SRT[^:"]*)\s*:?\s*"[^"\n]*"(?:\s*\[\d+\])?/gi;
+const NARRATION_SEGMENT = /\b(?:Narration(?: adds)?|Voiceover|SRT[^:"]*)\s*:?\s*"[^"\n]*"(?:\s*\[\d+\])?/gi;
 
 function extractDocStrings(docLabel, text) {
   const items = [];
@@ -486,8 +479,8 @@ function extractDocStrings(docLabel, text) {
       ticked.add(value);
       items.push({ kind: "tick", value, line: lineNumber, text: line });
     }
-    if (SPEECH_LABEL_LINE.test(line)) return;
-    const quotedLine = line.replace(NARRATION_SEGMENT, "");
+    const spoken = SPEECH_LABEL_LINE.test(line) ? line.replace(/^\s*[-*]?\s*\*\*[^*]*\*\*\s*"[^"\n]*"(?:\s*\[\d+\])?/, "") : line;
+    const quotedLine = spoken.replace(NARRATION_SEGMENT, "");
     for (const match of quotedLine.matchAll(/"([^"\n]{2,400})"/g)) {
       const value = match[1].trim();
       if (!value || /^https?:/.test(value) || ticked.has(value)) continue;
@@ -781,16 +774,15 @@ export function verifyFilmQuotes(options = {}) {
     if (evidence.length > 0) return evidence[0];
     return null;
   };
-  const resolveQuote = (rawValue, kind) => {
+  const resolveQuote = (rawValue) => {
     const value = normalizeSpace(rawValue.replace(/\*\*/g, ""));
     if (REFERENCE_QUOTES.has(value)) return { ok: true, proof: `recorded reference: ${REFERENCE_QUOTES.get(value)}` };
     const ellipsisPrefix = value.endsWith("...") ? value.replace(/\.\.\.$/, "").trim() : null;
     const candidates = ellipsisPrefix ? [value, ellipsisPrefix] : [value];
-    const findQuoteLiteral = kind === "double" ? product.findQuoteLiteral : product.findLiteral;
     for (const candidate of candidates) {
       const copyHit = copyStrings.find((text) => text === candidate);
       if (copyHit) return { ok: true, proof: "film-kit copy.json" };
-      const literalFile = findQuoteLiteral(candidate);
+      const literalFile = product.findLiteral(candidate);
       if (literalFile) return { ok: true, proof: `product literal in ${literalFile}` };
     }
     for (const proof of proofs) {
@@ -824,7 +816,7 @@ export function verifyFilmQuotes(options = {}) {
         }
       } else {
         result.counts.quotes += 1;
-        const outcome = resolveQuote(item.value, item.kind);
+        const outcome = resolveQuote(item.value);
         if (outcome.ok) {
           result.proven.push({ kind: "quote", source: docLabel, line: item.line, claim: item.value, proof: outcome.proof });
         } else {

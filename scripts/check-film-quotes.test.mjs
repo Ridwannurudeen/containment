@@ -172,6 +172,33 @@ test("a UI label rename is not kept green by the Rovo prompt or skills text", ()
   assert.equal(labels.length, baselineLabels, "every bold Approve release label must fail when the UI and source rename it");
 });
 
+test("a panel wording rename turns every double-quoted quote of it red", () => {
+  const escalation = "This lot is in a release status. Its current evidence requires review. Escalate to Quality, check whether it shipped, review affected customer drafts and reassess the hold.";
+  const result = verifyFilmQuotes({
+    overlays: overlay("forge/src/actions.ts", (text) => text.replaceAll("check whether it shipped", "confirm whether it shipped")),
+  });
+  assert.equal(result.ok, false);
+  const quotes = onlyViolations(result, "quote").filter((violation) => violation.claim === escalation);
+  for (const [source, line] of [[DEMO, 187], [DEMO, 229], [SHOTS, 118], [SHOTS, 285], [RECORDING, 341]]) {
+    assert.ok(
+      quotes.some((violation) => violation.source === source && violation.line === line),
+      `expected a quote violation at ${source}:${line}; got ${result.violations.map((violation) => `${violation.source}:${violation.line ?? ""} ${violation.kind} ${violation.claim ?? ""}`).join("\n")}`,
+    );
+  }
+  assert.equal(quotes.length, 5);
+});
+
+test("a caption cue on a narration line is checked", () => {
+  const result = verifyFilmQuotes({
+    overlays: overlay(DEMO, (text) => text.replace('The caption cue reads "16 results still need review."', 'The caption cue reads "16 results now need review."')),
+  });
+  assert.equal(result.ok, false);
+  assert.ok(
+    onlyViolations(result, "quote").some((violation) => violation.source === DEMO && violation.line === 71 && violation.claim === "16 results now need review."),
+    result.violations.map((violation) => `${violation.source}:${violation.line ?? ""} ${violation.claim}`).join("\n"),
+  );
+});
+
 test("a quoted string that is only a substring of film-kit copy is rejected", () => {
   const result = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace('"16 of 151 exchanges change which shipped customers need review."', '"change which shipped customers need review. The 16 are included"')) });
   assert.equal(result.ok, false);
@@ -179,6 +206,18 @@ test("a quoted string that is only a substring of film-kit copy is rejected", ()
 });
 
 test("film-kit QA output carries no absolute local path", () => {
+  const absoluteLocalPath = /(?<![A-Za-z])[A-Za-z]:[\\/]|\/Users\/|\/home\//;
+  for (const sample of [
+    "C:\\Users\\owner\\file.json",
+    "{\"filename\":\"C:\\\\Users\\\\owner\\\\file.json\"}",
+    "/Users/owner/file.json",
+    "/home/owner/file.json",
+  ]) {
+    assert.equal(absoluteLocalPath.test(sample), true, `absolute path pattern catches ${sample}`);
+  }
+  for (const sample of ["https://example.test/path", "out/cards/S04-question.mp4"]) {
+    assert.equal(absoluteLocalPath.test(sample), false, `absolute path pattern ignores ${sample}`);
+  }
   const filmKitRoot = path.resolve(repositoryRoot, "..", "film-kit");
   const files = [
     path.join(filmKitRoot, "qa", "check-report.json"),
@@ -188,7 +227,7 @@ test("film-kit QA output carries no absolute local path", () => {
   ];
   for (const file of files) {
     const text = readFileSync(file, "utf8");
-    assert.equal(/[A-Za-z]:\\\\|\/Users\/|\/home\//i.test(text), false, `absolute local path in ${path.relative(filmKitRoot, file)}`);
+    assert.equal(absoluteLocalPath.test(text), false, `absolute local path in ${path.relative(filmKitRoot, file)}`);
   }
 });
 
