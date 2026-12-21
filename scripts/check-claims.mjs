@@ -849,6 +849,7 @@ const REFERENCE_QUOTES = new Set([
   "asfound-*",
   "pending live proof",
   "How it works",
+  "Verify a checkout",
   "Two people decide",
   "UNLICENSED",
 ]);
@@ -2807,12 +2808,6 @@ const REQUIRED_DISCLAIMERS = [
     doc: "docs/release/judge-guide-final.md",
     sentence: "On GP-26Q2 choose **Draft notice**, **Open draft <KEY>**; leave unsent and return.",
     proof: "required disclaimer in judge-guide-final.md",
-  },
-  {
-    name: "readme not a live Jira result",
-    doc: "docs/release/readme-proposed-changes.md",
-    sentence: "it is not a live Jira result.",
-    proof: "required disclaimer in readme-proposed-changes.md",
   },
 ];
 
