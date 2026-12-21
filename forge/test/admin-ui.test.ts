@@ -364,15 +364,19 @@ function primaryActions(f: Awaited<ReturnType<typeof fixture>>): string[] {
     .map((button) => button.id);
 }
 
-test("admin footer includes relative Privacy and Terms placeholders", async () => {
+test("admin footer links the published Privacy and Terms pages", async () => {
   const f = await fixture(false);
   assert.deepEqual(
     [...f.document.querySelectorAll("footer a[href]")].map((link) => [
       link.textContent,
       link.getAttribute("href"),
     ]),
-    [["Privacy", "./privacy.html"], ["Terms", "./terms.html"]],
+    [["Privacy", "https://ridwannurudeen.github.io/containment-legal/privacy"], ["Terms", "https://ridwannurudeen.github.io/containment-legal/terms"]],
   );
+  (f.document.getElementById("privacy-link") as HTMLAnchorElement).click();
+  (f.document.getElementById("terms-link") as HTMLAnchorElement).click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(f.navigation.paths, ["https://ridwannurudeen.github.io/containment-legal/privacy", "https://ridwannurudeen.github.io/containment-legal/terms"]);
 });
 
 test("guided setup offers fresh-space recovery advice", async () => {
