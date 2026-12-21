@@ -684,7 +684,7 @@ describe("submission-truth facts match the engine and sample", () => {
     const text = readRepo(file);
     const lines = text.split(/\r?\n/);
     assert.equal(lines[0], "# Containment");
-    assert.ok(text.includes("\n# Containment\n"), "the README carries the Containment title");
+    assert.ok(text.startsWith("# Containment\n"), "the README carries the Containment title");
     assert.equal(text.includes("````markdown"), false, "the applied README carries no proposal fence");
     for (const heading of [
       "# Containment",
@@ -2208,7 +2208,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       });
       findFinding(report, {
         file: "README.md",
-        line: lineOf(fixture, "speaking A2A 1.0 JSON-RPC"),
+        line: lineOf(fixture, "speaks A2A 1.0 JSON-RPC"),
         rule: "retired-claim",
         severity: "error",
       });
