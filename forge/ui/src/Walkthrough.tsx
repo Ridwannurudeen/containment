@@ -57,20 +57,22 @@ export function Walkthrough({
   return (
     <section className="walkthrough" aria-label="Hero walkthrough" aria-busy={busy}>
       <div className="toolbar">
-        <h2>Hero walkthrough</h2>
+        <p>Hero walkthrough</p>
         <button type="button" ref={toggle} onClick={toggleWalkthrough}>Dismiss walkthrough</button>
       </div>
-      <p className="walkthrough-action" aria-live="polite">
-        {progress.headline ?? `Step ${progress.current.number} of 7: ${progress.current.label}. Next action: ${progress.current.action}`}
-      </p>
-      <div className="walkthrough-recovery" aria-live="polite">
-        {progress.recoveries.map((recovery) => (
-          <div key={recovery.deviation} role="note" data-deviation={recovery.deviation}>
-            <p><strong>{recovery.title}.</strong> Still possible: {recovery.possible}</p>
-            {recovery.next === progress.nextAction ? null : <p>Next: {recovery.next}</p>}
-            <p>Not established by this view: {recovery.unknown}</p>
-          </div>
-        ))}
+      <div aria-live="polite">
+        <p className="walkthrough-action">
+          {progress.headline ?? `Step ${progress.current.number} of 7: ${progress.current.label}. Next action: ${progress.current.action}`}
+        </p>
+        <div className="walkthrough-recovery">
+          {progress.recoveries.map((recovery) => (
+            <div key={recovery.deviation} role="note" data-deviation={recovery.deviation}>
+              <p><strong>{recovery.title}.</strong> Still possible: {recovery.possible}</p>
+              {recovery.next === progress.nextAction ? null : <p>Next: {recovery.next}</p>}
+              <p>Not established by this view: {recovery.unknown}</p>
+            </div>
+          ))}
+        </div>
       </div>
       <details>
         <summary>Show all steps</summary>

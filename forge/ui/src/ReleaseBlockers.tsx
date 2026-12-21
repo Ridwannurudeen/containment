@@ -185,7 +185,7 @@ export function ReleaseBlockers({ lot, released = false }: { lot: LotContext; re
     summary = "No source calibration flags this lot, and no hold is recorded for it.";
   return (
     <section className="advisory" aria-labelledby={id} data-readiness={readiness}>
-      <h2 id={id}>Release readiness for lot {lot.lotId}</h2>
+      <p id={id}>Release readiness for lot {lot.lotId}</p>
       {released && <p>Jira status {lot.status}.</p>}
       <p>
         <strong className={headline.className}>{label}</strong> {summary}

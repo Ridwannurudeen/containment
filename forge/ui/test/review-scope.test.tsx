@@ -67,7 +67,7 @@ const row = (
 
 /** Reads the comparison's labelled values from any rendered or parsed DOM. */
 function comparison(root: ParentNode) {
-  const headings = [...root.querySelectorAll("h3")].filter(
+  const headings = [...root.querySelectorAll("h2, h3")].filter(
     (heading) =>
       heading.textContent === "Blanket review vs evidence-directed review",
   );
