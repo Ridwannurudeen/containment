@@ -516,19 +516,19 @@ test("no judged-build receipt item appears under Pending live proof", () => {
 
 test("any first-open time stated in docs matches the latest measured receipt", () => {
   const live = verifyAll();
-  assert.equal(live.runtime.liveReceipts.latestFirstOpenSeconds, 35, "the latest measured first-open receipt is 35 s");
+  assert.equal(live.runtime.liveReceipts.latestFirstOpenSeconds, 14, "the latest measured first-open receipt is 14 s");
   assert.ok(
     live.proven.some((claim) => claim.kind === "number/count" && /first-open/i.test(claim.proof ?? "")),
     "the live docs carry a proven first-open time matching the receipt",
   );
   const judgeGuide = read("docs/release/judge-guide.md");
   const staleText = judgeGuide.replace(
-    "First open of the Look-back on the judged build took about 35 seconds live",
+    "First open of the Look-back on the judged build took about 14 seconds live",
     "First open of the Look-back on the judged build took about 30 seconds live",
   );
   assert.notEqual(staleText, judgeGuide, "the judged-build first-open sentence exists in judge-guide.md");
   const stale = verifyAll({ overlays: new Map([["docs/release/judge-guide.md", staleText]]) });
-  assert.equal(stale.ok, false, "a 30 s first-open claim against the 35 s receipt is red");
+  assert.equal(stale.ok, false, "a 30 s first-open claim against the 14 s receipt is red");
   assert.ok(
     stale.violations.some((violation) =>
       violation.kind === "number/count" &&
@@ -642,7 +642,7 @@ test("guided setup duration is checked against the L1 judged-build receipt", () 
 test("an up to first-open bound is a promise, not a measured time", () => {
   const judgeGuide = read("docs/release/judge-guide.md");
   assert.ok(
-    judgeGuide.includes("The on-screen message says the first open after install or an update can take up to 30 seconds. First open of the Look-back on the judged build took about 35 seconds live"),
+    judgeGuide.includes("The on-screen message says the first open after install or an update can take up to 30 seconds. First open of the Look-back on the judged build took about 14 seconds live"),
     "judge-guide.md:26 attributes the up to 30 seconds bound to the on-screen message beside the judged-build receipt",
   );
   const live = verifyAll();
@@ -663,17 +663,17 @@ test("an up to first-open bound is a promise, not a measured time", () => {
   const measured = verifyAll({
     overlays: new Map([["docs/release/judge-guide-final.md", `${judgeFinal}\n\nFirst open of the Look-back on a new site took about 30 seconds live.\n`]]),
   });
-  assert.equal(measured.ok, false, "a measured 30 seconds first-open claim against the 35 s receipt is red");
+  assert.equal(measured.ok, false, "a measured 30 seconds first-open claim against the 14 s receipt is red");
 });
 
 test("a judged-build receipt version is accepted only after app version", () => {
   const readme = read("README.md");
-  assert.ok(readme.includes("app version 4.1.0"), "the README states the receipt app version in receipt context");
-  const context = verifyAll({ overlays: new Map([["README.md", `${readme}\n\nForge CLI 4.1.0.\n`]]) });
-  assert.equal(context.ok, false, "Forge CLI 4.1.0 is not the recorded CLI version and must be red");
+  assert.ok(readme.includes("app version 4.3.0"), "the README states the receipt app version in receipt context");
+  const context = verifyAll({ overlays: new Map([["README.md", `${readme}\n\nForge CLI 4.3.0.\n`]]) });
+  assert.equal(context.ok, false, "Forge CLI 4.3.0 is not the recorded CLI version and must be red");
   assert.ok(
     context.violations.some((violation) => violation.source === "README.md" && /version 4\.1\.0 is not the recorded CLI or schema version/.test(violation.message)),
-    `Forge CLI 4.1.0 reports the CLI version violation: ${context.violations.map((violation) => violation.message).join(" | ")}`,
+    `Forge CLI 4.3.0 reports the CLI version violation: ${context.violations.map((violation) => violation.message).join(" | ")}`,
   );
 });
 
