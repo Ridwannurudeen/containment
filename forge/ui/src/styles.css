@@ -66,6 +66,10 @@ h3 {
   font-weight: 600;
   margin: 0 0 12px;
 }
+.review-scope h2 {
+  font-size: 16px;
+  line-height: inherit;
+}
 p {
   max-width: 80ch;
   margin: 0 0 16px;
@@ -194,8 +198,11 @@ footer {
 .walkthrough .toolbar {
   margin-bottom: 12px;
 }
-.walkthrough h2 {
+.walkthrough .toolbar p {
   margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 .walkthrough-action {
   font-weight: 600;
@@ -1764,6 +1771,12 @@ footer {
 }
 .advisory p {
   margin: 0 0 4px;
+}
+.advisory[data-readiness] > p:first-child {
+  margin: 0 0 12px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 .readability-note {
   max-width: 760px;

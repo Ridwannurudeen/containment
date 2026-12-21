@@ -94,7 +94,7 @@ test("approving one source does not clear another source on the same lot", () =>
   const before = lot([source("1", "current"), source("2", "awaiting")]);
   const view = render(<ReleaseBlockers lot={before} />);
   const region = view.getByRole("region", { name: "Release readiness for lot LOT-9" });
-  assert.ok(within(region).getByRole("heading", { level: 2, name: "Release readiness for lot LOT-9" }));
+  assert.equal(within(region).getByText("Release readiness for lot LOT-9").tagName, "P");
   assert.match(region.textContent!, /Blocked\./);
   const items = within(region).getAllByRole("listitem").map((item) => item.textContent!);
   assert.equal(items.length, 2);

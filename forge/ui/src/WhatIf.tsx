@@ -736,7 +736,7 @@ export function WhatIf({
         </p>
       )}
       {state.preview && (
-        <div className="preview-summary" aria-live="polite">
+        <div className="preview-summary">
           <h2>Preview — not saved</h2>
           <p>
             Applied as-found error:{" "}
