@@ -2,11 +2,7 @@
 
 Lane L6 (evidence). Base commit `beac0dd`; per the lock rules `git merge codex/m2-m3` was run before the gates and fast-forwarded this branch to `0cb23f1` (merge of `w3-life-matrix`, the 302-run lifecycle matrix). Every factual or product claim in the five source documents below is listed with its line, its evidence and a status. Factual additions in the applied `README.md` are listed in section 6. The source documents were read only and were not edited; corrections for their owners are listed in this file and in the lane report.
 
-Pins verified at commit `f2d6a40`.
-<!-- repin-review:start target=000fc1c -->
-Pins needing review (fix each citation by hand, delete its line, then run node scripts/repin-ledger.mjs):
-- forge/ui/src/App.tsx:1328, 1474 "Return to failed calibration" (pinned text changed; check by hand)
-<!-- repin-review:end -->
+Pins verified at commit `d6e0f4a`.
 
 Fix 1 (readme review): blanket release-protection statements are marked UNSUPPORTED and separated from the scripted offline observations; mandatory customer contact is marked UNSUPPORTED; the retired verdict formula is marked UNSUPPORTED; broken citations and overstated receipts are corrected; and the factual additions in `README.md` have their own rows.
 
