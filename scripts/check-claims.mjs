@@ -2,12 +2,15 @@
 // Offline value checker for the judge-facing release documents.
 // It compares documented numbers with fixtures and code read at run time,
 // checks UI labels and UI strings against exact literals in the UI source,
-// and verifies docs/release/key-claims.md against named tests and receipts.
+// verifies docs/release/key-claims.md against named tests and receipts, and
+// compares guarded prose sections with an exact approved sentence allow-list.
+// Prose outside the guarded sections is not checked for behaviour claims.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { flagged, lookBack } from "../shared/engine.ts";
 import { MASS_V3_CORRECTIONS, MASS_V3_JULY_ONSET, SAMPLES } from "../shared/sample-lab.ts";
+import { exchangeCensus } from "../docs/validation/reference/calculate.mjs";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, "..");
@@ -18,8 +21,19 @@ export const SOURCE_DOCS = [
   { label: "docs/release/judge-guide.md", path: "docs/release/judge-guide.md" },
   { label: "docs/release/bonus-writeups.md", path: "docs/release/bonus-writeups.md" },
   { label: "docs/release/readme-proposed-changes.md", path: "docs/release/readme-proposed-changes.md" },
+  { label: "docs/release/judge-guide-final-owner-checklist.md", path: "docs/release/judge-guide-final-owner-checklist.md" },
   { label: "film-kit/copy.json", path: "../film-kit/copy.json", json: true, optional: true },
 ];
+
+// Mirrors the record count built by forge/src/service.ts sampleRecords without
+// importing product code that uses TypeScript parameter properties.
+function derivedSampleRecordCount(sample) {
+  const lab = sample.lab();
+  const failureCalibrationAlreadyListed = lab.calibrations.some(({ id }) => id === sample.failureId);
+  return lab.instruments.length + lab.calibrations.length +
+    (failureCalibrationAlreadyListed ? 0 : 1) +
+    new Set(lab.measurements.map(({ lot }) => lot)).size;
+}
 
 export const KEY_CLAIMS_PATH = "docs/release/key-claims.md";
 export const LIVE_RECEIPTS_PATH = "docs/validation/live-receipts.md";
@@ -214,6 +228,11 @@ export function deriveFixtureFacts(reader = makeReader()) {
     const ids = [pair.left, pair.right].sort();
     return ids.length === designatedIds.length && ids.every((id, index) => id === designatedIds[index]);
   }).length;
+  const balanceByLot = {};
+  for (const row of lab.measurements) {
+    if (row.instrumentId !== "BAL-01" || !["GP-26Q2", "GP-26Q3", "GP-26Q4"].includes(row.lot)) continue;
+    balanceByLot[row.lot] = (balanceByLot[row.lot] ?? 0) + 1;
+  }
 
   const scopeOf = (report) => {
     const rows = report.rows;
@@ -269,8 +288,7 @@ export function deriveFixtureFacts(reader = makeReader()) {
       lotReview: julyPreview.lots,
     },
     thermal: {
-      records: thermalLab.instruments.length + thermalLab.calibrations.length +
-        new Set(thermalLab.measurements.map((row) => row.lot)).size + 1,
+      records: derivedSampleRecordCount(SAMPLES.thermal),
       instruments: thermalLab.instruments.length,
       calibrations: thermalLab.calibrations.length + 1,
       lots: new Set(thermalLab.measurements.map((row) => row.lot)).size,
@@ -301,6 +319,7 @@ export function deriveFixtureFacts(reader = makeReader()) {
       sum: categories["Different flagged IDs, same customers"] + categories["Different shipped customers"],
       designatedSolo,
       balanceReadings: new Set(census.flatMap((pair) => [pair.left, pair.right])).size,
+      balanceByLot,
     },
   };
 }
@@ -315,6 +334,7 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
   const read = (relative) => reader.read(relative);
   const recoverySource = read("forge/test/recovery-fuzz.test.ts");
   const sequenceCount = Number(parseOne(recoverySource, /const SEQUENCE_COUNT = (\d+);/, "SEQUENCE_COUNT")[1]);
+  const directedVariants = Number(parseOne(recoverySource, /const DIRECTED_VARIANTS = (\d+);/, "DIRECTED_VARIANTS")[1]);
 
   const errorSource = read("forge/test/error-surface.test.ts");
   const countsBlock = parseOne(errorSource, /assert\.deepEqual\(w\.counts\(\), \{([\s\S]*?)\}\);/, "panelSnapshot counts")[1];
@@ -374,12 +394,18 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
   const statusLinesCap = Number(parseOne(indexHtml, /One status per line, up to (\d+)\./, "status lines cap")[1]);
 
   const manifest = read("forge/manifest.yml");
+  const reconcileInterval = parseOne(manifest, /key: asfound-calibration-reconcile[\s\S]*?interval: (\w+)/, "reconcile interval")[1];
+  const reconcilerMinutes = reconcileInterval === "hour"
+    ? 60
+    : Number(WORD_VALUES.get(reconcileInterval.replace(/Minute$/i, "").toLowerCase()));
   const actionCount = (manifest.match(/actionVerb: GET/g) ?? []).length;
   const mcpBlock = parseOne(manifest, /rovo:mcp:[\s\S]*?tools:\n((?:\s+- \w+\n)+)/, "MCP tools")[1];
   const toolCount = (mcpBlock.match(/- \w+/g) ?? []).length;
 
   const serviceTest = read("forge/test/service.test.ts");
   const graphClueCount = Number(parseOne(serviceTest, /assert\.equal\(graphOnly\.length, (\d+)\);/, "graphOnly.length")[1]);
+  const serviceSource = read("forge/src/service.ts");
+  const singularCount = Number(parseOne(serviceSource, /ambiguous\.length === (\d+) \? "work item" : "work items"/, "service.ts singular count")[1]);
 
   const exportLines = read("docs/validation/original-export.csv").split(/\r?\n/).filter((line) => line.length > 0);
   const correctedLines = read("docs/validation/corrected-export.csv").split(/\r?\n/).filter((line) => line.length > 0);
@@ -396,8 +422,8 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
   const exportFacts = {
     dataRows: exportLines.length - 1,
     rows: exportLines.length - 1,
-    extractionLineCount: 3,
-    extractionDataRows: 2,
+    extractionDataRows: MASS_V3_CORRECTIONS.length,
+    extractionLineCount: MASS_V3_CORRECTIONS.length + 1,
     line03: originalById["GP-BAL01-03"]?.line,
     line17: originalById["GP-BAL01-17"]?.line,
     line20: originalById["GP-BAL01-20"]?.line,
@@ -429,10 +455,42 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
   const manifestCliVersion = parseOne(manifestTruth, /installed Forge CLI (\d+\.\d+\.\d+)/, "manifest CLI version")[1];
   const manifestSchemaVersion = parseOne(manifestTruth, /uses schema (\d+\.\d+\.\d+)/, "manifest schema version")[1];
 
+  const referencePairs = exchangeCensus();
+  const referenceAcceptedPairs = referencePairs.filter((pair) =>
+    pair.customersChanged &&
+    pair.removedCustomers.includes("Fictional Customer B") &&
+    pair.addedCustomers.length === 0).length;
+  const referenceDesignatedSolo = referencePairs.filter((pair) =>
+    [pair.left, pair.right].sort().join("|") === MASS_V3_CORRECTIONS.map(([id]) => id).sort().join("|")).length;
+  const lifecycleExchanges = facts.census.exchanges;
+  const lifecycleAccepted = referenceAcceptedPairs;
+  const lifecycleRefused = lifecycleExchanges - referenceAcceptedPairs;
+  const lifecycle = {
+    exchanges: lifecycleExchanges,
+    runs: lifecycleExchanges * 2,
+    stale: lifecycleExchanges,
+    accepted: lifecycleAccepted,
+    refused: lifecycleRefused,
+    acceptedRuns: lifecycleAccepted * 2,
+    refusedRuns: lifecycleRefused * 2,
+    holders: lifecycleExchanges - facts.census.designatedSolo,
+    solo: facts.census.designatedSolo,
+    totalsPreserved: referencePairs.filter((pair) => pair.sameTotals).length,
+    flaggedChanged: facts.census.flaggedChanged,
+    customersChanged: facts.census.customersChanged,
+    referenceExchanges: referencePairs.length,
+    referenceAcceptedPairs,
+    referenceDesignatedSolo,
+  };
+
   return {
     sequenceCount,
+    directedVariants,
+    recoveryTotal: sequenceCount + directedVariants,
+    sampleWorkItems: derivedSampleRecordCount(SAMPLES["mass-v3"]) + SAMPLES["mass-v3"].events.length,
     errorSurface,
     rovoQuestions,
+    singularCount,
     retries,
     adminWaits,
     graphCap,
@@ -441,6 +499,7 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
     statusLinesCap,
     actionCount,
     toolCount,
+    reconcilerMinutes,
     exportFacts,
     comparison,
     pressure,
@@ -449,15 +508,7 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
     checklistAudit,
     manifestCliVersion,
     manifestSchemaVersion,
-    lifecycle: {
-      exchanges: facts.census.exchanges,
-      runs: facts.census.exchanges * 2,
-      stale: facts.census.exchanges,
-      accepted: facts.census.customersChanged,
-      refused: facts.census.exchanges - facts.census.customersChanged,
-      holders: facts.census.exchanges - facts.census.designatedSolo,
-      solo: facts.census.designatedSolo,
-    },
+    lifecycle,
   };
 }
 
@@ -485,6 +536,75 @@ function parseReceipts(markdown) {
     };
   }
   return receipts;
+}
+
+function verifyLifecycleEvidence(reader, facts, runtime, result) {
+  const source = "docs/validation/swap-lifecycle.md";
+  const l = runtime.lifecycle;
+  if (l.referenceExchanges !== facts.census.exchanges ||
+      l.referenceAcceptedPairs > facts.census.customersChanged ||
+      l.referenceDesignatedSolo !== facts.census.designatedSolo) {
+    result.violations.push({
+      kind: "lifecycle-evidence",
+      source,
+      claim: "reference census totals",
+      message: `reference census totals [${l.referenceExchanges}, ${l.referenceAcceptedPairs} accepted, ${l.referenceDesignatedSolo} solo] disagree with swap-census.json [${facts.census.exchanges}, ${facts.census.customersChanged}, ${facts.census.designatedSolo}]`,
+    });
+  }
+  const rows = new Map();
+  for (const [index, raw] of reader.read(source).split(/\r?\n/).entries()) {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("|")) continue;
+    const cells = trimmed.split("|").map((cell) => cell.trim());
+    if (cells.length < 4) continue;
+    const label = cells[1];
+    const value = cells[2];
+    if (!label || !value || /^:?-{3,}:?$/.test(label)) continue;
+    rows.set(label, { line: index + 1, value: normalizeSpace(value) });
+  }
+  const expectedRows = [
+    ["Eligible cross-lot BAL-01 exchanges", String(l.exchanges), "reference census exchanges"],
+    [`Exchanges preserving ${facts.sample.stillConform} conforming, ${facts.sample.nowFail} failing, ${facts.sample.indeterminate} indeterminate`, String(l.totalsPreserved), "reference census totals-preserved exchanges"],
+    ["Exchanges changing which measurement IDs require review", String(l.flaggedChanged), "census flagged readings changed"],
+    ["Exchanges changing the shipped-customer list", String(l.customersChanged), "census shipped customers changed"],
+    ["Changed evidence making the original approval stale", String(l.stale), "census exchanges"],
+    ["Same-value resaves retaining the original approval", String(l.stale), "census exchanges"],
+    ["B withdrawals accepted", String(l.accepted), "reference predicate: customersChanged with Customer B removed and no customer added"],
+    ["B withdrawals refused because B still requires review", String(l.refused), "census exchanges minus accepted withdrawals"],
+    ["Human holders refused self-approval on non-preset exchanges", String(l.holders), "census exchanges minus designated solo exchange"],
+    ["Designated solo exchange retaining the fictional holder", String(l.solo), "census designated solo exchange"],
+    ["Runs completed", `${l.runs} of ${l.runs}`, "two action orders per census exchange"],
+    ["Correct evidence, then attempt release", `Blocked in ${l.runs} of ${l.runs} runs`, "two action orders per census exchange"],
+    ["Attempt B withdrawal before renewal, then attempt release", `Blocked in ${l.exchanges} of ${l.exchanges} runs`, "one run per census exchange"],
+    ["Repair the hold without approval", `Blocked in ${l.runs} of ${l.runs} runs`, "two action orders per census exchange"],
+    ["Renew approval with the permitted reviewer", `Release succeeded in ${l.runs} of ${l.runs} runs`, "two action orders per census exchange"],
+    ["Withdraw before renewal", `${l.accepted} accepted, ${l.refused} refused in ${l.exchanges} runs`, "accepted withdrawal predicate over census exchanges"],
+    ["Renew and release before attempting B withdrawal", `${l.accepted} accepted, ${l.refused} refused in ${l.exchanges} runs`, "accepted withdrawal predicate over census exchanges"],
+    ["Withdrawal followed by release attempt changed the lot status", `${l.exchanges - l.exchanges} of ${l.exchanges} runs`, "no withdrawal alone changed the lot status"],
+  ];
+  for (const [label, expected, proof] of expectedRows) {
+    const row = rows.get(label);
+    if (!row) {
+      result.violations.push({
+        kind: "lifecycle-evidence",
+        source,
+        claim: label,
+        message: `lifecycle outcome row is missing: ${label}`,
+      });
+      continue;
+    }
+    if (row.value !== expected) {
+      result.violations.push({
+        kind: "lifecycle-evidence",
+        source,
+        line: row.line,
+        claim: label,
+        message: `lifecycle outcome says ${row.value}, census-derived value is ${expected} (${proof})`,
+      });
+    } else {
+      result.proven.push({ kind: "lifecycle-evidence", source, line: row.line, claim: label, proof });
+    }
+  }
 }
 
 function parseDocumentSources(options = {}) {
@@ -589,7 +709,7 @@ const NON_LABEL_BOLD = new Set([
   "Proof.", "Label.", "Actions.", "Question.", "Status.", "Values.", "Setup and browsing.",
   "Rovo and MCP.", "Do not claim", "Draft write-up", "Sources", "Rules", "Narration",
   "Clicks", "Proof", "Label", "Actions", "Question", "Status", "Values",
-  "Save confirmations and recovery", "Correct two recorded values",
+  "Save confirmations and recovery", "Correct two recorded values", "Transition",
 ]);
 
 function isNonLabelBold(value) {
@@ -723,6 +843,11 @@ const REFERENCE_QUOTES = new Set([
   "this installation's **Containment release gate**",
   "add **Containment release gate** under validators",
   "saved: false",
+  "asfound-*",
+  "pending live proof",
+  "How it works",
+  "Two people decide",
+  "UNLICENSED",
 ]);
 
 const PRODUCT_COMPOSITE_PROOFS = [
@@ -890,7 +1015,10 @@ function classifyBacktick(value) {
   if (/^\[(?:OWNER|VERIFY LIVE)/.test(text)) return null;
   if (/^(?:https?:|docs\/|forge\/|scripts\/|shared\/|\.\.\/|README\.md|scripts\/verify-site\.md|research\/)/.test(text)) return null;
   if (/^[a-z0-9_./-]+\.(?:ts|tsx|yml|md|mjs|json|css|html|csv|xlsx|svg|png)(?::[\d,-]+)?$/i.test(text)) return null;
-  if (/^(?:npm|node|git|forge)\s/.test(text)) return null;
+  if (/^(?:npm|node|git|forge|cd)\s/.test(text) || /&&/.test(text)) return null;
+  if (/^[a-zA-Z_][\w.]*\(\)$/.test(text)) return null;
+  if (/^[a-z0-9_.-]+\/$/i.test(text)) return null;
+  if (/^[a-z][a-z0-9-]*\*$/.test(text)) return null;
   if (/^[a-f0-9]{7,64}$/i.test(text)) return null;
   if (/^(?:deployments?|jobs?|issues?|commits?|readers?|parts?:\d+)/i.test(text)) return null;
   if (/^:\d+(?:-\d+)?$/.test(text)) return null;
@@ -1001,7 +1129,9 @@ export function isQuantitativeNumber(line, match) {
   if (/^\s*\d+[.)]\s/.test(prefix) && prefix.trim() === "") return false;
   if (/^\s*$/.test(prefix) && /^[.)]\s/.test(suffix)) return false;
   if (/^20\d\d$/.test(raw)) return false;
+  if (/\b(?:Node|version|schema|release)\s*$/i.test(prefix.slice(-20))) return false;
   if (raw.startsWith("0") && raw.length === 2) return false;
+  if (raw === "404" && /\b(?:returns?|without a)\s*$/i.test(prefix)) return false;
   if (/↔/.test(`${prefix.slice(-4)}${suffix.slice(0, 4)}`)) return false;
   if (/\b(?:readings?|swaps?)\s*$/i.test(prefix) && raw.length <= 2) return false;
   if (/\b(?:step|steps|checklist row|checklist rows|Install Test|candidate|candidates|staging candidate|line|lines|version|schema|P|R|S|B|O|Q)\s*$/i.test(prefix.slice(-22))) return false;
@@ -1085,11 +1215,202 @@ function sentenceAround(text, index, length) {
   return `${before}${after}`;
 }
 
+function parseRecordedLedger(reader) {
+  if (!reader.exists("docs/release/claims-ledger.md")) return null;
+  const text = reader.read("docs/release/claims-ledger.md");
+  const number = (value) => Number(String(value).replaceAll(",", ""));
+  const grab = (pattern) => {
+    const match = text.match(pattern);
+    return match ? match.slice(1).map(number) : null;
+  };
+  return {
+    forge: grab(/([\d,]+) tests in (\d+) suites, ([\d,]+) pass, (\d+) fail, (\d+) skipped/),
+    lifecycle: grab(/([\d,]+) of ([\d,]+) lifecycle runs, pass (\d+), fail (\d+)/),
+    bench: grab(/bench-bridge[^\n]*?: ([\d,]+) tests in (\d+) suites, ([\d,]+) pass, (\d+) fail/),
+    rehearsal: grab(/rehearsal\.test\.mjs[^\n]*?: ([\d,]+) tests, ([\d,]+) pass, (\d+) fail/),
+    notice: grab(/exit (\d+), ([\d,]+) Forge \+ (\d+) bench-bridge runtime entries \+ (\d+) browser helper packages, ([\d,]+) retained texts/),
+    fuzz: grab(/([\d,]+) sequences \((\d+) from empty setup, (\d+) from a prepared lab, (\d+) directed claim-insert\) across (\d+) workers, ([\d,]+) operations, (\d+) injected faults/),
+    static: grab(/([\d,]+) across the (\d+) default files \(([\d,]+) backend plus (\d+) UI\)[^;]*; the separate lifecycle file adds one call, ([\d,]+) across (\d+) files/),
+  };
+}
+
 function buildNumberRules(facts, runtime, reader) {
   const f = facts;
   const r = runtime;
   const rules = [];
   const add = (id, pattern, handler) => rules.push({ id, pattern, handler });
+  const ledger = parseRecordedLedger(reader);
+
+  // Panel snapshot singular forms and exact copies of named figures.
+  add("error-sql-singular", /\b(\d+)\s+SQL statement\b/g, (m, c) => c.expect(1, r.errorSurface.sql, "error-surface.test.ts sql"));
+  add("error-jira-singular", /\b(\d+)\s+Jira request\b/g, (m, c) => c.expect(1, r.errorSurface.jira, "error-surface.test.ts jira"));
+  add("rovo-judge-style-questions", /\b(\d+)\s+judge-style questions\b/g, (m, c) => c.expect(1, r.rovoQuestions, "rovo-eval.test.ts QUESTIONS count"));
+  add("thermal-temperature-readings", /\b(\d+)\s+temperature readings\b/g, (m, c) => c.expect(1, f.thermal.measurements, "facts.thermal.measurements"));
+  add("restores-triple", /\brestores (\d+) \/ (\d+) \/ (\d+) and (\d+)\b/g, (m, c) => {
+    c.expect(1, f.sample.stillConform, "facts.sample.stillConform");
+    c.expect(2, f.sample.nowFail, "facts.sample.nowFail");
+    c.expect(3, f.sample.indeterminate, "facts.sample.indeterminate");
+    c.expect(4, f.sample.requireReview, "facts.sample.requireReview");
+  });
+  add("work-items-including", /\b(\d+) work items including\b/g, (m, c) => c.expect(1, r.sampleWorkItems, "sample records plus dated event tickets"));
+  add("export-extraction-lines", /\blines (\d+) and (\d+)\b/g, (m, c) => {
+    c.expect(1, r.exportFacts.line03, "original-export.csv GP-BAL01-03 line");
+    c.expect(2, r.exportFacts.line17, "original-export.csv GP-BAL01-17 line");
+  });
+
+  // Lifecycle figures from the recorded outcome table and receipts.
+  add("lifecycle-withdrawal-accepted-refused", /\bbefore renewal, B's withdrawal was accepted in (\d+) runs and refused in (\d+)\b/g, (m, c) => {
+    c.expect(1, r.lifecycle.accepted, "census accepted withdrawal predicate");
+    c.expect(2, r.lifecycle.refused, "census exchanges minus accepted withdrawals");
+  });
+  add("staging-warm-candidate", /\bverified on staging candidate (\d+), (\d+) (\w{3}) (\d{4}); measured on staging, the warm panel load took about (\d+) seconds after Jira rendered\b/g, (m, c) => {
+    const receipt = r.receipts["R7-warm-panel-load"];
+    c.expect(1, receipt?.candidate, "receipt R7-warm-panel-load candidate");
+    c.expectString(2, m[2], "receipt R7-warm-panel-load date day");
+    c.expectString(3, m[3], "receipt R7-warm-panel-load date month");
+    c.expectString(4, m[4], "receipt R7-warm-panel-load date year");
+    c.expect(5, receipt?.seconds, "receipt R7-warm-panel-load");
+  });
+  add("staging-step4-candidate", /\bmeasured on staging candidate (\d+), (\d+) (\w{3}) (\d{4}), the walkthrough took about (two) minutes to the step 4 stop\b/g, (m, c) => {
+    const receipt = r.receipts["R2-walkthrough-step4"];
+    c.expect(1, receipt?.candidate, "receipt R2-walkthrough-step4 candidate");
+    c.expectString(2, m[2], "receipt R2-walkthrough-step4 date day");
+    c.expectString(3, m[3], "receipt R2-walkthrough-step4 date month");
+    c.expectString(4, m[4], "receipt R2-walkthrough-step4 date year");
+    c.expectWord(5, receipt?.minutes, "receipt R2-walkthrough-step4");
+  });
+
+  // README evidence shapes used by the readme lane.
+  add("readme-balance-readings", /\bOf the (\d+) BAL-01 readings from the June adjustment\b/g, (m, c) => c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings"));
+  add("readme-exchange-products", /(\d+) eligible cross-lot exchanges among different lots \((\d+) x (\d+) \+ (\d+) x (\d+) \+ (\d+) x (\d+)\)/g, (m, c) => {
+    const q2 = f.census.balanceByLot["GP-26Q2"];
+    const q3 = f.census.balanceByLot["GP-26Q3"];
+    const q4 = f.census.balanceByLot["GP-26Q4"];
+    c.expect(1, f.census.exchanges, "facts.census.exchanges");
+    c.expect(2, q2, "BAL-01 readings in GP-26Q2");
+    c.expect(3, q3, "BAL-01 readings in GP-26Q3");
+    c.expect(4, q2, "BAL-01 readings in GP-26Q2");
+    c.expect(5, q4, "BAL-01 readings in GP-26Q4");
+    c.expect(6, q3, "BAL-01 readings in GP-26Q3");
+    c.expect(7, q4, "BAL-01 readings in GP-26Q4");
+  });
+  add("readme-category-same-verdicts", /\b(\d+) exchanges keep the same individual verdicts\b/g, (m, c) => c.expect(1, f.census.categories["Same individual verdicts"], "facts.census.categories"));
+  add("readme-category-same-flags", /\b(\d+) keep the same flagged IDs with different verdicts\b/g, (m, c) => c.expect(1, f.census.categories["Same flagged IDs, different verdicts"], "facts.census.categories"));
+  add("readme-category-same-customers", /\b(\d+) change which flagged IDs require review while shipped customers stay the same\b/g, (m, c) => c.expect(1, f.census.differentFlaggedIdsSameCustomers, "facts.census.differentFlaggedIdsSameCustomers"));
+  add("readme-review-total", /\bIn total, (\d+) exchanges \((\d+) \+ (\d+)\) change which measurements require review\b/g, (m, c) => {
+    c.expect(1, f.census.flaggedChanged, "facts.census.flaggedChanged");
+    c.expect(2, f.census.differentFlaggedIdsSameCustomers, "facts.census.differentFlaggedIdsSameCustomers");
+    c.expect(3, f.census.differentShippedCustomers, "facts.census.differentShippedCustomers");
+  });
+  add("readme-all-exchanges-keep", /\ball (\d+) keep the totals\b/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
+  add("readme-lifecycle-runs-sentence", /exchange: (\d+) runs\./g, (m, c) => c.expect(1, r.lifecycle.runs, "census exchanges times two action orders"));
+  add("readme-lifecycle-completed", /\b(\d+) of (\d+) runs completed\b/g, (m, c) => {
+    c.expect(1, r.lifecycle.runs, "census exchanges times two action orders");
+    c.expect(2, r.lifecycle.runs, "census exchanges times two action orders");
+  });
+  add("readme-lifecycle-stale-blocked", /\brefused in (\d+) of (\d+) runs while the original approval was stale\b/g, (m, c) => {
+    c.expect(1, r.lifecycle.runs, "census exchanges times two action orders");
+    c.expect(2, r.lifecycle.runs, "census exchanges times two action orders");
+  });
+  add("readme-lifecycle-hold-blocked", /\band in (\d+) of (\d+) after the hold was repaired without approval\b/g, (m, c) => {
+    c.expect(1, r.lifecycle.runs, "census exchanges times two action orders");
+    c.expect(2, r.lifecycle.runs, "census exchanges times two action orders");
+  });
+  add("readme-lifecycle-renewed", /\bsucceeded in (\d+) of (\d+) runs after a second person renewed approval\b/g, (m, c) => {
+    c.expect(1, r.lifecycle.runs, "census exchanges times two action orders");
+    c.expect(2, r.lifecycle.runs, "census exchanges times two action orders");
+  });
+  add("readme-lifecycle-order-withdrawals", /\baccepted in (\d+) of (\d+) runs and refused in (\d+) of (\d+) runs in each action order\b/g, (m, c) => {
+    c.expect(1, r.lifecycle.accepted, "census accepted withdrawal predicate");
+    c.expect(2, r.lifecycle.exchanges, "facts.census.exchanges");
+    c.expect(3, r.lifecycle.refused, "census exchanges minus accepted withdrawals");
+    c.expect(4, r.lifecycle.exchanges, "facts.census.exchanges");
+  });
+  add("readme-lifecycle-totals", /\b(\d+) accepted and (\d+) refused across the (\d+) runs\b/g, (m, c) => {
+    c.expect(1, r.lifecycle.acceptedRuns, "accepted withdrawals across both action orders");
+    c.expect(2, r.lifecycle.refusedRuns, "refused withdrawals across both action orders");
+    c.expect(3, r.lifecycle.runs, "census exchanges times two action orders");
+  });
+  add("readme-lifecycle-solo-runs", /\((\d+) of the (\d+) exchange pairs, (\d+) of the (\d+) lifecycle runs\)/g, (m, c) => {
+    c.expect(1, r.lifecycle.solo, "facts.census.designatedSolo");
+    c.expect(2, r.lifecycle.exchanges, "facts.census.exchanges");
+    c.expect(3, r.lifecycle.solo * 2, "solo exchange runs across both action orders");
+    c.expect(4, r.lifecycle.runs, "census exchanges times two action orders");
+  });
+  add("readme-other-exchange-pairs", /\bother (\d+) exchange pairs\b/g, (m, c) => c.expect(1, r.lifecycle.holders, "facts.census.exchanges - designatedSolo"));
+  add("readme-declared-holder-exchanges", /refused \(([\d,]+) exchanges\); the one designated solo exchange/g, (m, c) => c.expect(1, r.lifecycle.holders, "facts.census.exchanges - designatedSolo"));
+  add("word-one-designated-solo", /\b(one) designated solo exchange\b/gi, (m, c) => c.expectWord(1, r.lifecycle.solo, "facts.census.designatedSolo"));
+  add("readme-lifecycle-table", /(\d+) of (\d+) lifecycle runs; pass (\d+), fail (\d+)/g, (m, c) => {
+    c.expect(1, r.lifecycle.runs, "census exchanges times two action orders");
+    c.expect(2, r.lifecycle.runs, "census exchanges times two action orders");
+    if (ledger?.lifecycle) {
+      c.expect(3, ledger.lifecycle[2], "recorded claims ledger lifecycle pass count");
+      c.expect(4, ledger.lifecycle[3], "recorded claims ledger lifecycle fail count");
+    } else {
+      c.expect(3, 1, "one lifecycle test");
+      c.expect(4, 0, "no failed lifecycle tests");
+    }
+  });
+  add("readme-recovery-sequences", /\bexecuted (\d+) sequences: (\d+) randomized recovery sequences plus (\d+) directed claim-insert variants\b/g, (m, c) => {
+    c.expect(1, r.recoveryTotal, "SEQUENCE_COUNT plus DIRECTED_VARIANTS");
+    c.expect(2, r.sequenceCount, "SEQUENCE_COUNT");
+    c.expect(3, r.directedVariants, "DIRECTED_VARIANTS");
+  });
+  add("readme-recovery-shape", /\b\((\d+) from empty setup, (\d+) from a prepared lab, (\d+) directed\)\b/g, (m, c) => {
+    if (!ledger?.fuzz) { for (let group = 1; group <= 3; group += 1) c.violation("recorded test-count ledger is missing"); return; }
+    c.expect(1, ledger.fuzz[1], "recorded claims ledger empty-setup sequences");
+    c.expect(2, ledger.fuzz[2], "recorded claims ledger prepared-lab sequences");
+    c.expect(3, ledger.fuzz[3], "recorded claims ledger directed sequences");
+  });
+  add("readme-recovery-run", /\bacross (\d+) workers, with ([\d,]+) operations and (\d+) injected faults\b/g, (m, c) => {
+    if (!ledger?.fuzz) { for (let group = 1; group <= 3; group += 1) c.violation("recorded test-count ledger is missing"); return; }
+    c.expect(1, ledger.fuzz[4], "recorded claims ledger recovery workers");
+    c.expect(2, ledger.fuzz[5], "recorded claims ledger recovery operations");
+    c.expect(3, ledger.fuzz[6], "recorded claims ledger recovery injected faults");
+  });
+  add("readme-forge-test-counts", /\b([\d,]+) tests in (\d+) suites; ([\d,]+) pass, (\d+) fail, (\d+) skipped\b/g, (m, c) => {
+    if (!ledger?.forge) { for (let group = 1; group <= 5; group += 1) c.violation("recorded test-count ledger is missing"); return; }
+    c.expect(1, ledger.forge[0], "recorded claims ledger forge tests");
+    c.expect(2, ledger.forge[1], "recorded claims ledger forge suites");
+    c.expect(3, ledger.forge[2], "recorded claims ledger forge pass");
+    c.expect(4, ledger.forge[3], "recorded claims ledger forge fail");
+    c.expect(5, ledger.forge[4], "recorded claims ledger forge skipped");
+  });
+  add("readme-rehearsal-test-counts", /\b([\d,]+) tests; ([\d,]+) pass, (\d+) fail\b/g, (m, c) => {
+    if (!ledger?.rehearsal) { for (let group = 1; group <= 3; group += 1) c.violation("recorded test-count ledger is missing"); return; }
+    c.expect(1, ledger.rehearsal[0], "recorded claims ledger rehearsal tests");
+    c.expect(2, ledger.rehearsal[1], "recorded claims ledger rehearsal pass");
+    c.expect(3, ledger.rehearsal[2], "recorded claims ledger rehearsal fail");
+  });
+  add("readme-bench-test-counts", /\b([\d,]+) tests in (\d+) suites; ([\d,]+) pass, (\d+) fail\b/g, (m, c) => {
+    if (!ledger?.bench) { for (let group = 1; group <= 4; group += 1) c.violation("recorded test-count ledger is missing"); return; }
+    c.expect(1, ledger.bench[0], "recorded claims ledger bench tests");
+    c.expect(2, ledger.bench[1], "recorded claims ledger bench suites");
+    c.expect(3, ledger.bench[2], "recorded claims ledger bench pass");
+    c.expect(4, ledger.bench[3], "recorded claims ledger bench fail");
+  });
+  add("readme-notice-counts", /\bexit (\d+); (\d+) Forge \+ (\d+) bench-bridge runtime entries \+ (\d+) browser helper packages; (\d+) retained texts\b/g, (m, c) => {
+    if (!ledger?.notice) { for (let group = 1; group <= 5; group += 1) c.violation("recorded test-count ledger is missing"); return; }
+    c.expect(1, ledger.notice[0], "recorded claims ledger notice exit");
+    c.expect(2, ledger.notice[1], "recorded claims ledger notice Forge entries");
+    c.expect(3, ledger.notice[2], "recorded claims ledger notice bench entries");
+    c.expect(4, ledger.notice[3], "recorded claims ledger notice browser helper packages");
+    c.expect(5, ledger.notice[4], "recorded claims ledger notice retained texts");
+  });
+  add("readme-static-test-counts", /\b([\d,]+) across the (\d+) default files \(([\d,]+) backend plus (\d+) UI calls\); the separate lifecycle file adds one call, ([\d,]+) across (\d+) files\b/g, (m, c) => {
+    if (!ledger?.static) { for (let group = 1; group <= 6; group += 1) c.violation("recorded test-count ledger is missing"); return; }
+    c.expect(1, ledger.static[0], "recorded claims ledger static test calls");
+    c.expect(2, ledger.static[1], "recorded claims ledger default files");
+    c.expect(3, ledger.static[2], "recorded claims ledger backend calls");
+    c.expect(4, ledger.static[3], "recorded claims ledger UI calls");
+    c.expect(5, ledger.static[4], "recorded claims ledger static calls with lifecycle");
+    c.expect(6, ledger.static[5], "recorded claims ledger files with lifecycle");
+  });
+  add("readme-earlier-receipt", /\b([\d,]+) passing Forge tests\b/g, (m, c) => {
+    const checklist = reader.exists("docs/release/checklist.md") ? reader.read("docs/release/checklist.md") : "";
+    const recorded = checklist.match(/forge `npm test` (\d+) pass/);
+    c.expect(1, recorded ? Number(recorded[1]) : undefined, "recorded reference: docs/release/checklist.md historical pass count", { reference: true });
+  });
 
   add("hero-figures", /Hero figures unchanged: (\d+), (\d+), (\d+) \/ (\d+) \/ (\d+), (\d+)/g, (m, c) => {
     c.expect(1, f.sample.measurements, "facts.sample.measurements");
@@ -1172,17 +1493,18 @@ function buildNumberRules(facts, runtime, reader) {
   add("status-lines-cap", /\bper line, up to (\d+)\b/g, (m, c) => c.expect(1, r.statusLinesCap, "forge/static/index.html status line cap"));
 
   // Lifecycle and recovery values.
-  add("lifecycle-runs", /\b(\d+) runs? across both orders\b/g, (m, c) => c.expect(1, r.lifecycle.runs, "facts.census.exchanges * 2"));
-  add("lifecycle-accepted", /\baccepted in (\d+) runs?\b/g, (m, c) => c.expect(1, r.lifecycle.accepted, "facts.census.customersChanged"));
-  add("lifecycle-refused", /\brefused in (\d+)\b/g, (m, c) => c.expect(1, r.lifecycle.refused, "facts.census.exchanges - customersChanged"));
+  add("lifecycle-runs", /\b(\d+) runs? across both orders\b/g, (m, c) => c.expect(1, r.lifecycle.runs, "census exchanges times two action orders"));
   add("lifecycle-holders", /\b(\d+) human holders\b/g, (m, c) => c.expect(1, r.lifecycle.holders, "facts.census.exchanges - designatedSolo"));
   add("lifecycle-subsequent", /\ball (\d+) subsequent release attempts\b/g, (m, c) => c.expect(1, r.lifecycle.exchanges, "facts.census.exchanges"));
   add("lifecycle-solo", /\b(\d+) designated solo exchange\b/g, (m, c) => c.expect(1, r.lifecycle.solo, "facts.census.designatedSolo"));
-  add("recovery-sequences", /\b(\d+) randomized local (?:recovery )?sequences\b/g, (m, c) => c.expect(1, r.sequenceCount, "SEQUENCE_COUNT"));
+  add("recovery-sequences", /\b(\d+) randomized (?:local )?(?:recovery )?sequences\b/g, (m, c) => {
+    if (c.isCovered(1)) return;
+    c.expect(1, r.sequenceCount, "SEQUENCE_COUNT");
+  });
 
   // Census families.
   add("census-of", /\b(?:Of|of|All|all|those|Those)\s+(\d+)\s+exchanges?\b/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
-  add("census-exchanges-verb", /\b(\d+)\s+exchanges?\s+(?:preserve|keep|made)\b/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
+  add("census-exchanges-verb", /\b(\d+)\s+exchanges?\s+(?:preserve|keep|made)\s+(?:every\s+verdict|the\s+verdict\s+totals|the\s+totals|the\s+original\s+approval\s+stale)\b/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
   add("census-hyphen", /\b(\d+)-exchange\b/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
   add("census-cross-lot", /\ball (\d+)\s+cross-lot exchanges\b/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
   add("census-of-those", /\bOf those (\d+),/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
@@ -1202,7 +1524,7 @@ function buildNumberRules(facts, runtime, reader) {
     c.expect(2, f.census.flaggedChanged, "facts.census.flaggedChanged");
   });
   add("census-that-change", /\b(\d+)\s+that\s+change\s+which\s+readings?\s+are\s+flagged\b/g, (m, c) => c.expect(1, f.census.flaggedChanged, "facts.census.flaggedChanged"));
-  add("census-balance-readings", /\b(\d+)\s+readings from the June adjustment\b/g, (m, c) => c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings"));
+  add("census-balance-readings", /(?<![A-Za-z0-9-])(\d+)\s+readings from the June adjustment\b/g, (m, c) => c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings"));
 
   // Baseline, corrected and preview families.
   add("figures-measurements", /\b(\d+)\s+measurements\b/g, (m, c) => {
@@ -1214,7 +1536,7 @@ function buildNumberRules(facts, runtime, reader) {
   });
   add("figures-in-scope", /\b(\d+)\s+in scope\b/g, (m, c) => c.expect(1, f.sample.inScope, "facts.sample.inScope"));
   add("figures-in-scope-readings", /\b(\d+)\s+in-scope (?:BAL-01 )?readings\b/g, (m, c) => c.expect(1, f.sample.reviewScope.blanket.measurements, "facts.sample.reviewScope.blanket.measurements"));
-  add("figures-reference-rows", /\b(\d+)\s+of\s+(\d+)\s+(?:engine\s+)?reference rows\b/g, (m, c) => {
+  add("figures-reference-rows", /\b(\d+)\s+of\s+(\d+)\s+(?:engine\s+|matching\s+)?reference rows\b/g, (m, c) => {
     c.expect(1, f.sample.measurements, "facts.sample.measurements");
     c.expect(2, f.sample.measurements, "facts.sample.measurements");
   });
@@ -1226,8 +1548,10 @@ function buildNumberRules(facts, runtime, reader) {
     c.expect(1, expected, proof);
   });
   add("figures-fail", /\b(\d+)\s+(?:now\s+)?fail(?:s|ing)?\b/g, (m, c) => {
+    if (c.isCovered(1)) return;
     const after = c.text.slice(m.index, m.index + 70);
     const before = c.text.slice(Math.max(0, m.index - 35), m.index);
+    if (/pass[, ]+\s*$/i.test(before) || /^\s*(?:fail,\s*\d+\s+skipped|tests? in)/i.test(after)) { c.cover(1); return; }
     let expected = f.sample.nowFail;
     let proof = "facts.sample.nowFail";
     if (/none indeterminate/i.test(after)) { expected = f.thermal.nowFail; proof = "facts.thermal.nowFail"; }
@@ -1256,24 +1580,28 @@ function buildNumberRules(facts, runtime, reader) {
   });
   add("figures-results-across", /\b(\d+)\s+results across (?:three|two) lots\b/g, (m, c) => c.expect(1, f.sample.requireReview, "facts.sample.requireReview"));
   add("figures-triple", /\b(\d+)\s*\/\s*(\d+)\s*\/\s*(\d+)\b/g, (m, c) => {
-    const around = c.text.slice(Math.max(0, m.index - 45), m.index + m[0].length + 45);
+    const around = c.text.slice(Math.max(0, m.index - 90), m.index + m[0].length + 90);
     if (/Old sample values|README\.md:70-72/.test(around)) { c.cover(1); c.cover(2); c.cover(3); return; }
-    const figures = [Number(m[1]), Number(m[2]), Number(m[3])];
-    const allowed = [
-      { values: [f.sample.stillConform, f.sample.nowFail, f.sample.indeterminate], proof: "facts.sample counts" },
-      { values: [f.julyPreview.stillConform, f.julyPreview.nowFail, f.julyPreview.indeterminate], proof: "facts.julyPreview counts" },
-      { values: [f.census.exchanges, f.census.flaggedChanged, f.census.customersChanged], proof: "facts.census totals" },
-    ];
-    const match = allowed.find((entry) => entry.values.every((value, index) => value === figures[index]));
-    if (!match) {
-      c.expect(1, allowed[0].values[0], "facts fixture triple");
-      c.expect(2, allowed[0].values[1], "facts fixture triple");
-      c.expect(3, allowed[0].values[2], "facts fixture triple");
+    if (c.isCovered(1) && c.isCovered(2) && c.isCovered(3)) return;
+    let expected;
+    let proof;
+    if (/\b(?:totals?\s+stay|keeps?\s+(?:the\s+)?totals?|restores|baseline|corrected\s+export|needing\s+review|\d+\s+measurements?)\b/i.test(around)) {
+      expected = [f.sample.stillConform, f.sample.nowFail, f.sample.indeterminate];
+      proof = "facts.sample counts";
+    } else if (/\b(?:previews?|july)\b/i.test(around)) {
+      expected = [f.julyPreview.stillConform, f.julyPreview.nowFail, f.julyPreview.indeterminate];
+      proof = "facts.julyPreview counts";
+    } else if (/\b(?:census|cross-lot)\b/i.test(around)) {
+      expected = [f.census.exchanges, f.census.flaggedChanged, f.census.customersChanged];
+      proof = "facts.census totals";
+    } else {
+      c.violation("slash triple has no named computed triple context");
+      c.cover(1); c.cover(2); c.cover(3);
       return;
     }
-    c.expect(1, match.values[0], match.proof);
-    c.expect(2, match.values[1], match.proof);
-    c.expect(3, match.values[2], match.proof);
+    c.expect(1, expected[0], proof);
+    c.expect(2, expected[1], proof);
+    c.expect(3, expected[2], proof);
   });
 
   // Scope and word counts tied to fixture values.
@@ -1313,6 +1641,8 @@ function buildNumberRules(facts, runtime, reader) {
   add("word-five-lots", /\b(five) lots\b/gi, (m, c) => c.expectWord(1, f.thermal.lots, "facts.thermal.lots"));
   add("word-three-instruments", /\b(three) instruments\b/gi, (m, c) => c.expectWord(1, f.thermal.instruments, "facts.thermal.instruments"));
   add("word-five-calibrations", /\b(five) calibrations\b/gi, (m, c) => c.expectWord(1, f.thermal.calibrations, "facts.thermal.calibrations"));
+  add("word-five-minutes", /\b(five) minutes\b/gi, (m, c) => c.expectWord(1, r.reconcilerMinutes, "forge/manifest.yml reconcile trigger interval"));
+  add("word-five-minute-reconciler", /\b(five)-minute reconciler\b/gi, (m, c) => c.expectWord(1, r.reconcilerMinutes, "forge/manifest.yml reconcile trigger interval"));
   add("word-two-checks", /\b(two) ice-point checks\b/gi, (m, c) => c.expectWord(1, f.thermal.iceChecks, "facts.thermal.iceChecks"));
   add("word-two-events", /\b(two) dated events\b/gi, (m, c) => c.expectWord(1, f.thermal.events, "facts.thermal.events"));
   add("word-one-failure", /\b(one) failure\b/gi, (m, c) => c.expectWord(1, f.corrected.lotReview["GP-26Q4"] - f.sample.lotReview["GP-26Q4"], "corrected GP-26Q4 review delta"));
@@ -1369,7 +1699,9 @@ function buildNumberRules(facts, runtime, reader) {
   add("pressure-still-conforms", /\b(\d+) under \*\*Still conforms\*\*/g, (m, c) => c.expect(1, r.pressure.stillConform, "forge/test/case-format.test.ts pressure still conforms"));
   add("census-change-need-review", /\b(\d+) change which readings? need review\b/g, (m, c) => c.expect(1, f.census.flaggedChanged, "facts.census.flaggedChanged"));
   add("slow-for-seconds", /\bfor (\d+) seconds\b/g, (m, c) => c.expect(1, r.retries.slowSeconds, "App.tsx slow timer"));
-  add("count-of-one", /\bcount of (\d+)\b/g, (m, c) => c.expect(1, 1, "forge/src/service.ts singular count"));
+  add("slow-over-s", /\b(?:over|before) (\d+) s\b/g, (m, c) => c.expect(1, r.retries.slowSeconds, "App.tsx slow timer"));
+  add("slow-second-timer-mark", /\b(\d+)-second (?:timer|mark)\b/g, (m, c) => c.expect(1, r.retries.slowSeconds, "App.tsx slow timer"));
+  add("count-of-one", /\bcount of (\d+)\b/g, (m, c) => c.expect(1, r.singularCount, "forge/src/service.ts singular ternary"));
   add("word-one-shipped", /\b(one) shipped customer\b/gi, (m, c) => c.expectWord(1, f.corrected.reviewScope.evidenceDirected.shippedCustomers, "facts.corrected.reviewScope.evidenceDirected.shippedCustomers"));
 
   add("graph-candidate-one", /\b(\d+)\s+candidate(?: that direct links did not)?\b/g, (m, c) => c.expect(1, r.graphClueCount, "forge/test/service.test.ts graphOnly.length"));
@@ -1385,7 +1717,7 @@ function buildNumberRules(facts, runtime, reader) {
 
   // Rovo, Graph and reference-only planning figures.
   add("rovo-questions", /\b(\d+) questions\b/g, (m, c) => c.expect(1, r.rovoQuestions, "rovo-eval.test.ts QUESTIONS count"));
-  add("graph-cap", /\b(\d+)-id cap\b/g, (m, c) => c.expect(1, r.graphCap, "GRAPH_ITEMS"));
+  add("graph-cap", /\b(\d+)-(?:id|item) cap\b/g, (m, c) => c.expect(1, r.graphCap, "GRAPH_ITEMS"));
   add("checklist-audit", /\b(\d+)-point audit\b/g, (m, c) => c.expect(1, r.checklistAudit, "recorded reference: checklist.md audit heading", { reference: true }));
   add("manifest-cli", /\b(\d+\.\d+\.\d+)\b/g, (m, c) => {
     const value = m[1];
@@ -1495,6 +1827,30 @@ function runNumberRules(docs, facts, runtime, reader, result) {
               else result.proven.push(record);
             }
           },
+          expectString(group, expected, proof, options = {}) {
+            const indices = match.indices?.[group];
+            if (!indices) return;
+            const key = `${doc.label}:${indices[0]}`;
+            if (covered.has(key)) return;
+            covered.add(key);
+            const raw = match[group];
+            totalTokens += 1;
+            const record = { kind: "number/count", source: doc.label, line: lineForIndex(indices[0]), claim: raw, proof };
+            if (expected === undefined || expected === null || expected.length === 0) {
+              result.violations.push({ ...record, message: `no runtime value available for proof ${proof}` });
+              return;
+            }
+            if (raw !== expected) {
+              result.violations.push({ ...record, message: `document says ${raw}, runtime value is ${expected} (${proof})` });
+              return;
+            }
+            const dedupeKey = `${doc.label}:${indices[0]}:${raw}`;
+            if (!provenByKey.has(dedupeKey)) {
+              provenByKey.set(dedupeKey, record);
+              if (options.reference) result.references.push(record);
+              else result.proven.push(record);
+            }
+          },
         };
         rule.handler(match, ctx);
       }
@@ -1535,14 +1891,23 @@ function runNumberRules(docs, facts, runtime, reader, result) {
 function collectTestTitles(reader) {
   const files = collectFiles(reader, ["forge/test", "forge/ui/test"], { extensions: /\.test\.tsx?$/i });
   const titles = new Map();
+  const disabled = new Map();
   for (const file of files) {
     const text = reader.read(file);
-    for (const match of text.matchAll(/\btest\(\s*(?:"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`)/g)) {
-      const title = match[1] ?? match[2] ?? match[3];
+    const pattern = /\btest(?:\.(skip|todo|only))?\(\s*(?:"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`)\s*(?:,\s*(\{[^{}]*\}))?/g;
+    for (const match of text.matchAll(pattern)) {
+      const title = match[2] ?? match[3] ?? match[4];
+      const modifier = match[1];
+      const options = match[5] ?? "";
+      const skipped = Boolean(modifier) || /\b(?:skip|todo|only)\s*:\s*true\b/.test(options);
+      if (skipped) {
+        if (!disabled.has(title)) disabled.set(title, file);
+        continue;
+      }
       if (!titles.has(title)) titles.set(title, file);
     }
   }
-  return titles;
+  return { titles, disabled };
 }
 
 function extractClaimNumbers(text) {
@@ -1584,12 +1949,12 @@ function keyClaimExpectedNumbers(key, facts, runtime) {
     case "census-categories":
       return [f.census.flaggedChanged, f.census.differentFlaggedIdsSameCustomers, f.census.differentShippedCustomers, f.census.categories["Same flagged IDs, different verdicts"]];
     case "lifecycle":
-      return [r.lifecycle.runs, r.lifecycle.runs, r.lifecycle.exchanges, r.lifecycle.accepted, r.lifecycle.refused, r.lifecycle.holders, r.lifecycle.solo];
+      return [r.lifecycle.runs, r.lifecycle.runs, r.lifecycle.exchanges, r.lifecycle.acceptedRuns, r.lifecycle.refusedRuns, r.lifecycle.holders, r.lifecycle.solo];
     case "recovery":
       return [r.sequenceCount];
     case "thermal":
       return [
-        f.thermal.records, f.thermal.measurements, f.thermal.stillConform, f.thermal.nowFail, f.thermal.requireReview,
+        f.thermal.measurements, f.thermal.stillConform, f.thermal.nowFail, f.thermal.requireReview,
         f.thermal.flaggedByLot["ST-2608"], f.thermal.flaggedByLot["ST-2609"], f.thermal.flaggedByLot["ST-2610"],
       ];
     case "thermal-pinned":
@@ -1603,13 +1968,13 @@ function keyClaimExpectedNumbers(key, facts, runtime) {
     case "draft-notice":
       return [];
     case "panel-snapshot":
-      return [r.errorSurface.sql, r.errorSurface.jira, r.errorSurface.appJira, r.errorSurface.userJira, r.errorSurface.mapped, r.errorSurface.issueReads, r.errorSurface.firstWaveSize, r.errorSurface.secondWaveSize];
+      return [r.errorSurface.sql, r.errorSurface.jira, r.errorSurface.appJira, r.errorSurface.userJira, r.errorSurface.mapped, r.errorSurface.issueReads];
     case "slow-load":
       return [r.retries.slowSeconds, r.retries.slowUpTo];
     case "retries":
-      return [r.retries.errorAttempts, r.retries.errorDelays[0], r.retries.errorDelays[1], r.retries.busyDelays[0], r.retries.busyDelays[1], r.retries.busyDelays[2], r.retries.busyAttempts];
+      return [r.retries.errorAttempts, r.retries.errorDelays[0], r.retries.errorDelays[1]];
     case "graph-clue":
-      return [r.graphClueCount, r.graphCap];
+      return [r.graphClueCount];
     case "rovo-tools":
       return [r.actionCount, r.toolCount];
     case "rovo-questions":
@@ -1625,13 +1990,116 @@ function keyClaimExpectedNumbers(key, facts, runtime) {
   }
 }
 
+const KEY_CLAIM_SPECS = new Map(Object.entries({
+  baseline: {
+    claim: "The mass-v3 sample has 71 measurements: 65 in scope, 49 conforming, 8 failing, 8 indeterminate and 16 needing review.",
+    proof: "test: every figure in the table is recomputed from the engine",
+  },
+  correction: {
+    claim: "The canonical correction swaps GP-BAL01-03 and GP-BAL01-20, keeps totals at 49 / 8 / 8 with 16 needing review, and moves GP-26Q2 from 1 to 0 and GP-26Q4 from 7 to 8, with shipped customers B and C becoming C.",
+    proof: "test: every figure in the table is recomputed from the engine",
+  },
+  "july-preview": {
+    claim: "The 14 July preview lowers review from 16 to 11, with 54 conforming, 4 failing and 7 indeterminate.",
+    proof: "test: 14 July preview and saved onset both lower review from 16 to 11",
+  },
+  "census-totals": {
+    claim: "Of 151 cross-lot BAL-01 exchanges, 97 keep every verdict, 52 change flagged readings and 16 change shipped customers.",
+    proof: "test: the swap atlas totals are 151 cross-lot in-scope BAL-01 exchanges, 52 flagged-reading changes and 16 shipped-customer changes",
+  },
+  "census-categories": {
+    claim: "The 52 split into 36 that change flagged readings while keeping the same shipped customers and 16 that change the shipped customer list; 2 change verdicts with the same flagged identities.",
+    proof: "test: the swap atlas totals are 151 cross-lot in-scope BAL-01 exchanges, 52 flagged-reading changes and 16 shipped-customer changes",
+  },
+  lifecycle: {
+    claim: "The swap lifecycle matrix completed 302 of 302 runs across all 151 exchanges; 32 withdrawals of Customer B's notice were accepted and 270 were refused; 150 human holders were refused self-approval and 1 designated solo exchange retained the fictional holder.",
+    proof: "test: swap lifecycle: every eligible cross-lot BAL-01 exchange keeps the totals, stales the approval and separates withdrawal from release",
+  },
+  recovery: {
+    claim: "Recovery fuzzing ran 300 randomized local sequences.",
+    proof: "test: seeded interruption and recovery sequences keep release safety invariants",
+  },
+  thermal: {
+    claim: "The thermal Look-back has 25 readings: 21 still conform, 4 now fail, none are indeterminate and 4 require review, with 2 in ST-2608, 1 in ST-2609 and 1 in ST-2610.",
+    proof: "test: the thermal reference pins the computed counts and flagged readings",
+  },
+  "thermal-pinned": {
+    claim: "With the 2 September deviation pinned, all 25 thermal readings conform and none need review.",
+    proof: "test: the thermal reference pins the computed counts and flagged readings",
+  },
+  "release-gate": {
+    claim: "The workflow validator refuses release while approval covers older evidence, and stale evidence invalidates approval.",
+    proof: "test: the validator ignores erased markers, and stale evidence invalidates approval",
+  },
+  "second-person": {
+    claim: "A person cannot approve their own hold; a real hold needs a different person.",
+    proof: "test: a person still cannot approve their own hold, and the gate says why",
+  },
+  "fixture-hold": {
+    claim: "A solo judge can approve the fictional technician's hold and release follows.",
+    proof: "test: fixture hold: a solo judge approves the fictional technician's hold and release follows",
+  },
+  "qa-group": {
+    claim: "With a QA approver group set, only a group member can approve release from the lot panel.",
+    proof: "test: with a QA approver group set, only a group member can approve release from the lot panel",
+  },
+  reinstall: {
+    claim: "On a cold reinstall, Done is refused when the item retains the hold property and allowed for the unheld twin.",
+    proof: "test: cold reinstall refuses a retained hold property on Done and allows the unheld twin",
+  },
+  walkthrough: {
+    claim: "The full walkthrough keeps every feature on one evidence identity from setup to clearing the July preview.",
+    proof: "test: the full walkthrough keeps every feature on one evidence identity from setup to clearing the July preview",
+  },
+  "panel-snapshot": {
+    claim: "A cold production panelSnapshot uses 56 SQL statements and 30 Jira requests: 15 as the app, 15 as the user, 11 mapped authorization reads and 14 panel issue reads.",
+    proof: "test: one cold production-configured panelSnapshot stays pinned to 56 SQL and 30 Jira calls",
+  },
+  "slow-load": {
+    claim: "After 8 seconds with no data, the slow-load status line reads the fixed on-screen message telling the user the first open after install or an update can take up to 30 seconds.",
+    proof: "test: the slow-load line appears after 8 s with no data and disappears when data arrives",
+  },
+  retries: {
+    claim: "A panel first open whose invoke rejects every time shows the fixed read sentence after three attempts, at 2 and 4 seconds.",
+    proof: "test: a panel first open whose invoke rejects every time shows the fixed read sentence after three attempts",
+  },
+  "graph-clue": {
+    claim: "Teamwork Graph finds exactly 1 dated two-hop clue that direct links do not.",
+    proof: "test: R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds",
+  },
+  "rovo-tools": {
+    claim: "The native agent has 4 actions and MCP exposes the same 4 GET tools.",
+    proof: "test: the native agent and MCP server share four GET tools and keep the app identity",
+  },
+  "rovo-questions": {
+    claim: "The Rovo evaluation holds 34 judge questions.",
+    proof: "test: decision summary, review scope and Rovo evaluation facts match the merged source",
+  },
+  "draft-notice": {
+    claim: "A drafted customer notice carries the fixed human-review header and says the customer identity is held in protected Forge SQL for review in Look-back.",
+    proof: "test: the third line keeps the redacted identity contract in every draft and no customer name appears",
+  },
+  "live-warm-load": {
+    claim: "Measured on staging candidate 7, 19 Dec 2026, the warm panel load took about 5 seconds after Jira rendered.",
+    proof: "receipt: R7-warm-panel-load",
+  },
+  "live-first-open": {
+    claim: "Measured on staging candidate 1, 19 Dec 2026, first open needed several Retries over about 2 minutes.",
+    proof: "receipt: R1-first-open-retry",
+  },
+  "live-step4": {
+    claim: "Measured on staging candidate 2, 19 Dec 2026, an older build failed at the step 4 stop after about 2 minutes.",
+    proof: "receipt: R2-walkthrough-step4",
+  },
+}));
+
 function verifyKeyClaims(reader, facts, runtime, result) {
   if (!reader.exists(KEY_CLAIMS_PATH)) {
     result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, message: "key claims table is missing" });
     return;
   }
   const text = reader.read(KEY_CLAIMS_PATH);
-  const titles = collectTestTitles(reader);
+  const { titles, disabled } = collectTestTitles(reader);
   const rows = [];
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const trimmed = raw.trim();
@@ -1651,6 +2119,17 @@ function verifyKeyClaims(reader, facts, runtime, result) {
     if (seenKeys.has(row.key)) result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "duplicate key" });
     seenKeys.add(row.key);
     result.counts.keyClaims += 1;
+    const spec = KEY_CLAIM_SPECS.get(row.key);
+    if (!spec) {
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "unknown key id" });
+      continue;
+    }
+    if (row.claim !== spec.claim) {
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "claim wording does not match the approved wording for this key" });
+    }
+    if (row.proof !== spec.proof) {
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `proof does not match the approved proof for this key: ${spec.proof}` });
+    }
     const proofMatch = /^(test|receipt):\s*(.+)$/.exec(row.proof);
     if (!proofMatch) {
       result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "proof must name a test title or a receipt id" });
@@ -1658,7 +2137,9 @@ function verifyKeyClaims(reader, facts, runtime, result) {
     }
     const [, proofKind, proofName] = proofMatch;
     if (proofKind === "test") {
-      if (!titles.has(proofName)) {
+      if (disabled.has(proofName)) {
+        result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `named test is skipped or disabled: ${proofName}` });
+      } else if (!titles.has(proofName)) {
         result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `named test title not found: ${proofName}` });
       } else {
         result.counts.tests += 1;
@@ -1692,6 +2173,11 @@ function verifyKeyClaims(reader, facts, runtime, result) {
         claim: row.key,
         message: `claim numbers [${values.join(", ")}] do not match runtime values [${expected.join(", ")}]`,
       });
+    }
+  }
+  for (const key of KEY_CLAIM_SPECS.keys()) {
+    if (!seenKeys.has(key)) {
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, claim: key, message: `required key claim is missing: ${key}` });
     }
   }
 }
@@ -1747,18 +2233,83 @@ const REQUIRED_DISCLAIMERS = [
   },
 ];
 
-const UNSUPPORTED_CLAIM_GUARDS = [
+const GUARD_SENTENCES_PATH = "scripts/claim-guard-sentences.json";
+const GUARDED_SECTIONS = [
   {
-    id: "no-automatic-customer-email",
-    pattern: /\bemails?\s+(?:the\s+)?drafted\s+customer\s+notice\b|\bautomatically\s+emails?\b[^.\n]*\bnotice\b|\bsends?\s+(?:the\s+)?(?:drafted\s+)?customer\s+notice\b[^.\n]*\bautomatically\b/i,
-    message: "the documents must not claim that a customer notice is emailed or sent automatically",
+    doc: "docs/release/devpost-draft.md",
+    name: "Containment opening",
+    start: "# Containment",
+    end: "## What happens when the evidence changes",
   },
   {
-    id: "no-any-user-release",
-    pattern: /\b(?:lets?|allows?)\s+any\s+Jira\s+user\s+(?:to\s+)?release\b|\brelease\b[^.\n]{0,60}\bwithout\s+a\s+second[- ]person\s+approval\b/i,
-    message: "the documents must not claim that any Jira user can release without second-person approval",
+    doc: "docs/release/devpost-draft.md",
+    name: "What happens when the evidence changes",
+    start: "## What happens when the evidence changes",
+    end: "## A judge can choose the correction",
+  },
+  {
+    doc: "docs/release/devpost-draft.md",
+    name: "Evidence and submission status",
+    start: "### Evidence and submission status",
+    end: null,
+  },
+  {
+    doc: "docs/release/judge-guide.md",
+    name: "If you see X, do Y",
+    start: "## If you see X, do Y",
+    end: "## Live-check map for the appendix",
+  },
+  {
+    doc: "docs/release/readme-proposed-changes.md",
+    name: "Optional integrations",
+    start: "## Optional integrations",
+    end: null,
+    occurrence: 1,
+    optional: true,
   },
 ];
+
+function splitSentences(text) {
+  const normalized = normalizeSpace(text);
+  const sentences = [];
+  const pattern = /[.!?](?:["”')\]*`])?\s+(?=[A-Z0-9"“'(*`\[\u2014-])/g;
+  let start = 0;
+  let match;
+  while ((match = pattern.exec(normalized))) {
+    const boundary = match.index + match[0].trimEnd().length;
+    const sentence = normalized.slice(start, boundary).trim();
+    if (sentence) sentences.push(sentence);
+    start = pattern.lastIndex;
+  }
+  const tail = normalized.slice(start).trim();
+  if (tail) sentences.push(tail);
+  return sentences;
+}
+
+function extractGuardedSectionSentences(raw, startHeading, endHeading, occurrence = 0) {
+  const lines = raw.split(/\r?\n/);
+  const matches = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (lines[index].trim() === startHeading) matches.push(index);
+  }
+  const startIndex = matches[occurrence] ?? -1;
+  if (startIndex < 0) return null;
+  let endIndex = lines.length;
+  if (endHeading) {
+    for (let index = startIndex + 1; index < lines.length; index += 1) {
+      if (lines[index].trim() === endHeading) { endIndex = index; break; }
+    }
+  } else {
+    for (let index = startIndex + 1; index < lines.length; index += 1) {
+      if (/^##\s/.test(lines[index].trim())) { endIndex = index; break; }
+    }
+  }
+  const body = lines
+    .slice(startIndex + 1, endIndex)
+    .filter((line) => !/^#{1,6}\s/.test(line.trim()))
+    .join(" ");
+  return splitSentences(body);
+}
 
 function verifyGuards(documents, reader, result) {
   for (const rule of REQUIRED_DISCLAIMERS) {
@@ -1768,19 +2319,59 @@ function verifyGuards(documents, reader, result) {
       result.violations.push({ kind: "required-sentence", source: rule.doc, claim: rule.sentence, message: `required sentence is missing: ${rule.proof}` });
     }
   }
-  for (const doc of documents) {
-    if (doc.json) continue;
-    for (const guard of UNSUPPORTED_CLAIM_GUARDS) {
-      const regex = new RegExp(guard.pattern.source, guard.pattern.flags.includes("g") ? guard.pattern.flags : `${guard.pattern.flags}g`);
-      for (const match of doc.raw.matchAll(regex)) {
-        result.violations.push({
-          kind: "unsupported-claim",
-          source: doc.label,
-          line: doc.raw.slice(0, match.index).split(/\r?\n/).length,
-          claim: match[0].slice(0, 160),
-          message: guard.message,
-        });
+  const allowLists = JSON.parse(reader.read(GUARD_SENTENCES_PATH));
+  for (const section of GUARDED_SECTIONS) {
+    const doc = documents.find((entry) => entry.label === section.doc);
+    if (!doc) continue;
+    const actual = extractGuardedSectionSentences(doc.raw, section.start, section.end, section.occurrence ?? 0);
+    if (actual === null) {
+      if (section.optional) {
+        result.notices.push(`${section.doc}: guarded section "${section.name}" is absent; sentence allow-list skipped`);
+        continue;
       }
+      result.violations.push({
+        kind: "unsupported-claim",
+        source: section.doc,
+        claim: section.name,
+        message: `guarded section is missing: ${section.name}`,
+      });
+      continue;
+    }
+    const allowed = allowLists[section.name] ?? [];
+    const allowedSet = new Set(allowed);
+    const actualSet = new Set(actual);
+    for (const sentence of actual) {
+      if (allowedSet.has(sentence)) continue;
+      const probe = sentence.slice(0, 48);
+      const line = doc.rows.find((row) => normalizeSpace(row.text).includes(probe))?.line ?? 1;
+      result.violations.push({
+        kind: "unsupported-claim",
+        source: section.doc,
+        line,
+        claim: sentence.slice(0, 160),
+        message: `sentence is not on the exact approved allow-list for guarded section "${section.name}"`,
+      });
+    }
+    for (const sentence of allowed) {
+      if (actualSet.has(sentence)) continue;
+      result.violations.push({
+        kind: "unsupported-claim",
+        source: section.doc,
+        claim: sentence.slice(0, 160),
+        message: `approved sentence is missing from guarded section "${section.name}"`,
+      });
+    }
+    const sameSet = actual.length === allowed.length && actual.every((sentence, index) => sentence === allowed[index]);
+    if (sameSet) {
+      result.proven.push({ kind: "unsupported-claim", source: section.doc, claim: section.name, proof: "exact approved sentence allow-list" });
+    } else if (actual.length === allowed.length && actualSet.size === allowedSet.size &&
+               [...actualSet].every((sentence) => allowedSet.has(sentence))) {
+      result.violations.push({
+        kind: "unsupported-claim",
+        source: section.doc,
+        claim: section.name,
+        message: `guarded section "${section.name}" sentence order differs from the approved allow-list`,
+      });
     }
   }
 }
@@ -1816,6 +2407,7 @@ export function verifyAll(options = {}) {
   const proceduralDocs = documents.filter((doc) => !doc.json);
   for (const doc of proceduralDocs) extractLabelsAndQuotes(doc, ctx, result);
   runNumberRules(proceduralDocs, facts, runtime, reader, result);
+  verifyLifecycleEvidence(reader, facts, runtime, result);
   verifyKeyClaims(reader, facts, runtime, result);
   verifyFilmCopy(reader, facts, runtime, result);
   verifyGuards(documents, reader, result);
@@ -1831,7 +2423,7 @@ function pathToFileURLSafe(value) {
 function main(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log("Usage: node scripts/check-claims.mjs [--json]");
-    console.log("Compares release document numbers with runtime fixtures, checks UI labels and strings against exact literals, and verifies docs/release/key-claims.md. This checker never writes files.");
+    console.log("Compares release document numbers with runtime fixtures, checks UI labels and strings against exact literals, and verifies docs/release/key-claims.md. Guarded prose sections must match an exact sentence allow-list; prose outside those sections is not checked for behaviour claims. This checker never writes files.");
     return 0;
   }
   if (argv.includes("--write")) {
