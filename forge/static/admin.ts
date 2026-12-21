@@ -635,8 +635,8 @@ async function load(preserve = false, recoverFreshSpace = false): Promise<void> 
   if (project.value && issueType.options.length <= 1) {
     const savedSpace = !!next.settings && next.settings.projectId === project.value;
     const message = `No work-item types are available to you in the ${savedSpace ? "saved" : "selected"} space. Retry or choose another space.`;
-    status.textContent = message;
     errorText.textContent = message;
+    status.textContent = "";
     retry.textContent = "Retry";
     retryAction = () => action(async () => {
       const selected = next.settings && next.settings.projectId === project.value
@@ -905,7 +905,9 @@ run.addEventListener("click", () => {
     try {
       result = await request("runLookBack");
     } catch (error: unknown) {
-      failure = error;
+      failure = error instanceof PlatformReplyError
+        ? new Error("Forge did not confirm the sample look-back. Choose Retry to run it again.")
+        : error;
     }
     try {
       await load(true);
@@ -935,7 +937,10 @@ run.addEventListener("click", () => {
     output.textContent = `${result.counts["still conforms"]} still conform; ${result.counts["now fails"]} now fail; ${result.counts.indeterminate} indeterminate. Policy: ${result.policy}. Evidence hash: ${result.hash}.`;
     output.hidden = false;
     status.textContent = "Sample look-back saved.";
-  }, "Running sample look-back…");
+  }, "Running sample look-back…", () => {
+    const output = element("look-back");
+    return output.hidden ? retry : output;
+  });
 });
 openInvestigation.addEventListener("click", () => {
   const projectKey = investigationProject();
