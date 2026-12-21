@@ -124,7 +124,7 @@ Exact control labels come from `forge/ui/src/CaseImport.tsx`, `forge/ui/src/Pane
    - heading "Look-back: G3-MTE-DMM";
    - "1 result needs review. Shipped to G3 end item population (illustrative label) (lot G3-END-ITEM-LOT).";
    - "Failed 19 Apr 2008 · as-found -2.81 ± 0.789 mV · k = 2";
-   - "1 measurements, 1 in scope." and "Saved policy, Step change:" with one indeterminate result;
+   - "1 measurements", with 1 result in scope, and "Saved policy, Step change:" with one indeterminate result;
    - the uncertainty advisory note (U′ larger than the guard band, TUR below 4:1);
    - "All three models agree on 1 of 1 result." Switching the **Explore onset** radio to **Gradual** or **Unknown timing** leaves the result indeterminate.
    - Select the result row `G3-UUT-TEST-2007-04-15` to see its arithmetic details: Recorded v 4.81 mV, Measurement U 2.33 mV, Specification -10 to 8 mV, Agreed rule "Guard band 2.33 mV", and the onset table (Step change, Gradual, Unknown timing) with Correction −b, Corrected v − b, U′, Coverage interval and Model verdict. Under Step change the correction is 2.81 mV (bias -2.81 mV shown as the recorded as-found), corrected value 7.62 mV, U′ about 2.46 mV, coverage interval about 5.16 mV to 10.08 mV, model verdict indeterminate. The acceptance limits are -7.67 to 5.67 mV and the failure limits are -12.33 to 10.33 mV.
