@@ -54,6 +54,15 @@ export class MemorySql implements SqlAdapter {
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }> {
     this.calls.push({ statement, parameters: [...parameters] });
+    if (/\bLIMIT \?/i.test(statement))
+      throw new ForgeSQLAPIError(
+        { status: 400, statusText: "Bad Request" },
+        {
+          code: "SQL_EXECUTION_ERROR",
+          message: "Incorrect arguments to LIMIT",
+          context: { debug: { code: "ER_WRONG_ARGUMENTS", errno: 1210, sqlState: "HY000" } },
+        },
+      );
     if (statement === "SELECT name FROM __migrations")
       return { rows: [...this.migrations].map((name) => ({ name })) };
     if (!/^\s*(SELECT|INSERT|UPDATE|DELETE)\b/i.test(statement))
