@@ -2488,6 +2488,7 @@ async function drain(
   await world.reconcile();
   if (checkIdempotent) {
     const commentsAfterFirst = countComments(world);
+    await world.rawDb.saveReconcileStamp(SITE, null);
     await world.reconcile();
     const commentsAfterSecond = countComments(world);
     assert.equal(
@@ -3334,6 +3335,7 @@ if (
       );
       assert.equal(world.state.evidencePosts.length, 1, "exactly one evidence POST was sent");
       const commentsAfterFirst = failureIssue()._comments.length;
+      await world.rawDb.saveReconcileStamp(SITE, null);
       await world.reconcile();
       assert.equal(
         failureIssue()._comments.length,

@@ -140,6 +140,8 @@ export function createPrivacyHandler(dependencies: {
       }
       return { reported, erased };
     }
+    if (now() >= deadline || !(await database.privacyWorkPending(site, now())))
+      return { reported, erased };
     const owner = randomUUID();
     if (now() >= deadline || !(await database.acquireLease(site, "sample", owner, 30)))
       return { reported, erased };

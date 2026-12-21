@@ -55,6 +55,7 @@ export class MemorySql implements SqlAdapter {
   now = 1_800_000_000;
   claim?: () => Promise<boolean>;
   private claimed = false;
+  statements = 0;
 
   constructor(contract: ContractRecorder = new ContractRecorder()) {
     this.contract = contract;
@@ -65,6 +66,7 @@ export class MemorySql implements SqlAdapter {
     migrations: readonly SqlMigration[],
     proceed: () => boolean,
   ): Promise<number> {
+    this.statements += 1;
     if (!this.claimed && this.claim) {
       this.claimed = true;
       if (!(await this.claim())) return migrations.length;
@@ -97,6 +99,7 @@ export class MemorySql implements SqlAdapter {
     statement: string,
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }> {
+    this.statements += 1;
     const violation = this.contract.sql(statement);
     if (violation)
       throw forgeSqlBoundError(violation.message.endsWith("OFFSET") ? "OFFSET" : "LIMIT");
@@ -1117,6 +1120,8 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
     projectKey,
     startStatus,
     db,
+    sql,
+    appJira,
     state,
     reconcile,
     loseNextNoticeAck: () => {

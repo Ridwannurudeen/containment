@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { build as buildUi } from "vite";
+import { stampBuild } from "./build-stamp.mjs";
 
 const directory = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 process.chdir(directory);
@@ -36,6 +37,7 @@ for (const name of ["engine", "units", "sample-lab"]) {
     `Generated shared ${name} is stale`,
   );
 }
+const buildStamp = await stampBuild(directory);
 await mkdir("static/build", { recursive: true });
 await buildUi({ configFile: "ui/vite.config.ts" });
 const adminBuild = {
@@ -136,5 +138,5 @@ await bundler.bundle({
   ],
 });
 console.log(
-  `Custom UI built; shared source hashes match generated artifacts; @forge/bundler ${cliRequire("@forge/bundler/package.json").version} compiled the generated backend and shared engine.`,
+  `Custom UI built; shared source hashes match generated artifacts; @forge/bundler ${cliRequire("@forge/bundler/package.json").version} compiled the generated backend and shared engine; build stamp ${buildStamp}.`,
 );
