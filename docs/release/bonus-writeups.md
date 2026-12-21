@@ -85,7 +85,7 @@ Containment exposes the same five read-only tools through Atlassian MCP with the
 
 The strongest version of this entry is not the tool list. It is the refusal: an external agent using Atlassian's separate Jira MCP server tries to release held lot GP-26Q4, and Jira refuses because the Containment validator finds no current second-person approval [6]. The MCP tools tell the agent why. [VERIFY LIVE] (checklist row 27)
 
-[OWNER: link a public skill.md for third-party agents, if you publish one. The repository's `docs/SKILL.md` describes an older internal integration contract and needs rewriting against the four shipped tool schemas before it is public.]
+[OWNER: link a public skill.md for third-party agents, if you publish one. The repository's `docs/SKILL.md` describes an older internal integration contract and needs rewriting against the five shipped tool schemas before it is public.]
 
 ### Inclusion gate
 

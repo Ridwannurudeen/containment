@@ -41,7 +41,7 @@ All results below are offline evidence from the named sources, except the dated 
 
 ### Seen live on staging
 
-On 19 Dec 2026 (staging candidate 3) the live Jira validator refused the stale approval, released after renewed approval, and Teamwork Graph returned 1 onset candidate that direct links did not. These staging receipts are recorded in `docs/release/judge-guide.md` under "Staging evidence (19 and 20 Dec 2026)". Re-verification on the judged build is pending. A staging receipt is not proof on the judged build.
+On 19 Dec 2026 (staging candidate 3) the live Jira validator refused the stale approval, released after renewed approval, and Teamwork Graph returned 1 onset candidate that direct links did not. These staging receipts are recorded in `docs/release/judge-guide.md` under "Staging evidence (19 and 20 Dec 2026)". On 21 Dec 2026 (candidates 16 and 17, `S1` to `S5` in `docs/release/live-receipts.md`), approval, swap import, stale-approval revert, repair, renewal and Done stuck after reload were observed. Re-verification on the judged build is pending. A staging receipt is not proof on the judged build.
 
 ### Live receipts on the judged build
 
@@ -94,6 +94,9 @@ Of the 23 BAL-01 readings from the June adjustment, there are 151 eligible cross
 | `node --test scripts/judge-rehearsal/rehearsal.test.mjs` | 56 tests; 56 pass, 0 fail | Measured on 21 December 2026 with `node --test scripts/judge-rehearsal/rehearsal.test.mjs`; `docs/release/claims-ledger.md` |
 | `bench-bridge`: `npm test` | 20 tests in 4 suites; 20 pass, 0 fail | Measured on 21 December 2026 with `cd bench-bridge && npm test`; `docs/release/claims-ledger.md` |
 | `node scripts/check-notice.mjs` | exit 0; 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages; 84 retained texts | Measured on 21 December 2026 with `node scripts/check-notice.mjs`; `docs/release/claims-ledger.md` |
+| `node scripts/check-claims.mjs` | 0 violations | Checks every number, label and quote in the release documents against the source |
+| `node scripts/check-submission.mjs` | 0 errors | Checks the submission documents in draft mode |
+| `node scripts/repin-ledger.mjs --check` | exit 0 | Checks that every claims ledger citation still points at the quoted source |
 
 Parameterized suites expand the static test declarations to the runtime counts above. `forge` runs 29 suites on the judging path.
 
@@ -161,8 +164,8 @@ Draft policy and terms text is kept in `docs/privacy-policy-draft.md` and `docs/
 | `forge/` | Native Forge app: `forge/manifest.yml`, backend source in `forge/src/`, Custom UI in `forge/ui/`, static admin page in `forge/static/`, Rovo prompt in `forge/agent/`, skill in `forge/skills/asfound-lookback-review/`, and tests in `forge/test/` and `forge/ui/test/`. |
 | `shared/` | Deterministic engine (`shared/engine.ts`), sample labs and fixtures. |
 | `bench-bridge/` | Optional local serial reader and signing tool. |
-| `scripts/` | Offline checks (`check-notice.mjs`, `check-submission.mjs`), judge rehearsal (`judge-rehearsal/`), impact verifier (`impact-verifier/`) and submission facts. |
-| `docs/` | Sample numbers (`docs/numbers.md`), validation evidence (`docs/validation/`), and release and judge documents (`docs/release/`). |
+| `scripts/` | Offline checks (`check-notice.mjs`, `check-submission.mjs`, `check-claims.mjs`, `repin-ledger.mjs`), judge rehearsal (`judge-rehearsal/`), impact verifier (`impact-verifier/`) and submission facts. |
+| `docs/` | Sample numbers (`docs/numbers.md`), validation evidence (`docs/validation/`, including `industries.md`, `nasa-case.md` and `impact-measure.md`), and release and judge documents (`docs/release/`). |
 | `remote/` | Archived historical source, excluded from the judged release and its gates. |
 | `NOTICE` | Third-party licence and notice texts. |
 
