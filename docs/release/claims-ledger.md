@@ -50,18 +50,18 @@ Source documents:
 | 16 to 11 (54 / 4 / 7) on the 14 July preview | `Preview onset (UTC), docs/numbers.md:26, 35-39`; `forge/test/numbers.test.ts` test "every figure in the table is recomputed from the engine"; `forge/test/submission-truth.test.ts` test "14 July preview and saved onset both lower review from 16 to 11" | Matches |
 | 71 measurements, 65 in scope, 49 / 8 / 8, 16 review | `Measurements | 71, docs/numbers.md:33-39`; `forge/test/numbers.test.ts` test "every figure in the table is recomputed from the engine" | Matches |
 | 22 work items in a fresh mass-v3 sample | `22 sample items (18 records and 4 events), docs/w10-second-run.md:22` ("22 sample items (18 records and 4 events)"); `EV-0714-TAG, shared/sample-lab.ts:284-300`; `forge/test/service.test.ts` test "R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds" | Matches |
-| Test counts recorded in release docs | `Spreadsheet oracle (offline asset), docs/release/checklist.md:19` records "forge `npm test` 1441 pass" on 17 Dec 2026 at lane head `039d27b`. That is a historical receipt, not the current count. Measured on 21 December 2026 at commit `29ec0cc` with the in-repo commands: see "Measured test counts" below | Historical entry only; do not present 1441 as current |
+| Test counts recorded in release docs | `Spreadsheet oracle (offline asset), docs/release/checklist.md:19` records "forge `npm test` 1441 pass" on 17 Dec 2026 at lane head `039d27b`. That is a historical receipt, not the current count. Measured on 21 December 2026 at commit `0599d84` with the in-repo commands: see "Measured test counts" below | Historical entry only; do not present 1441 as current |
 
-### Measured test counts at commit `29ec0cc`
+### Measured test counts at commit `0599d84`
 
-Measured on 21 December 2026 at commit `29ec0cc` with the in-repo commands below. The applied README records these counts and the runs include the 302-run lifecycle matrix.
+Measured on 21 December 2026 at commit `0599d84` with the in-repo commands below. The applied README records these counts and the runs include the 302-run lifecycle matrix.
 
-- `forge`: measured with `cd forge && npm test` after `npm run build`: 2,981 tests in 29 suites, 2,981 pass, 0 fail, 0 skipped. Recovery fuzz diagnostic measured in the same run: 305 sequences (38 from empty setup, 262 from a prepared lab, 5 directed claim-insert) across 4 workers, 2,248 operations, 505 injected faults.
+- `forge`: measured with `cd forge && npm test` after `npm run build`: 2,986 tests in 29 suites, 2,986 pass, 0 fail, 0 skipped. Recovery fuzz diagnostic measured in the same run: 305 sequences (38 from empty setup, 262 from a prepared lab, 5 directed claim-insert) across 4 workers, 2,248 operations, 505 injected faults.
 - `forge`: measured with `cd forge && npm run test:lifecycle`: 302 of 302 lifecycle runs, pass 1, fail 0.
 - `bench-bridge`: measured with `cd bench-bridge && npm test`: 20 tests in 4 suites, 20 pass, 0 fail.
-- `node --test scripts/judge-rehearsal/rehearsal.test.mjs`: measured at commit `29ec0cc`: 56 tests, 56 pass, 0 fail.
-- `node scripts/check-notice.mjs`: measured at commit `29ec0cc`: exit 0, 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages, 84 retained texts.
-- `node scripts/check-submission.mjs`: measured at commit `29ec0cc`: 44 files, 0 errors, 57 warnings, 1 quoted finding suppressed; 0 findings in this ledger.
+- `node --test scripts/judge-rehearsal/rehearsal.test.mjs`: measured at commit `0599d84`: 56 tests, 56 pass, 0 fail.
+- `node scripts/check-notice.mjs`: measured at commit `0599d84`: exit 0, 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages, 84 retained texts.
+- `node scripts/check-submission.mjs`: measured at commit `0599d84`: 44 files, 0 errors, 57 warnings, 1 quoted finding suppressed; 0 findings in this ledger.
 - Static `test()` and `it()` calls counted by TypeScript AST on tracked source files at commit `0cb23f1` on 20 December 2026: 1,748 across the 79 default files (1,244 backend plus 504 UI); the separate lifecycle file adds one call, 1,749 across 80 files. This count is pinned to `0cb23f1`; later commits add calls. Parameterized suites expand to the higher runtime counts measured above.
 
 ### Editorial corrections for other lanes
