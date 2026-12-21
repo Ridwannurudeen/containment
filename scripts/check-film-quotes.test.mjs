@@ -117,11 +117,11 @@ test("a stale line citation and a stale document line reference are rejected", (
 });
 
 test("[LIVE] markers must map to a live-proof row or a live receipt row", () => {
-  const unknown = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("**[LIVE]** L2.", "**[LIVE]** L99.")) });
+  const unknown = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("**[LIVE]** L7 and", "**[LIVE]** L99 and")) });
   assert.equal(unknown.ok, false);
   assert.ok(onlyViolations(unknown, "live-marker").some((violation) => /no live-proof requirements row/.test(violation.message)));
 
-  const dropped = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("**[LIVE]** L2.", "Confirmed live. L2.")) });
+  const dropped = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("**[LIVE]** L7 and", "Confirmed live. L7 and")) });
   assert.equal(dropped.ok, false);
   assert.ok(onlyViolations(dropped, "live-marker").some((violation) => /has no live receipt row/.test(violation.message)));
 
@@ -158,7 +158,7 @@ test("an on-screen quote on a line that also mentions narration is still checked
 
 test("a UI label rename is not kept green by the Rovo prompt or skills text", () => {
   const overlays = new Map();
-  for (const file of ["forge/ui/src/Panel.tsx", "forge/ui/src/walkthrough-state.ts", "forge/static/index.html", "forge/src/actions.ts"]) {
+  for (const file of ["forge/ui/src/Panel.tsx", "forge/ui/src/walkthrough-state.ts", "forge/static/index.html", "forge/src/actions.ts", "forge/src/containment.ts"]) {
     const original = read(file);
     assert.ok(original.includes("Approve release"), `${file} mentions Approve release`);
     overlays.set(file, original.replaceAll("Approve release", "Approve and release"));
