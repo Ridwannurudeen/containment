@@ -77,11 +77,11 @@ Of the 23 BAL-01 readings from the June adjustment, there are 151 eligible cross
 
 | Check | Result | Date and source |
 | --- | --- | --- |
-| `forge`: `npm test` | 2,617 tests in 28 suites; 2,617 pass, 0 fail, 0 skipped | Measured on 21 December 2026 at commit `ab4d6bf` with `cd forge && npm test` after `npm run build`; `docs/release/claims-ledger.md` |
-| `forge`: `npm run test:lifecycle` | 302 of 302 lifecycle runs; pass 1, fail 0 | Measured on 21 December 2026 at commit `ab4d6bf` with `cd forge && npm run test:lifecycle`; `docs/release/claims-ledger.md` |
-| `node --test scripts/judge-rehearsal/rehearsal.test.mjs` | 55 tests; 55 pass, 0 fail | Measured on 21 December 2026 at commit `ab4d6bf` with `node --test scripts/judge-rehearsal/rehearsal.test.mjs`; `docs/release/claims-ledger.md` |
-| `bench-bridge`: `npm test` | 20 tests in 4 suites; 20 pass, 0 fail | Measured on 21 December 2026 at commit `ab4d6bf` with `cd bench-bridge && npm test`; `docs/release/claims-ledger.md` |
-| `node scripts/check-notice.mjs` | exit 0; 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages; 84 retained texts | Measured on 21 December 2026 at commit `ab4d6bf` with `node scripts/check-notice.mjs`; `docs/release/claims-ledger.md` |
+| `forge`: `npm test` | 2,627 tests in 28 suites; 2,627 pass, 0 fail, 0 skipped | Measured on 21 December 2026 at commit `dd0a87d` with `cd forge && npm test` after `npm run build`; `docs/release/claims-ledger.md` |
+| `forge`: `npm run test:lifecycle` | 302 of 302 lifecycle runs; pass 1, fail 0 | Measured on 21 December 2026 at commit `dd0a87d` with `cd forge && npm run test:lifecycle`; `docs/release/claims-ledger.md` |
+| `node --test scripts/judge-rehearsal/rehearsal.test.mjs` | 55 tests; 55 pass, 0 fail | Measured on 21 December 2026 at commit `dd0a87d` with `node --test scripts/judge-rehearsal/rehearsal.test.mjs`; `docs/release/claims-ledger.md` |
+| `bench-bridge`: `npm test` | 20 tests in 4 suites; 20 pass, 0 fail | Measured on 21 December 2026 at commit `dd0a87d` with `cd bench-bridge && npm test`; `docs/release/claims-ledger.md` |
+| `node scripts/check-notice.mjs` | exit 0; 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages; 84 retained texts | Measured on 21 December 2026 at commit `dd0a87d` with `node scripts/check-notice.mjs`; `docs/release/claims-ledger.md` |
 
 Counted on 20 December 2026 at commit `0cb23f1`, the static `test()` and `it()` call count under `forge/test` and `forge/ui/test` is 1,748 across the 79 default files (1,244 backend plus 504 UI calls); the separate lifecycle file adds one call, 1,749 across 80 files. Parameterized suites expand to the runtime counts above. The release checklist records an earlier receipt of 1,441 passing Forge tests dated 17 December 2026 at lane head `039d27b`; that is a historical count, not the current one.
 

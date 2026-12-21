@@ -704,7 +704,7 @@ describe("submission-truth facts match the engine and sample", () => {
     for (const truth of [
       "302 of 302 runs completed",
       "305 sequences",
-      "2,617 tests in 28 suites",
+      "2,627 tests in 28 suites",
       "`docs/release/judge-guide-final.md`",
       "pending live proof",
     ]) {
