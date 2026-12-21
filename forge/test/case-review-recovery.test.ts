@@ -251,7 +251,7 @@ test("IE-08 the validator exposes fixed typed guidance for the Jira adapter", as
   assert.deepEqual([stale.allowed, stale.context, unavailable.allowed, unavailable.context],
     [false, "review-stale", false, "review-unavailable"]);
   assert.match(stale.reason!, /use its current review, or choose Create Jira review if none exists/);
-  assert.match(unavailable.reason!, /retry.*recover/i);
+  assert.match(unavailable.reason!, /Retry, or open the saved case in Lab and use the Jira review action shown there/);
   for (const { reason, context } of [stale, unavailable]) {
     assert.equal(reason, caseReviewRefusalMessage(context));
     assert.doesNotMatch(reason!, /second-person|Harbor|PRS-|[0-9a-f]{64}/i);
