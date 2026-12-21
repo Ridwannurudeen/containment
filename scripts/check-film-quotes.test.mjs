@@ -1,0 +1,145 @@
+// Offline tests for the film quote, pin and live-marker guard.
+// Run with: node --test scripts/check-film-quotes.test.mjs
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { verifyFilmQuotes } from "./check-film-quotes.mjs";
+
+const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (relativePath) => readFileSync(path.resolve(repositoryRoot, relativePath), "utf8");
+
+const DEMO = "docs/release/demo-script.md";
+const SHOTS = "docs/release/shot-list.md";
+const RECORDING = "docs/release/recording-sequence.md";
+const CHECKLIST = "docs/release/judge-guide-final-owner-checklist.md";
+const COPY = "../film-kit/copy.json";
+
+function overlay(file, mutate) {
+  const original = read(file);
+  const changed = mutate(original);
+  assert.notEqual(changed, original, `the overlay must change ${file}`);
+  return new Map([[file, changed]]);
+}
+
+function onlyViolations(result, kind) {
+  return result.violations.filter((violation) => violation.kind === kind);
+}
+
+test("film documents and film-kit copy pass the quote, pin, citation and live-marker guard at this head", () => {
+  const result = verifyFilmQuotes();
+  assert.deepEqual(
+    result.violations,
+    [],
+    result.violations.map((violation) => `${violation.source}:${violation.line ?? ""} ${violation.kind}: ${violation.claim ?? ""} ${violation.message}`).join("\n"),
+  );
+  assert.equal(result.ok, true);
+  assert.ok(result.counts.labels > 90, "bold control labels are checked");
+  assert.ok(result.counts.quotes > 250, "quoted on-screen strings are checked");
+  assert.ok(result.counts.pins >= 3, "each source-pin sentence is checked");
+  assert.ok(result.counts.citations > 15, "file line citations are checked");
+  assert.ok(result.counts.liveMarkers >= 7, "[LIVE] markers are mapped");
+  assert.equal(result.counts.copyStrings > 40, true, "film-kit copy strings are indexed");
+});
+
+test("a stale bold control label is rejected", () => {
+  const result = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("**Approve release**", "**Approve and ship**")) });
+  assert.equal(result.ok, false);
+  const labels = onlyViolations(result, "label");
+  assert.equal(labels.length, 1);
+  assert.equal(labels[0].claim, "Approve and ship");
+  assert.match(labels[0].message, /bold control label/);
+});
+
+test("a stale backticked on-screen string is rejected", () => {
+  const result = verifyFilmQuotes({ overlays: overlay(RECORDING, (text) => text.replace("`Withdraw draft <KEY>`", "`Withdraw notice <KEY>`")) });
+  assert.equal(result.ok, false);
+  const quotes = onlyViolations(result, "quote");
+  assert.equal(quotes.length, 1);
+  assert.equal(quotes[0].claim, "Withdraw notice <KEY>");
+  assert.match(quotes[0].message, /no product literal, rendered template or film copy/);
+});
+
+test("a stale double-quoted on-screen string is rejected", () => {
+  const result = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace('"Saved policy, Step change:"', '"Saved policy, Drift change:"')) });
+  assert.equal(result.ok, false);
+  const quotes = onlyViolations(result, "quote");
+  assert.equal(quotes.length, 1);
+  assert.equal(quotes[0].claim, "Saved policy, Drift change:");
+});
+
+test("a film-kit copy change turns every doc quote of the old copy red", () => {
+  const copy = JSON.parse(read(COPY));
+  copy.cards.S49.line2 = "52 change which readings need review.";
+  const result = verifyFilmQuotes({ overlays: new Map([[COPY, `${JSON.stringify(copy, null, 2)}\n`]]) });
+  assert.equal(result.ok, false);
+  const quotes = onlyViolations(result, "quote");
+  assert.ok(quotes.some((violation) => violation.claim === "52 change which readings are flagged."));
+  assert.ok(quotes.some((violation) => violation.source === SHOTS));
+});
+
+test("a stale source pin is rejected and a pinned product-equivalent commit passes", () => {
+  const stale = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("`49bbf3f`", "`beac0dd`")) });
+  assert.equal(stale.ok, false);
+  const pins = onlyViolations(stale, "pin");
+  assert.equal(pins.length, 1);
+  assert.match(pins[0].message, /product source differs from HEAD/);
+
+  const missing = verifyFilmQuotes({ overlays: overlay(RECORDING, (text) => text.replace(/^.*checked against.*$/m, "- **Source pins:** labels were checked by eye before recording.")) });
+  assert.equal(missing.ok, false);
+  assert.ok(onlyViolations(missing, "pin").some((violation) => /no source pin/.test(violation.message)));
+});
+
+test("a stale line citation and a stale document line reference are rejected", () => {
+  const blank = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("`docs/release/checklist.md:110` (row 25)", "`docs/release/checklist.md:100` (row 25)")) });
+  assert.equal(blank.ok, false);
+  assert.ok(onlyViolations(blank, "citation").some((violation) => /blank line|checklist row 25/.test(violation.message)));
+
+  const wrongLine = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("`forge/test/admin-ui.test.ts:3368`", "`forge/test/admin-ui.test.ts:2910`")) });
+  assert.equal(wrongLine.ok, false);
+  assert.ok(onlyViolations(wrongLine, "citation").some((violation) => /does not contain the pinned text/.test(violation.message)));
+
+  const wrongGuide = verifyFilmQuotes({ overlays: overlay(SHOTS, (text) => text.replace("`docs/release/judge-guide.md:87`, `:93`", "`docs/release/judge-guide.md:85-86`")) });
+  assert.equal(wrongGuide.ok, false);
+  assert.ok(onlyViolations(wrongGuide, "citation").length >= 1);
+});
+
+test("[LIVE] markers must map to a live-proof row or a live receipt row", () => {
+  const unknown = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("**[LIVE]** L2.", "**[LIVE]** L99.")) });
+  assert.equal(unknown.ok, false);
+  assert.ok(onlyViolations(unknown, "live-marker").some((violation) => /no live-proof requirements row/.test(violation.message)));
+
+  const dropped = verifyFilmQuotes({ overlays: overlay(DEMO, (text) => text.replace("**[LIVE]** L2.", "Confirmed live. L2.")) });
+  assert.equal(dropped.ok, false);
+  assert.ok(onlyViolations(dropped, "live-marker").some((violation) => /has no live receipt row/.test(violation.message)));
+
+  const receipt = "| Item | Candidate | Date | Tester | Observation |\n| --- | --- | --- | --- | --- |\n| L2 | candidate 18 | 21 Dec 2026 | owner | Approval refusal seen live |\n";
+  const accepted = verifyFilmQuotes({
+    overlays: new Map([
+      ["docs/release/live-receipts.md", receipt],
+      [DEMO, read(DEMO).replace("**[LIVE]** L2.", "Confirmed live. L2.")],
+    ]),
+  });
+  assert.deepEqual(onlyViolations(accepted, "live-marker"), []);
+});
+
+test("stale film-kit check output is rejected", () => {
+  const staleLog = "SRT: 64 cues across 14 beats, last frame 6899, peak 2.308 words/s.\n\nPASS: 1525 checks. Outputs, alpha, copy/facts match, holds, SRT and README are consistent.\n";
+  const result = verifyFilmQuotes({ overlays: new Map([["../film-kit/qa/check.log", staleLog]]) });
+  assert.equal(result.ok, false);
+  const qa = onlyViolations(result, "film-qa");
+  assert.ok(qa.some((violation) => /does not record PASS: 1472 checks|does not record SRT: 62 cues/.test(violation.message) || /cues/.test(violation.message)));
+  assert.ok(qa.some((violation) => /PASS/.test(violation.message)));
+});
+
+test("the command exits 1 and lists violations on stale input, and exits 0 on the checked tree", () => {
+  const script = fileURLToPath(new URL("./check-film-quotes.mjs", import.meta.url));
+  const clean = spawnSync(process.execPath, [script], { encoding: "utf8" });
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  assert.match(clean.stdout, /Film quotes checked:/);
+  const stale = verifyFilmQuotes({ overlays: overlay(CHECKLIST, (text) => text.replace("**Open source calibration <KEY>**", "**Open source calibration <ID>**")) });
+  assert.equal(stale.ok, false);
+  assert.ok(onlyViolations(stale, "label").some((violation) => violation.source === CHECKLIST));
+});
