@@ -2,7 +2,7 @@
 
 Companion to [demo-script.md](demo-script.md). Beat numbers (B1 to B14), optional inserts (O1 to O4), fallbacks (F1 to F9) and live-proof items (L1 to L15) refer to that file. This revision applies the owner-approved film and story changes from section 6 of the approved round 2 plan and the final agreed plan amendments. Nothing is recorded, uploaded or submitted without the owner's go. Use [recording-sequence.md](recording-sequence.md) for clicks, expected text and retake points.
 
-Sources were checked against `5792c24` (integ5: integ4 with batch 1, batch 2, a11y2, filmsync, theme, coldlow, refshort, uxcopy, sqlport, sweepfix and their review fixes merged, 21 Dec 2026), which carries the lane commits named in the script (`feat-pick` `93183c0` and `a0e7796`, `esc-lot` `1359486`, `esc-cal` `d6f4b43`, `rovo-lot` `1ace0fa`, `labnav` `e8271bc`, `judge-docs` `62b25e5`, `refusal-reasons` `ca46ebb`, `90f01c2` and `b3fa976`). Re-pin every citation and label to the exact commit deployed to the judged app at pre-flight P1 before recording.
+Sources were checked against `546abe6` (integ5: integ4 with batch 1, batch 2, a11y2, filmsync, theme, coldlow, refshort, uxcopy, sqlport, sweepfix and their review fixes merged, 21 Dec 2026), which carries the lane commits named in the script (`feat-pick` `93183c0` and `a0e7796`, `esc-lot` `1359486`, `esc-cal` `d6f4b43`, `rovo-lot` `1ace0fa`, `labnav` `e8271bc`, `judge-docs` `62b25e5`, `refusal-reasons` `ca46ebb`, `90f01c2` and `b3fa976`). Re-pin every citation and label to the exact commit deployed to the judged app at pre-flight P1 before recording.
 
 ## Delivery spec
 
