@@ -131,7 +131,7 @@ test("the Lab chunk boundary shows an alert and asks for a rebuild on Retry", as
     const alert = view.getByRole("alert");
     assert.match(
       alert.textContent ?? "",
-      /The Lab page could not be loaded\. Check the connection and retry\./,
+      /The Lab view could not load\. Retry, or reload the page if it keeps failing\./,
     );
     fireEvent.click(view.getByRole("button", { name: "Retry" }));
     assert.equal(retries, 1);
@@ -153,7 +153,7 @@ test("a failed Lab chunk load shows the alert and Retry loads the Lab once the l
     const alert = await view.findByRole("alert");
     assert.match(
       alert.textContent ?? "",
-      /The Lab page could not be loaded\. Check the connection and retry\./,
+      /The Lab view could not load\. Retry, or reload the page if it keeps failing\./,
     );
     assert.equal(view.queryByRole("heading", { name: "Lab" }) === null, true);
     assert.equal(calls, 1);
@@ -166,6 +166,44 @@ test("a failed Lab chunk load shows the alert and Retry loads the Lab once the l
     );
     assert.equal(view.queryByRole("alert") === null, true);
     view.unmount();
+  });
+});
+
+test("a successful Retry moves focus to the Lab heading without scrolling", async () => {
+  let calls = 0;
+  const loadLabChunk = async () => {
+    calls += 1;
+    if (calls === 1) throw new Error("Failed to fetch dynamically imported module");
+    return await import("../src/Lab.tsx");
+  };
+  await quietly(async () => {
+    const view = render(
+      <App mode="lab" client={pendingClient()} loadLabChunk={loadLabChunk} />,
+    );
+    const retry = await view.findByRole("button", { name: "Retry" });
+    retry.focus();
+    const focusCalls: (FocusOptions | undefined)[] = [];
+    const proto = dom.window.HTMLElement.prototype as unknown as {
+      focus: (this: HTMLElement, options?: FocusOptions) => void;
+    };
+    const originalFocus = proto.focus;
+    proto.focus = function (this: HTMLElement, options?: FocusOptions) {
+      focusCalls.push(options);
+      originalFocus.call(this, options);
+    };
+    try {
+      fireEvent.click(retry);
+      const heading = await view.findByRole("heading", { name: "Lab", level: 1 });
+      assert.equal(
+        document.activeElement === heading,
+        true,
+        "focus moves to the Lab heading after Retry succeeds",
+      );
+      assert.deepEqual(focusCalls, [{ preventScroll: true }]);
+    } finally {
+      proto.focus = originalFocus;
+      view.unmount();
+    }
   });
 });
 
@@ -226,7 +264,7 @@ test("the deferred Lab chunk carries the split saving and the budget baseline is
   const budget = Number(measured[4]);
   assert.match(output, /^PASS: initial gzip total is \d+ bytes under budget\.$/m);
   const lab =
-    /^\s*(\d+) gzip\s+\d+ raw\s+static\/lookback\/assets\/Lab-[\w-]+\.js$/m.exec(
+    /^lookback deferred:\n(?:\s+\d+ gzip.*\n)*?\s*(\d+) gzip\s+\d+ raw\s+static\/lookback\/assets\/Lab-[\w-]+\.js$/m.exec(
       output,
     );
   assert.ok(
