@@ -1285,7 +1285,7 @@ export function CaseImport({
                               {hasCurrentReview
                                 ? reviewKeys.has(review) || reviewKeyStates.get(review) === CASE_REVIEW_ISSUE_MOVED
                                   ? "This earlier review attempt is a late duplicate of the current review. It stays blocked on closure. Delete this duplicate in Jira."
-                                  : "This earlier review attempt stays blocked on closure. Open the current Jira review or delete the duplicate in Jira."
+                                  : "This earlier review attempt stays blocked on closure. Use the current Jira review instead."
                                 : blockingPeer
                                   ? `This earlier review attempt stays blocked on closure. ${
                                       blockingPeer.canConfirm && reviewKeys.has(blockingPeer)
@@ -1295,7 +1295,7 @@ export function CaseImport({
                                     ? reviewKeys.has(review)
                                       ? `This earlier review attempt is the only saved review for this evidence. Confirm ${reviewKeys.get(review)} for closure.`
                                       : "This earlier review attempt is awaiting its Jira key before it can be confirmed."
-                                    : "This earlier review attempt stays blocked on closure. Open the current Jira review or delete the duplicate in Jira."}
+                                    : "This earlier review attempt stays blocked on closure."}
                             </p>
                             <div className="actions">
                               {reviewKeys.has(review) && (
@@ -1345,7 +1345,7 @@ export function CaseImport({
                                 applyReview,
                               )}
                             >
-                              Check retained Jira review
+                              Check earlier Jira review
                             </button>
                           </div>
                         )}

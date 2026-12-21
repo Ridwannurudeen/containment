@@ -86,29 +86,30 @@ export type ReleaseRefusalContext =
   | "unverifiable";
 
 const CASE_REVIEW_REFUSALS = {
-  "review-stale": "This imported case review is stale. Open the saved case in Lab, then choose Create Jira review for the replacement review.",
-  "review-unavailable": "The imported case review could not be verified. Retry the transition, or use Check Jira review in Lab to recover it.",
+  "review-stale": "This imported case review is stale. Open the saved case in Lab and use its current review, or choose Create Jira review if none exists.",
+  "review-unavailable": "The imported case review could not be verified. Retry, or open the saved case in Lab and use the Jira review action shown there.",
 } as const;
 
 export const RELEASE_APPROVAL_REQUIRED =
   "Release requirements are not verified for this lot. Check the lot panel, then use Hold, Repair hold or Approve release as shown.";
-const HUMAN_HOLD_REQUIRED =
+const HUMAN_HOLD_REQUIRED = "This evidence requires a human hold. Use Repair hold.";
+const HUMAN_HOLD_REFUSAL =
   "This evidence requires a human hold. In the lot panel, use Repair hold, then have a different person choose Approve release.";
 const AWAITING_APPROVAL_REFUSAL =
-  "No approval covers the current hold yet. Use Hold or Repair hold in the lot panel, then have a different person choose Approve release.";
+  "No current approval covers this lot. If the lot panel shows Hold or Repair hold, use it. Then a different person chooses Approve release.";
 const STALE_APPROVAL_REFUSAL =
-  "The recorded approval covers earlier evidence. In the lot panel, use Repair hold, then a different person chooses Approve release.";
+  "The recorded approval covers earlier evidence. Use Repair hold, then a different person approves, or Clear stale hold if the panel shows it.";
 const OTHER_SOURCE_REFUSAL =
-  "Another source still flags this lot without a current approved hold. Review every source in the lot panel, then use Hold or Repair hold.";
+  "Another source holds or flags this lot without current approval. Use the lot panel's Hold, Repair hold, Approve release or Clear stale hold.";
 const HOLD_MARKER_REFUSAL =
-  "This lot still carries a Jira hold marker. Reconcile it in Jira or use Hold or Repair hold in the lot panel before release.";
+  "This lot still carries a Jira hold marker. Ask a Jira administrator to check and reconcile the marker before release.";
 const SOURCE_CLEARED_REFUSAL =
   "The held source has no current failure report. Review it in the lot panel and use Clear stale hold if it no longer flags this lot.";
 
 export const NATIVE_RELEASE_REFUSAL_MESSAGES = {
   "awaiting-approval": AWAITING_APPROVAL_REFUSAL,
   "approval-stale": STALE_APPROVAL_REFUSAL,
-  "human-hold": HUMAN_HOLD_REQUIRED,
+  "human-hold": HUMAN_HOLD_REFUSAL,
   "other-source": OTHER_SOURCE_REFUSAL,
   "hold-marker": HOLD_MARKER_REFUSAL,
   "source-cleared": SOURCE_CLEARED_REFUSAL,
@@ -331,7 +332,7 @@ export const REFRESH_RELEASE_CHECK =
   "Reload Setup to confirm the current sample before checking release protection.";
 
 const refusalWithReference = (reference: string) =>
-  `${RELEASE_APPROVAL_REQUIRED} Verification reference ${reference}.`;
+  `Release requirements are not verified for this lot. Verification reference ${reference}.`;
 
 const UNCONFIRMED_RELEASE_CHECK =
   "Jira did not confirm the check outcome. Review the fictional lot's history, then reset the fictional sample before checking release again.";
@@ -2956,7 +2957,7 @@ export class ContainmentService {
       hold.by === FIXTURE_HOLDER &&
       !(await this.keepsFixtureHolder(hold, issue, snapshot, state.lotId, hold.calibrationIssueId))
     ) {
-      onStale?.(HUMAN_HOLD_REQUIRED, "human-hold");
+      onStale?.(HUMAN_HOLD_REFUSAL, "human-hold");
       return false;
     }
     const reports = lotCauseReports(snapshot, hold.calibrationIssueId);

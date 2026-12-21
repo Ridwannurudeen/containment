@@ -423,8 +423,8 @@ function SampleLab({
       </div>
       {data.settings.recordsMode === "forge-storage" && (
         <p className="muted">
-          Backup app storage is active. Only failed calibrations and lots are
-          copied to Jira.
+          Lab records are kept in app storage. Only failed calibrations and
+          lots are copied to Jira.
         </p>
       )}
       {data.records

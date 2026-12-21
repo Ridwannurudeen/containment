@@ -156,7 +156,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 - **Click path.**
   1. In `Lots and customers` click `GP-26Q4` (accessible label `Open lot GP-26Q4`) to open the Jira work item `Lot: GP-26Q4`. Expand the `Containment` panel marked `Lot`. Expect `Lot GP-26Q4` and `Held by the fictional sample technician.`
   2. Open Jira's status menu and choose the configured release transition to `Done`; confirm if Jira opens a dialog.
-  3. Hold on the refusal `No approval covers the current hold yet. Use Hold or Repair hold in the lot panel, then have a different person choose Approve release.` and the unchanged Jira status.
+  3. Hold on the refusal `No current approval covers this lot. If the lot panel shows Hold or Repair hold, use it. Then a different person chooses Approve release.` and the unchanged Jira status.
 - **On screen.** Jira `Lot: GP-26Q4`, the fictional holder line, the transition attempt, the refusal and the unchanged status. Lower third in edit: `Before approval`.
 - **Sanitize.** No account ids, no site names, no install links. Crop the Jira top bar (avatar and account menu), keep any transition actor name or avatar out of frame or blur it, no address bar or URL.
 - **Covers.** O2 only (optional; inside B5 before S14, core-relative 0:54.5, f1635; with all inserts 0:57.5 to 1:01.5, f1725 to f1844, +4.0 s, 120 frames; shifts S14 onward). No core shot id.
@@ -234,7 +234,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 - **Prerequisite state.** Corrected evidence, approval stale, draft still unsent (after R10, before R12). GP-26Q4 held on older evidence. The refusal changes nothing, so repeat until clean. Both takes are before the withdrawal.
 - **Click path (R11a, tight, for B1 cold open).**
   1. Open GP-26Q4's own `Containment` panel marked `Lot` (open `GP-26Q4` from `Lots and customers`). Hold on `The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval.` and `Release requirements are outstanding.`
-  2. Open Jira's status menu and choose the configured release transition to `Done`; confirm if a dialog opens. The refusal appears: `The recorded approval covers earlier evidence. In the lot panel, use Repair hold, then a different person chooses Approve release.` Hold on the refusal and the unchanged status.
+  2. Open Jira's status menu and choose the configured release transition to `Done`; confirm if a dialog opens. The refusal appears: `The recorded approval covers earlier evidence. Use Repair hold, then a different person approves, or Clear stale hold if the panel shows it.` Hold on the refusal and the unchanged status.
   3. Frame tight: full-frame `Lot: GP-26Q4` for S01, then cursor to the status and transition control, press, refusal appears (S02); punch-in 1.33x on the first sentence `The recorded approval covers earlier evidence.` and the unchanged status (S03).
 - **Click path (R11b, wide, one continuous take for B9).**
   1. Start on GP-26Q4's own `Containment` panel marked `Lot` showing the stale line and `Release requirements are outstanding.`

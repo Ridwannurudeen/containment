@@ -1141,7 +1141,7 @@ function nativeRefusalMessages(reader) {
     "export const RELEASE_APPROVAL_REQUIRED =",
     "\"awaiting-approval\": AWAITING_APPROVAL_REFUSAL,",
     "\"approval-stale\": STALE_APPROVAL_REFUSAL,",
-    "\"human-hold\": HUMAN_HOLD_REQUIRED,",
+    "\"human-hold\": HUMAN_HOLD_REFUSAL,",
     "\"other-source\": OTHER_SOURCE_REFUSAL,",
     "\"hold-marker\": HOLD_MARKER_REFUSAL,",
     "\"source-cleared\": SOURCE_CLEARED_REFUSAL,",
@@ -1157,7 +1157,7 @@ function nativeRefusalMessages(reader) {
   const tails = [
     "AWAITING_APPROVAL_REFUSAL",
     "STALE_APPROVAL_REFUSAL",
-    "HUMAN_HOLD_REQUIRED",
+    "HUMAN_HOLD_REFUSAL",
     "OTHER_SOURCE_REFUSAL",
     "HOLD_MARKER_REFUSAL",
     "SOURCE_CLEARED_REFUSAL",

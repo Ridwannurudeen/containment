@@ -1417,7 +1417,7 @@ test("Check searches an earlier review attempt and shows a late original with Op
   const view = render(<CaseImport client={app.client} />);
   await open(view);
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
-  const checkRetained = await view.findByRole("button", { name: "Check retained Jira review" });
+  const checkRetained = await view.findByRole("button", { name: "Check earlier Jira review" });
   fireEvent.click(checkRetained);
   await waitFor(() => assert.equal(checked, true));
   assert.deepEqual(checkPayload, {
@@ -2819,7 +2819,7 @@ test("IE-26 a stale retained row after an amendment never names a stale peer or 
   await view.findAllByText(/Jira review key:/);
   await waitFor(() => assert.ok(view.getByText(/stays blocked on closure/)));
   const note = view.getByText(/stays blocked on closure/).textContent!;
-  assert.equal(note, "This earlier review attempt stays blocked on closure. Open the current Jira review or delete the duplicate in Jira.");
+  assert.equal(note, "This earlier review attempt stays blocked on closure.");
   assert.equal(view.queryByText(/Confirm LAB-322 for closure instead/) === null, true);
   assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
 });
@@ -2945,8 +2945,8 @@ test("IE-25 after deleted-peer recovery the set-aside row does not advise deleti
   await open(view);
   fireEvent.click(view.getByRole("button", { name: "Open Pressure review" }));
   await view.findByText("LAB-321");
-  await view.findByText("This earlier review attempt stays blocked on closure. Open the current Jira review or delete the duplicate in Jira.");
-  assert.equal(view.queryByText(/Delete this duplicate in Jira/) === null, true);
+  await view.findByText("This earlier review attempt stays blocked on closure. Use the current Jira review instead.");
+  assert.equal(view.queryByText(/delete (?:this|the) duplicate/i) === null, true);
   assert.equal(view.queryByText(/late duplicate of the current review/) === null, true);
   assert.equal(view.queryAllByRole("button", { name: /^Confirm .* for closure$/ }).length, 0);
 });

@@ -177,6 +177,8 @@ test("siteFromUrl validates the site URL and returns masked parts", () => {
 // forge/src/containment.ts (RELEASE_APPROVAL_REQUIRED, the generic validator errorMessage).
 const VALIDATOR_SENTENCE =
   "Release requirements are not verified for this lot. Check the lot panel, then use Hold, Repair hold or Approve release as shown.";
+// forge/src/containment.ts (refusalWithReference, the setup probe's opening sentence).
+const SETUP_CHECK_SENTENCE = "Release requirements are not verified for this lot.";
 // forge/src/index.ts (the validator's catch path).
 const VALIDATOR_CRASH =
   "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval.";
@@ -199,10 +201,12 @@ test("classifyRefusal accepts only the validator's exact errorMessage as a valid
   assert.equal(VALIDATOR_REFUSAL, VALIDATOR_SENTENCE);
   assert.equal(VALIDATOR_ERROR, VALIDATOR_CRASH);
   assert.equal(classifyRefusal(VALIDATOR_SENTENCE), "validator");
-  // The setup probe's refusal adds " Verification reference <ref>." (containment.ts:283-284).
-  assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Verification reference 4f2a-91c.`), "validator-setup-check");
-  assert.equal(classifyRefusal(`Error: ${VALIDATOR_SENTENCE} Verification reference 4f2a-91c.`), "validator-setup-check");
-  assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Verification reference 4f2a-91c. Retry later.`), "other");
+  // The setup probe's refusal is its opening plus " Verification reference <ref>." (containment.ts).
+  assert.equal(classifyRefusal(`${SETUP_CHECK_SENTENCE} Verification reference 4f2a-91c.`), "validator-setup-check");
+  assert.equal(classifyRefusal(`Error: ${SETUP_CHECK_SENTENCE} Verification reference 4f2a-91c.`), "validator-setup-check");
+  assert.equal(classifyRefusal(`${SETUP_CHECK_SENTENCE} Verification reference 4f2a-91c. Retry later.`), "other");
+  assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Verification reference 4f2a-91c.`), "other");
+  assert.equal(classifyRefusal(SETUP_CHECK_SENTENCE), "other");
   assert.equal(classifyRefusal(`Error: ${VALIDATOR_SENTENCE}`), "validator");
   assert.equal(classifyRefusal(`  ${VALIDATOR_SENTENCE.replace(/ /g, "  ")}  `), "validator");
   assert.equal(classifyRefusal(`${VALIDATOR_SENTENCE} Retry later.`), "other");
@@ -239,7 +243,7 @@ test("VALIDATOR_REFUSAL_REASONS matches the native refusal messages in containme
   for (const [key, constant] of [
     ["awaiting-approval", "AWAITING_APPROVAL_REFUSAL"],
     ["approval-stale", "STALE_APPROVAL_REFUSAL"],
-    ["human-hold", "HUMAN_HOLD_REQUIRED"],
+    ["human-hold", "HUMAN_HOLD_REFUSAL"],
     ["other-source", "OTHER_SOURCE_REFUSAL"],
     ["hold-marker", "HOLD_MARKER_REFUSAL"],
     ["source-cleared", "SOURCE_CLEARED_REFUSAL"],
@@ -280,7 +284,7 @@ test("a one-line permission, timeout, forbidden or crash prefix is never a valid
 });
 
 test("the setup probe refusal form never passes even beside a clean validator refusal", () => {
-  const setupCheck = `${VALIDATOR_SENTENCE} Verification reference 4f2a-91c.`;
+  const setupCheck = `${SETUP_CHECK_SENTENCE} Verification reference 4f2a-91c.`;
   const alone = decideTransition({ newLines: [setupCheck], statusAfter: "To Do", releaseStatus: "Done", waitedSeconds: 6 });
   assert.equal(alone.outcome, "refused");
   assert.equal(alone.classification, "validator-setup-check");

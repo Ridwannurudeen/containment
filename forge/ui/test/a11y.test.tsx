@@ -528,8 +528,8 @@ test("stale-clear calibration rows keep only the clear action with its visible r
     "no retained disabled Approve release without a current-evidence reason",
   );
   assert.ok(
-    within(row).getByText("Open lot GP-26Q2", {
-      selector: "button",
+    within(row).getByRole("button", {
+      name: "Open lot GP-26Q2 to clear its stale hold",
     }),
   );
   assertAccessibleNames(row, "stale-clear row");

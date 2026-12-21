@@ -7239,7 +7239,7 @@ test("a fresh solo judge reverses Customer B's notice and Q4's release decision,
   const refusal = await release();
   assert.equal(refusal.result, false);
   assert.equal(refusal.errorMessage,
-    "The recorded approval covers earlier evidence. In the lot panel, use Repair hold, then a different person chooses Approve release.");
+    "The recorded approval covers earlier evidence. Use Repair hold, then a different person approves, or Clear stale hold if the panel shows it.");
   assert.equal(q4.fields.status.name, "To Do");
   const available = corrected.containment.holds.find(({ lotId }) => lotId === "GP-26Q2");
   assert.deepEqual(available && "obsoleteNotice" in available && available.obsoleteNotice, {

@@ -2996,7 +2996,7 @@ test("the Teamwork Graph probe waits for a ready sample in Jira records mode", a
 
   const storage = await fixture(true, undefined, {}, undefined, (name) =>
     name === "bootstrap" ? undefined : graphRowReply(name), undefined, { recordsMode: "forge-storage" });
-  storage.graph.reply = async () => assert.fail("Backup app storage creates no Jira links to probe.");
+  storage.graph.reply = async () => assert.fail("App storage creates no Jira links to probe.");
   assert.match(await graphSelfTest(storage)(), /^Teamwork Graph: not checked/);
   assert.equal(storage.graph.calls.length, 0);
 });

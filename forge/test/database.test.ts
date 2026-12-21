@@ -847,7 +847,7 @@ describe("W1 cold database preparation", () => {
     const held = await transition("101", "200");
     assert.deepEqual([unrelated.result, unheld.result, held.result], [true, true, false]);
     assert.equal(held.errorMessage,
-      "No approval covers the current hold yet. Use Hold or Repair hold in the lot panel, then have a different person choose Approve release.");
+      "No current approval covers this lot. If the lot panel shows Hold or Repair hold, use it. Then a different person chooses Approve release.");
 
     const readOnly = database.readOnly();
     assert.deepEqual(await readOnly.getSettings(site), configured);

@@ -5299,7 +5299,7 @@ test("the second coincident calibration can restore its own saved onset", async 
     return value;
   };
   const view = render(<App mode="panel" client={app.client} />);
-  fireEvent.click(await view.findByRole("button", { name: "Propose unpinning onset" }));
+  fireEvent.click(await view.findByRole("button", { name: "Propose restoration" }));
   sendOnsetProposal(view);
   const approve = await view.findByRole("button", { name: "Approve restoration" });
   assert.deepEqual(app.calls.find(({ name }) => name === "proposeOnset")?.payload, {

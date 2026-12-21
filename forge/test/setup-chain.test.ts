@@ -2344,7 +2344,7 @@ test("WE-05: saved-onset Lab save and reopen check Jira after the lot was releas
     assert.ok(rail, label);
     assert.match(rail.nextAction, /The saved-onset exchange is applied/, label);
     assert.match(rail.nextAction, /calibration.*check.*Jira status/i, label);
-    assert.match(rail.nextAction, /Propose unpinning onset.*Approve restoration/, label);
+    assert.match(rail.nextAction, /Propose restoration.*Approve restoration/, label);
     assert.doesNotMatch(rail.nextAction, /approve and release|release transition/i, label);
   }
 });

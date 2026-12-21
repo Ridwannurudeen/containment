@@ -260,7 +260,7 @@ function buildRenderedProofs({ facts, runtime, reader }) {
   const refusalTails = [
     "AWAITING_APPROVAL_REFUSAL",
     "STALE_APPROVAL_REFUSAL",
-    "HUMAN_HOLD_REQUIRED",
+    "HUMAN_HOLD_REFUSAL",
     "OTHER_SOURCE_REFUSAL",
     "HOLD_MARKER_REFUSAL",
     "SOURCE_CLEARED_REFUSAL",
@@ -401,7 +401,7 @@ function buildRenderedProofs({ facts, runtime, reader }) {
       ["forge/src/containment.ts", "export const RELEASE_APPROVAL_REQUIRED ="],
       ["forge/src/containment.ts", "\"awaiting-approval\": AWAITING_APPROVAL_REFUSAL,"],
       ["forge/src/containment.ts", "\"approval-stale\": STALE_APPROVAL_REFUSAL,"],
-      ["forge/src/containment.ts", "\"human-hold\": HUMAN_HOLD_REQUIRED,"],
+      ["forge/src/containment.ts", "\"human-hold\": HUMAN_HOLD_REFUSAL,"],
       ["forge/src/containment.ts", "\"other-source\": OTHER_SOURCE_REFUSAL,"],
       ["forge/src/containment.ts", "\"hold-marker\": HOLD_MARKER_REFUSAL,"],
       ["forge/src/containment.ts", "\"source-cleared\": SOURCE_CLEARED_REFUSAL,"],
