@@ -1171,7 +1171,7 @@ test("rehearsal selectors and app-text regexes match their source", async (t) =>
       ["openSourceCalibrationButton", "panel", "Open source calibration LAB-1", "Open source calibration {entry.issueKey}"],
     ],
     lab: [
-      ["heading", "lab", "Lab", "<h1>Lab</h1>"],
+      ["heading", "lab", "Lab", "<h1 ref={heading} tabIndex={-1}>Lab</h1>"],
       ["tabs", "lab", "CSV import", '["csv", "CSV import"],'],
       ["openFailedCalibrationButton", "lab", "Open LAB-1", "Open {failure.issueKey ?? failure.id}"],
       ["csvContents", "lab", "CSV contents"],
