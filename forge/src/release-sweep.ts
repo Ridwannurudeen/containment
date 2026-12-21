@@ -26,6 +26,9 @@ const RELEASE_SWEEP_SCAN_LIMIT = 100;
  */
 export const RELEASE_ENTRY_SKEW_MS = 120_000;
 
+/** A lot whose Jira entry time cannot be read is keyed by this sentinel in the sweep state. */
+const UNKNOWN_ENTRY = -1;
+
 /** Confirmed and flagged release entries are rechecked at most this often, never every pass. */
 export const CONFIRMED_RECHECK_MS = 60 * 60 * 1000;
 
@@ -144,7 +147,12 @@ export async function sweepReleasedLots(dependencies: {
     const entry = await jira.previousStatusChange(id);
     const enteredAt = entry?.at;
     if (typeof enteredAt !== "number" || !Number.isFinite(enteredAt)) {
-      await raiseReviewFlag(issue, now());
+      if (state.flagged[id]?.enteredAt === UNKNOWN_ENTRY) {
+        state.flagged[id] = { enteredAt: UNKNOWN_ENTRY, decidedAt: now() };
+        decisionsChanged = true;
+        return;
+      }
+      await raiseReviewFlag(issue, UNKNOWN_ENTRY);
       return;
     }
     if (state.confirmed[id]?.enteredAt === enteredAt) {

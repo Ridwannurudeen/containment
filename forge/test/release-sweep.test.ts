@@ -1082,6 +1082,33 @@ test("M5: a flagged lot is rechecked hourly and a new release entry after the la
   assert.equal(f.reviewComments(issue.id).length, 1);
 });
 
+test("a reviewed flag on an unreadable entry time is not re-raised", async () => {
+  const f = fixture();
+  const issue = f.issues.get(f.lot.issueId!)!;
+  f.back.push({ id: "51", name: "Reopen", to: { id: "41", name: "Held" } });
+  f.commitStatus(issue.id, "42", "Done");
+  f.faults.hideHistoryTimes = true;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Done");
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), true);
+  assert.equal(f.reviewComments(issue.id).length, 1);
+
+  // A person reviews the lot and removes the label. The hourly recheck must not add it back.
+  issue.fields.labels = issue.fields.labels.filter((label) => label !== REVIEW_LABEL);
+  ageDecision(f, "flagged", issue.id);
+  const aged = f.sweepState().flagged[issue.id]!.decidedAt;
+  const before = f.calls.length;
+  await f.reconcile({}, { cloudId: SITE });
+  assert.equal(issue.fields.status.name, "Done");
+  assert.deepEqual(writesSince(f, before), []);
+  assert.equal(issue.fields.labels.includes(REVIEW_LABEL), false);
+  assert.equal(f.reviewComments(issue.id).length, 1);
+  assert.ok(
+    f.sweepState().flagged[issue.id]!.decidedAt > aged,
+    "the recheck refreshed the decision time",
+  );
+});
+
 test("M4: the sweep returns before any read under 2 s left and caps its slice at 20 s from started", async (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   try {
