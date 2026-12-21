@@ -18,13 +18,13 @@ export const PLATFORM_LIMITS = {
     status: "live-observed",
     value: 5,
     source:
-      "Jira search/jql accepted at most 5 issue properties live (LIVEFIX-sample-create.md); forge/src/jira.ts:822-823; forge/test/setup-world.ts:715-717",
+      "Jira search/jql accepted at most 5 issue properties live (LIVEFIX-sample-create.md); forge/src/jira.ts:822-823; 49bbf3f:forge/test/setup-world.ts:715-717",
   },
   forgeSqlBoundLimit: {
     status: "live-observed",
     value: false,
     source:
-      "Production Forge SQL rejected a bound LIMIT parameter (commit de278ac); forge/test/case-review-fixture.ts:57-65; forge/src/database.ts:1121-1122,1391-1392,1853-1854,2282",
+      "Production Forge SQL rejected a bound LIMIT parameter (commit de278ac); 49bbf3f:forge/test/case-review-fixture.ts:57-65; forge/src/database.ts:1121-1122,1391-1392,1853-1854,2282",
   },
   rovoActionExtraKeys: {
     status: "live-observed",
@@ -36,7 +36,7 @@ export const PLATFORM_LIMITS = {
     status: "live-observed",
     value: true,
     source:
-      "router.navigate to the Lab project page needs projectKey (commit e8271bc; forge/ui/src/bridge.ts:82-92; forge/ui/test/bridge.test.ts:291-293)",
+      "router.navigate to the Lab project page needs projectKey (commit e8271bc; forge/ui/src/bridge.ts:82-92; forge/ui/test/bridge.test.ts:312-314)",
   },
   jiraPropertyValueBytes: {
     status: "sourced",
@@ -49,6 +49,12 @@ export const PLATFORM_LIMITS = {
     value: 32767,
     source:
       "Jira comment limit of 32767 characters: forge/src/evidence-comment.ts:47; docs/r-report.md:863,885,900",
+  },
+  jiraDescriptionChars: {
+    status: "unverified",
+    value: 32767,
+    source:
+      "No in-repo Jira source; the app bounds notice text itself at forge/src/containment.ts:914-965. Call sites: forge/src/jira.ts (notice create)",
   },
   jiraSearchPagination: {
     status: "sourced",
@@ -68,13 +74,13 @@ export const PLATFORM_LIMITS = {
   },
   resolverRequestBytes: {
     status: "sourced",
-    value: 512000,
+    value: 500000,
     source:
       "UI request payload limit of 500 KB: research/01-ground-truth.md:830,891,908",
   },
   resolverResponseBytes: {
     status: "sourced",
-    value: 5242880,
+    value: 5000000,
     source: "Frontend response limit of 5 MB: research/01-ground-truth.md:830,908",
   },
   rovoActionResponseBytes: {
@@ -95,6 +101,18 @@ export const PLATFORM_LIMITS = {
     source:
       "No in-repo source for the server label length cap. Call sites: forge/src/jira.ts:887,913,943,990,1137,1158-1159,1168,1388,1449-1453; forge/src/case-import.ts:1739,1829; forge/src/containment.ts:2031",
   },
+  jiraIssueGetProperties: {
+    status: "unverified",
+    value: "unknown",
+    source:
+      "No in-repo source for the single-issue GET properties cap. Call sites: forge/src/jira.ts:696 (nine properties), forge/src/jira.ts:1618 (variable list)",
+  },
+  jiraPagingCaps: {
+    status: "unverified",
+    value: "unknown",
+    source:
+      "No in-repo source for the server page size caps. Call sites: comments maxResults=100 at forge/src/jira.ts:1344,1496,1520; project/search maxResults=50 at forge/src/jira.ts:553; createmeta maxResults=50 at forge/src/jira.ts:656",
+  },
 } as const satisfies Record<string, LimitEntry>;
 
 export type LimitKey = keyof typeof PLATFORM_LIMITS;
@@ -108,6 +126,7 @@ export interface ContractViolation {
 const JIRA_SEARCH_PROPERTIES_MAX = PLATFORM_LIMITS.jiraSearchProperties.value;
 const JIRA_PROPERTY_BYTES_MAX = PLATFORM_LIMITS.jiraPropertyValueBytes.value;
 const JIRA_COMMENT_CHARS_MAX = PLATFORM_LIMITS.jiraCommentChars.value;
+const JIRA_DESCRIPTION_CHARS_MAX = PLATFORM_LIMITS.jiraDescriptionChars.value;
 const RESOLVER_REQUEST_BYTES_MAX = PLATFORM_LIMITS.resolverRequestBytes.value;
 const RESOLVER_RESPONSE_BYTES_MAX = PLATFORM_LIMITS.resolverResponseBytes.value;
 const RESOLVER_MS_MAX = PLATFORM_LIMITS.resolverInvocationMs.value;
@@ -132,7 +151,7 @@ function commentLength(body: unknown): number {
 }
 
 function boundSqlKeyword(statement: string): "LIMIT" | "OFFSET" | undefined {
-  if (/\bLIMIT\s+\?/i.test(statement)) return "LIMIT";
+  if (/\bLIMIT\s+(?:\?|\d+\s*,\s*\?)/i.test(statement)) return "LIMIT";
   if (/\bOFFSET\s+\?/i.test(statement)) return "OFFSET";
   return undefined;
 }
@@ -198,7 +217,7 @@ export function jiraViolation(
   }
   if (
     upper === "PUT" &&
-    /^\/rest\/api\/3\/issue\/\d+\/properties\/[^/]+$/.test(base)
+    /^\/rest\/api\/3\/issue\/[^/]+\/properties\/[^/]+$/.test(base)
   ) {
     if (propertyByteLength(body) > JIRA_PROPERTY_BYTES_MAX) {
       return {
@@ -234,10 +253,10 @@ export function jiraViolation(
     if (
       fields &&
       fields.description !== undefined &&
-      JSON.stringify(fields.description).length > JIRA_COMMENT_CHARS_MAX
+      JSON.stringify(fields.description).length > JIRA_DESCRIPTION_CHARS_MAX
     ) {
       return {
-        limit: "jiraCommentChars",
+        limit: "jiraDescriptionChars",
         status: 400,
         message: "The description exceeds Jira's 32,767-character limit.",
       };
@@ -246,7 +265,7 @@ export function jiraViolation(
   }
   if (
     (upper === "POST" || upper === "PUT") &&
-    /^\/rest\/api\/3\/issue\/\d+\/comment(?:\/\d+)?$/.test(base)
+    /^\/rest\/api\/3\/issue\/[^/]+\/comment(?:\/\d+)?$/.test(base)
   ) {
     if (commentLength(body) > JIRA_COMMENT_CHARS_MAX) {
       return {
@@ -354,7 +373,10 @@ export class ContractRecorder {
     if (method.toUpperCase() === "PUT" && /\/properties\/[^/]+$/.test(base)) {
       this.maxPropertyBytes = Math.max(this.maxPropertyBytes, propertyByteLength(body));
     }
-    if ((method === "POST" || method === "PUT") && /\/comment(?:\/\d+)?$/.test(base)) {
+    if (
+      (method.toUpperCase() === "POST" || method.toUpperCase() === "PUT") &&
+      /\/comment(?:\/\d+)?$/.test(base)
+    ) {
       this.maxCommentChars = Math.max(this.maxCommentChars, commentLength(body));
     }
     const violation = jiraViolation(method, path, body);

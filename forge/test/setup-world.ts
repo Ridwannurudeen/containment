@@ -984,11 +984,8 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
     (settings) => workflows.inspect(workflowInput(settings, runtime as never)),
     undefined,
     (site, settings, records) => containment.workflowProtection(site, settings, records),
-    async (_site, issueId) => {
-      const reply = await invokeRovo("run_lookback", { issueId });
-      if (!reply.ok)
-        throw appError(APP_ERROR_CODE, reply.error ?? "The handler returned no look-back evidence.");
-      const answer = reply.value as {
+    async (site, issueId) => {
+      const answer = (await actions("run_lookback", { issueId }, site)) as unknown as {
         issueKey?: unknown;
         report?: { results?: unknown; hash?: unknown };
       };

@@ -13,6 +13,7 @@ import {
   assertContractClean,
   assertProjectPageNavigation,
   contractRouter,
+  jiraViolation,
   rovoPayload,
 } from "./platform-contract.ts";
 import {
@@ -187,10 +188,19 @@ test("platform contract lists every proven limit with its source", () => {
     assert.equal(PLATFORM_LIMITS[key].status, "sourced");
     assert.ok(PLATFORM_LIMITS[key].source.length > 0);
   }
-  for (const key of ["jiraSearchMaxResults", "jiraLabelLength"] as const) {
+  for (const key of [
+    "jiraSearchMaxResults",
+    "jiraLabelLength",
+    "jiraDescriptionChars",
+    "jiraIssueGetProperties",
+    "jiraPagingCaps",
+  ] as const) {
     assert.equal(PLATFORM_LIMITS[key].status, "unverified");
     assert.match(PLATFORM_LIMITS[key].source, /Call sites:/);
   }
+  assert.equal(PLATFORM_LIMITS.jiraDescriptionChars.value, 32767);
+  assert.equal(PLATFORM_LIMITS.resolverRequestBytes.value, 500000);
+  assert.equal(PLATFORM_LIMITS.resolverResponseBytes.value, 5000000);
 });
 
 test("both SQL fakes reject a bound LIMIT and a bound OFFSET", async () => {
@@ -208,8 +218,88 @@ test("both SQL fakes reject a bound LIMIT and a bound OFFSET", async () => {
         error instanceof ForgeSQLAPIError &&
         /Incorrect arguments to LIMIT/.test(error.message),
     );
+    await assert.rejects(
+      () => sql.execute("SELECT 1 LIMIT 10, ?", [0]),
+      (error: unknown) =>
+        error instanceof ForgeSQLAPIError &&
+        /Incorrect arguments to LIMIT/.test(error.message),
+    );
     await assert.doesNotReject(() => sql.execute("SELECT 1 LIMIT 1", []));
+    await assert.doesNotReject(() => sql.execute("SELECT 1 LIMIT 10, 20", []));
   }
+});
+
+test("the Jira fakes refuse oversized properties and comments on an issue key path", async () => {
+  const recorder = new ContractRecorder();
+  const property = recorder.jira("PUT", "/rest/api/3/issue/LAB-1/properties/asfound", {
+    blob: "x".repeat(40000),
+  });
+  assert.equal(property?.limit, "jiraPropertyValueBytes");
+  assert.equal(property?.status, 400);
+  const comment = recorder.jira("post", "/rest/api/3/issue/LAB-1/comment", {
+    body: {
+      type: "doc",
+      version: 1,
+      content: [{ type: "paragraph", content: [{ type: "text", text: "a".repeat(40000) }] }],
+    },
+  });
+  assert.equal(comment?.limit, "jiraCommentChars");
+  assert.equal(comment?.status, 400);
+  assert.ok(recorder.maxCommentChars > 32767);
+  assert.equal(recorder.violations.length, 2);
+  const world = createWorld(WORLD_OPTIONS);
+  try {
+    const keyedProperty = await world.userTransport("/rest/api/3/issue/LAB-1/properties/asfound", {
+      method: "PUT",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ blob: "x".repeat(40000) }),
+    });
+    assert.equal(keyedProperty.status, 400);
+    const keyedComment = await world.userTransport("/rest/api/3/issue/LAB-1/comment", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        body: {
+          type: "doc",
+          version: 1,
+          content: [{ type: "paragraph", content: [{ type: "text", text: "a".repeat(40000) }] }],
+        },
+      }),
+    });
+    assert.equal(keyedComment.status, 400);
+  } finally {
+    world.close();
+  }
+});
+
+test("the description cap is its own unverified limit", () => {
+  assert.equal(PLATFORM_LIMITS.jiraDescriptionChars.status, "unverified");
+  assert.equal(PLATFORM_LIMITS.jiraDescriptionChars.value, 32767);
+  assert.match(PLATFORM_LIMITS.jiraDescriptionChars.source, /Call sites:/);
+  const oversized = jiraViolation("POST", "/rest/api/3/issue", {
+    fields: { description: "a".repeat(33000) },
+  });
+  assert.equal(oversized?.limit, "jiraDescriptionChars");
+  assert.equal(oversized?.status, 400);
+  const within = jiraViolation("POST", "/rest/api/3/issue", {
+    fields: { description: "a".repeat(100) },
+  });
+  assert.equal(within, undefined);
+});
+
+test("the contract refuses resolver payloads and replies above the decimal 500 KB and 5 MB caps", () => {
+  const boundaryRequest = new ContractRecorder();
+  boundaryRequest.resolver({ d: "x".repeat(500000 - 8) }, { ok: true }, 0);
+  assert.deepEqual(boundaryRequest.violations, []);
+  const request = new ContractRecorder();
+  request.resolver({ d: "x".repeat(500000) }, { ok: true }, 0);
+  assert.deepEqual(request.violations.map((entry) => entry.limit), ["resolverRequestBytes"]);
+  const boundaryReply = new ContractRecorder();
+  boundaryReply.resolver({}, { d: "x".repeat(5000000 - 8) }, 0);
+  assert.deepEqual(boundaryReply.violations, []);
+  const reply = new ContractRecorder();
+  reply.resolver({}, { d: "x".repeat(5000000) }, 0);
+  assert.deepEqual(reply.violations.map((entry) => entry.limit), ["resolverResponseBytes"]);
 });
 
 test("the setup-world Jira fake rejects a property value above 32768 bytes", async () => {
@@ -434,7 +524,20 @@ test("path: guided setup, Reset sample lab and a second guided setup stay inside
     assertContractClean(world.contract);
     assert.ok(world.contract.maxSearchProperties <= 5);
     assert.ok(world.contract.maxResolverRequestBytes <= PLATFORM_LIMITS.resolverRequestBytes.value);
-    assert.ok(world.contract.actionCalls >= 2, "each self-test ran the Rovo action through the live payload seam");
+  } finally {
+    world.close();
+  }
+});
+
+test("the self-test look-back probe uses the direct action path production uses", async () => {
+  const world = createWorld(WORLD_OPTIONS);
+  try {
+    await guidedSetup(world);
+    assert.equal(world.contract.actionCalls, 0, "guided self-test does not route through invokeRovo");
+    const { failure } = await recordsOf(world);
+    const run = await world.invokeRovo("run_lookback", { issueId: failure.issueId });
+    assert.equal(run.ok, true, run.error);
+    assert.equal(world.contract.actionCalls, 1);
   } finally {
     world.close();
   }
