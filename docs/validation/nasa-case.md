@@ -68,7 +68,7 @@ The fixture uses the guarded rule so that the engine has a review flag to enforc
 
 ## What the engine computes
 
-Take the saved policy as `step` (the default for a new preview and for a fresh install unless configured otherwise).
+Take the saved policy as `step` (shown as "Step change" on the Lab settings form, and the policy the test world saves). If the space is configured to `Gradual` or `Unknown timing`, the counts are still the same: one indeterminate result and the same customer review list.
 
 | Step | Engine result |
 | --- | --- |
