@@ -267,14 +267,8 @@ function useConfirmationFocus(busy: boolean, blocked: boolean) {
       const settled = state.current === 2;
       state.current = 0;
       if (!settled || blocked) return;
-      const status = document.querySelector<HTMLElement>(
-        ".notebook-feedback .status",
-      );
-      if (
-        status?.textContent &&
-        !document.querySelector(".notebook-feedback .problem")
-      )
-        status.focus();
+      const status = document.querySelector<HTMLElement>(".status");
+      if (status?.textContent) status.focus();
     }
   }, [busy, blocked]);
   return () => {
@@ -1431,7 +1425,7 @@ export function Panel({
   data,
   openIssue,
   busy = false,
-  onContainment,
+  onContainment: rawContainment,
   onOnset,
   containmentFeedback,
   loadEvidence,
@@ -1439,7 +1433,7 @@ export function Panel({
   investigation,
   attachRecord,
   impact,
-  onLotAction,
+  onLotAction: rawLotAction,
 }: {
   data: PanelData;
   openIssue(key: string): void;
@@ -1470,6 +1464,14 @@ export function Panel({
   const historyTitle = useId();
   const reasonId = useId();
   const armConfirmation = useConfirmationFocus(busy, Boolean(containmentFeedback));
+  const onContainment: typeof rawContainment = rawContainment && ((...args) => {
+    armConfirmation();
+    rawContainment(...args);
+  });
+  const onLotAction: typeof rawLotAction = rawLotAction && ((...args) => {
+    armConfirmation();
+    rawLotAction(...args);
+  });
   const historicalLots = data.containment?.historicalNoticeLots ?? [];
   const actionsBlocked = busy || Boolean(impact?.blocked);
   const onset = data.containment && onOnset ? {
@@ -1510,10 +1512,7 @@ export function Panel({
                 disabled={!onContainment}
                 aria-disabled={actionsBlocked || !onContainment}
                 onClick={() => {
-                  if (!actionsBlocked) {
-                    armConfirmation();
-                    onContainment?.("withdrawNotice", lotId, obsoleteNotice.issueId, obsoleteNotice.resumeRevision);
-                  }
+                  if (!actionsBlocked) onContainment?.("withdrawNotice", lotId, obsoleteNotice.issueId, obsoleteNotice.resumeRevision);
                 }}
               >
                 {obsoleteNotice.resumeRevision ? "Resume withdrawal for" : "Withdraw draft"} {obsoleteNotice.issueKey}
@@ -1553,11 +1552,7 @@ export function Panel({
             key={lotId}
             type="button"
             disabled={busy || !onContainment}
-            onClick={() => {
-              if (busy || !onContainment) return;
-              armConfirmation();
-              onContainment("recoverNotice", lotId);
-            }}
+            onClick={() => onContainment?.("recoverNotice", lotId)}
           >
             Resume notice for {lotId}
           </button>
@@ -1751,10 +1746,7 @@ export function Panel({
                     aria-label={`Clear stale hold from ${entry.calibrationId} on lot ${lot.lotId}`}
                     aria-disabled={busy}
                     onClick={() => {
-                      if (!busy) {
-                        armConfirmation();
-                        onLotAction!("clearStaleHold", entry.issueId);
-                      }
+                      if (!busy) onLotAction!("clearStaleHold", entry.issueId);
                     }}
                   >
                     Clear stale hold
@@ -1767,10 +1759,7 @@ export function Panel({
                         aria-label={`${entry.heldSource ? "Repair hold" : "Hold"} for ${entry.calibrationId} on lot ${lot.lotId}`}
                         aria-disabled={busy}
                         onClick={() => {
-                          if (!busy) {
-                            armConfirmation();
-                            onLotAction!("holdLot", entry.issueId);
-                          }
+                          if (!busy) onLotAction!("holdLot", entry.issueId);
                         }}
                       >
                         {entry.heldSource ? "Repair hold" : "Hold"}
@@ -1784,10 +1773,7 @@ export function Panel({
                         aria-disabled={busy || !entry.maySign}
                         aria-describedby={entry.signReason ? `${reasonId}-${entry.issueId}` : undefined}
                         onClick={() => {
-                          if (!busy && entry.maySign) {
-                            armConfirmation();
-                            onLotAction!("signRelease", entry.issueId);
-                          }
+                          if (!busy && entry.maySign) onLotAction!("signRelease", entry.issueId);
                         }}
                       >
                         Approve release
@@ -2028,10 +2014,7 @@ export function Panel({
                     disabled={!onContainment || !state}
                     aria-disabled={actionsBlocked || !onContainment || !state}
                     onClick={() => {
-                      if (!actionsBlocked) {
-                        armConfirmation();
-                        onContainment?.("holdLot", lotId);
-                      }
+                      if (!actionsBlocked) onContainment?.("holdLot", lotId);
                     }}
                   >
                     {state?.held ? "Repair hold" : "Hold"}
@@ -2043,10 +2026,7 @@ export function Panel({
                   disabled={!onContainment || !state}
                   aria-disabled={actionsBlocked || !onContainment || !state}
                   onClick={() => {
-                    if (!actionsBlocked) {
-                      armConfirmation();
-                      onContainment?.("draftNotice", lotId);
-                    }
+                    if (!actionsBlocked) onContainment?.("draftNotice", lotId);
                   }}
                 >
                   Draft notice
@@ -2065,10 +2045,8 @@ export function Panel({
                         : undefined
                     }
                     onClick={() => {
-                      if (!actionsBlocked && state.maySign) {
-                        armConfirmation();
+                      if (!actionsBlocked && state.maySign)
                         onContainment?.("signRelease", lotId);
-                      }
                     }}
                   >
                     Approve release
