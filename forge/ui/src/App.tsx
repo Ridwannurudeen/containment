@@ -82,7 +82,7 @@ export class LabChunkBoundary extends Component<
     if (!this.state.failed) return this.props.children;
     return (
       <div className="problem" role="alert">
-        <p>The Lab page could not be loaded. Check the connection and retry.</p>
+        <p>The Lab view could not load. Retry, or reload the page if it keeps failing.</p>
         <button
           type="button"
           onClick={() => {
@@ -1592,6 +1592,7 @@ export function App({
           ) : mode === "lab" ? (
             <LabChunkBoundary onRetry={() => setLabAttempt((n) => n + 1)}>
               <Lab
+                focusHeading={labAttempt > 0}
                 epoch={editorVersion}
                 data={data as LabView | undefined}
                 busy={busy || reconcilingMeasurements}
