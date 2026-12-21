@@ -10,7 +10,7 @@ Containment helps calibration and quality teams decide which results, customers 
 
 The panel's Hero walkthrough tracks the same journey from guide step 4 onward in 7 in-app steps; the steps below number the guide path from 1 to 10 and name the matching in-app step. Prerequisites in full, including the permission matrix and workflow constraints, are under Go deeper.
 
-1. **Install and open Configure.** Open the app's **Get started** link, or **Manage apps** > **Containment** > **Configure**, headed `Lab settings`. In Jira, open **Settings** (the gear), choose **Marketplace apps**, then **Take me there**. On **Connected apps**, open the **...** menu on the **Containment** row and choose **Get Started** or **Configure**.
+1. **Install and open Configure.** Open the app's **Get started** link, or **Manage apps** > **Containment** > **Configure**, headed `Lab settings`. In Jira, open Settings (the gear), choose Marketplace apps, then Take me there. On the Connected apps page, open the three-dot menu on the **Containment** row and choose Get Started or **Configure**.
 2. **Preview.** Choose **Preview the investigation**, then **Preview the correction**; both run in memory before setup.
    Optional before setup: in **Preview the correction**, open **Choose two readings**, choose a pair and select **Recalculate exchange**.
 3. **Run guided setup.** Pick the space, work-item and link types, choose **Run guided setup**: four **Done** steps; run **Self-test**.
