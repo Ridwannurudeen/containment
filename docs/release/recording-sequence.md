@@ -156,7 +156,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 - **Click path.**
   1. In `Lots and customers` click `GP-26Q4` (accessible label `Open lot GP-26Q4`) to open the Jira work item `Lot: GP-26Q4`. Expand the `Containment` panel marked `Lot`. Expect `Lot GP-26Q4` and `Held by the fictional sample technician.`
   2. Open Jira's status menu and choose the configured release transition to `Done`; confirm if Jira opens a dialog.
-  3. Hold on the refusal `Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person. No approval covers a current hold yet. Place or repair the hold if the lot panel asks, then ask a different person to approve it.` and the unchanged Jira status.
+  3. Hold on the refusal `No approval covers the current hold yet. Use Hold or Repair hold in the lot panel, then have a different person choose Approve release.` and the unchanged Jira status.
 - **On screen.** Jira `Lot: GP-26Q4`, the fictional holder line, the transition attempt, the refusal and the unchanged status. Lower third in edit: `Before approval`.
 - **Sanitize.** No account ids, no site names, no install links. Crop the Jira top bar (avatar and account menu), keep any transition actor name or avatar out of frame or blur it, no address bar or URL.
 - **Covers.** O2 only (optional; inside B5 before S14, core-relative 0:54.5, f1635; with all inserts 0:57.5 to 1:01.5, f1725 to f1844, +4.0 s, 120 frames; shifts S14 onward). No core shot id.
@@ -181,7 +181,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 - **Prerequisite state.** After R6 approval, before R8 correction. Approved original evidence; lot not released. Live only (P7): native Rovo agent `Containment look-back` appears in Rovo chat, credits are available, `app.rovo` accepted at deploy.
 - **Click path.**
   1. Start a new conversation with the agent `Containment look-back`.
-  2. Use the exact prompt `For this failed calibration, is a lot held and what does release need?` (manifest conversation starter). Append the failed calibration Jira key if Rovo needs it. Reuse this same prompt for R10 and R14.
+  2. Use the exact prompt `Which failed Calibrations can I review, and is any lot held or waiting for approval?` (manifest conversation starter). Append the failed calibration Jira key if Rovo needs it. Reuse this same prompt for R10 and R14.
   3. Wait for the reply. Expect it to describe GP-26Q4's current approval and continued unreleased status. Keep this same conversation open through R10 and R14; never merge separate conversations.
 - **On screen.** Rovo chat reply, cropped to its key sentence at 1.33x in edit. Lower third in edit: `Rovo agent: Containment look-back. State 1: original evidence`. Show what the reply actually says.
 - **Sanitize.** No account ids, no site names, no install links. Crop out the chat profile, avatar, account name and any email, crop the Jira/Rovo site header and URL, keep Chrome full screen, and hide other chat history in the sidebar.
@@ -223,7 +223,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 #### R10. Rovo state 2 (live only; same conversation)
 
 - **Prerequisite state.** Corrected evidence saved after R8, approval stale, before R13 `Repair hold`. The R7 conversation is still open. Live only.
-- **Click path.** In the same R7 conversation, send the same exact prompt `For this failed calibration, is a lot held and what does release need?` (failed calibration key appended if needed). Wait for the reply; expect unchanged totals and a stale GP-26Q4 approval. Keep the conversation open.
+- **Click path.** In the same R7 conversation, send the same exact prompt `Which failed Calibrations can I review, and is any lot held or waiting for approval?` (failed calibration key appended if needed). Wait for the reply; expect unchanged totals and a stale GP-26Q4 approval. Keep the conversation open.
 - **On screen.** Reply cropped to its key sentence. Lower third in edit: `Rovo agent: Containment look-back. State 2: corrected evidence`.
 - **Sanitize.** No account ids, no site names, no install links. Same Rovo crop: no profile, avatar, account name or email; no site header, URL or address bar.
 - **Covers.** S45 (B13, 3:09.0, f5670, 4.0 s, 120 frames).
@@ -234,11 +234,11 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 - **Prerequisite state.** Corrected evidence, approval stale, draft still unsent (after R10, before R12). GP-26Q4 held on older evidence. The refusal changes nothing, so repeat until clean. Both takes are before the withdrawal.
 - **Click path (R11a, tight, for B1 cold open).**
   1. Open GP-26Q4's own `Containment` panel marked `Lot` (open `GP-26Q4` from `Lots and customers`). Hold on `The evidence changed since the hold or approval was recorded. Review the current evidence below and use Repair hold before renewed approval.` and `Release requirements are outstanding.`
-  2. Open Jira's status menu and choose the configured release transition to `Done`; confirm if a dialog opens. The refusal appears: `Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person. The recorded approval covers earlier evidence. Use Repair hold on the current evidence, then ask a different person to approve it.` Hold on the refusal and the unchanged status.
-  3. Frame tight: full-frame `Lot: GP-26Q4` for S01, then cursor to the status and transition control, press, refusal appears (S02); punch-in 1.33x on the first sentence `Release requirements are outstanding.` and the unchanged status (S03).
+  2. Open Jira's status menu and choose the configured release transition to `Done`; confirm if a dialog opens. The refusal appears: `The recorded approval covers earlier evidence. In the lot panel, use Repair hold, then a different person chooses Approve release.` Hold on the refusal and the unchanged status.
+  3. Frame tight: full-frame `Lot: GP-26Q4` for S01, then cursor to the status and transition control, press, refusal appears (S02); punch-in 1.33x on the first sentence `The recorded approval covers earlier evidence.` and the unchanged status (S03).
 - **Click path (R11b, wide, one continuous take for B9).**
   1. Start on GP-26Q4's own `Containment` panel marked `Lot` showing the stale line and `Release requirements are outstanding.`
-  2. With the lot status in frame, open Jira's status menu and choose the release transition to `Done`; confirm if prompted. Read the refusal; hold 3 s on `Release requirements are outstanding.` and the unchanged status.
+  2. With the lot status in frame, open Jira's status menu and choose the release transition to `Done`; confirm if prompted. Read the refusal; hold 3 s on `The recorded approval covers earlier evidence.` and the unchanged status.
   3. Keep recording: R12a to R12d follow immediately in this same continuous OBS file, in order: R12a withdrawal, R12b preserved draft, R12c renewed refusal and R12d Impact record. Do not stop OBS, reset or reorder.
 - **On screen.** The stale line, `Release requirements are outstanding.` before the trace, Jira's Containment refusal, the unchanged status before and after, the transition dialog. R11a supplies S01 to S03 (and S05 is the S02 picture reversed 15 frames in edit, no separate take). R11b supplies S29.
 - **Sanitize.** No account ids, no site names, no install links. Crop the Jira top bar (site name and avatar), keep any actor name or avatar in the transition dialog out of frame or blur it, no address bar or URL, no install link.
@@ -278,7 +278,7 @@ Start OBS before R2 and keep it running through R16, dropping a marker at each R
 #### R14. Rovo state 3 (live only; same conversation)
 
 - **Prerequisite state.** After R13 renewed approval, before R15 release. The R7/R10 conversation is still open. Live only.
-- **Click path.** In the same conversation, repeat the same exact prompt `For this failed calibration, is a lot held and what does release need?` (key appended if needed). Wait for the reply; expect current approval on the corrected evidence. Hold on its key sentence.
+- **Click path.** In the same conversation, repeat the same exact prompt `Which failed Calibrations can I review, and is any lot held or waiting for approval?` (key appended if needed). Wait for the reply; expect current approval on the corrected evidence. Hold on its key sentence.
 - **On screen.** Reply cropped to its key sentence. Lower third in edit: `Rovo agent: Containment look-back. State 3: renewed approval`.
 - **Sanitize.** No account ids, no site names, no install links. Same Rovo crop: no profile, avatar, account name or email; no site header, URL or address bar.
 - **Covers.** S46 (B13, 3:13.0, f5790, 3.5 s, 105 frames).
@@ -366,7 +366,7 @@ R18b also uses the alternate 03 ↔ 17 values, but not through the Configure gui
 
 ### The Rovo and Teamwork Graph takes
 
-- **Rovo (live only, P7):** R7 (state 1, S44), R10 (state 2, S45) and R14 (state 3, S46). Start one new conversation with `Containment look-back` at R7, after R6 approval and before R8. Send the same exact prompt each time: `For this failed calibration, is a lot held and what does release need?` (append the failed calibration key if Rovo needs it). Keep that conversation open through R10 (after R8 correction, before R13) and R14 (after R13 renewal, before R15). Do not merge separate conversations. Show what each reply actually says. If native Rovo is not available on the judged build, use F5: R3 `Test yourself` extended to 11.0 s replaces S44 to S46.
+- **Rovo (live only, P7):** R7 (state 1, S44), R10 (state 2, S45) and R14 (state 3, S46). Start one new conversation with `Containment look-back` at R7, after R6 approval and before R8. Send the same exact prompt each time: `Which failed Calibrations can I review, and is any lot held or waiting for approval?` (append the failed calibration key if Rovo needs it). Keep that conversation open through R10 (after R8 correction, before R13) and R14 (after R13 renewal, before R15). Do not merge separate conversations. Show what each reply actually says. If native Rovo is not available on the judged build, use F5: R3 `Test yourself` extended to 11.0 s replaces S44 to S46.
 - **Teamwork Graph (live only, P8):** R16 (S47 and S48), after R15 release. Click **Open source calibration <KEY>** on GP-26Q4's `Containment` panel marked `Lot`, open `Look-back`, and read `Measurement timeline` > `Linked onset candidates`. Hold on `Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.` Choose the 14 July marker labelled `Teamwork Graph: two links away` (not `Direct Jira link`), hold `Requiring review: 16 to 11.`, then click `Clear preview` to restore saved counts. If live Graph or the two-link candidate is unavailable, use F6: keep S47 and S48 on the `Direct Jira link` marker, frame below the Graph status line, and omit the Graph lower third; make no Graph claim and mark the Best Teamwork Graph integration inclusion gate 10 unmet.
 
 ## 4. Reset plan between takes

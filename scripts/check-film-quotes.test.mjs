@@ -111,7 +111,7 @@ test("a stale line citation and a stale document line reference are rejected", (
   assert.equal(wrongLine.ok, false);
   assert.ok(onlyViolations(wrongLine, "citation").some((violation) => /does not contain the pinned text/.test(violation.message)));
 
-  const wrongGuide = verifyFilmQuotes({ overlays: overlay(SHOTS, (text) => text.replace("`docs/release/judge-guide.md:87`, `:93`", "`docs/release/judge-guide.md:85-86`")) });
+  const wrongGuide = verifyFilmQuotes({ overlays: overlay(SHOTS, (text) => text.replace("`docs/release/judge-guide.md:8`, `:100`", "`docs/release/judge-guide.md:85-86`")) });
   assert.equal(wrongGuide.ok, false);
   assert.ok(onlyViolations(wrongGuide, "citation").length >= 1);
 });

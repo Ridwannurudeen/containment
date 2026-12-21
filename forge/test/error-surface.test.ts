@@ -1656,7 +1656,7 @@ test("every allow-listed deliberate message still passes unchanged", () => {
   const deliberate = [
     RELEASE_APPROVAL_REQUIRED,
     `${RELEASE_APPROVAL_REQUIRED} Verification reference LAB-7.`,
-    "This evidence requires a human hold. Use Repair hold.",
+    "This evidence requires a human hold. In the lot panel, use Repair hold, then have a different person choose Approve release.",
     "This source still flags this lot on the current evidence. Use Repair hold and a second-person approval instead.",
     "This lot has an unresolved Jira hold. Reconcile its existing marker before placing another hold.",
     "Onset needs re-approval under the current approval rules.",

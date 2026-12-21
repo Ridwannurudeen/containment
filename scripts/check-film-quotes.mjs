@@ -248,8 +248,8 @@ function buildRenderedProofs({ facts, runtime, reader }) {
   const thermalReady = `Sterilisation temperature chain (fictional). ${thermal.records} sample records ready.`;
   const earlierInstall = "This space holds Containment sample work items from an earlier installation (3, for example GP-26Q1). Delete them or choose an empty software space, then run guided setup again.";
 
-  // Native release refusals are the base sentence plus one fixed reason sentence
-  // in NATIVE_RELEASE_REFUSAL_MESSAGES (forge/src/containment.ts). Read the
+  // Native release refusals are fixed reason sentences in
+  // NATIVE_RELEASE_REFUSAL_MESSAGES (forge/src/containment.ts). Read the
   // constants from that file so a wording change turns stale film quotes red.
   const containmentSource = reader.read("forge/src/containment.ts");
   const containmentString = (name) => {
@@ -265,7 +265,7 @@ function buildRenderedProofs({ facts, runtime, reader }) {
     "HOLD_MARKER_REFUSAL",
     "SOURCE_CLEARED_REFUSAL",
   ].map(containmentString).filter(Boolean);
-  const refusalMessages = refusalBase ? [refusalBase, ...refusalTails.map((tail) => `${refusalBase} ${tail}`)] : [];
+  const refusalMessages = refusalBase ? [refusalBase, ...refusalTails] : [];
   const refusalPattern = refusalMessages.length > 1 ? new RegExp(`^(?:${refusalMessages.map(escapeRegExp).join("|")})$`) : /$^/;
 
   const proof = (name, pattern, anchors, check) => ({ name, pattern, anchors, check });
@@ -399,12 +399,12 @@ function buildRenderedProofs({ facts, runtime, reader }) {
     ]),
     proof("native release refusal", refusalPattern, [
       ["forge/src/containment.ts", "export const RELEASE_APPROVAL_REQUIRED ="],
-      ["forge/src/containment.ts", "\"awaiting-approval\": RELEASE_APPROVAL_REQUIRED + \" \" + AWAITING_APPROVAL_REFUSAL,"],
-      ["forge/src/containment.ts", "\"approval-stale\": RELEASE_APPROVAL_REQUIRED + \" \" + STALE_APPROVAL_REFUSAL,"],
-      ["forge/src/containment.ts", "\"human-hold\": RELEASE_APPROVAL_REQUIRED + \" \" + HUMAN_HOLD_REQUIRED,"],
-      ["forge/src/containment.ts", "\"other-source\": RELEASE_APPROVAL_REQUIRED + \" \" + OTHER_SOURCE_REFUSAL,"],
-      ["forge/src/containment.ts", "\"hold-marker\": RELEASE_APPROVAL_REQUIRED + \" \" + HOLD_MARKER_REFUSAL,"],
-      ["forge/src/containment.ts", "\"source-cleared\": RELEASE_APPROVAL_REQUIRED + \" \" + SOURCE_CLEARED_REFUSAL,"],
+      ["forge/src/containment.ts", "\"awaiting-approval\": AWAITING_APPROVAL_REFUSAL,"],
+      ["forge/src/containment.ts", "\"approval-stale\": STALE_APPROVAL_REFUSAL,"],
+      ["forge/src/containment.ts", "\"human-hold\": HUMAN_HOLD_REQUIRED,"],
+      ["forge/src/containment.ts", "\"other-source\": OTHER_SOURCE_REFUSAL,"],
+      ["forge/src/containment.ts", "\"hold-marker\": HOLD_MARKER_REFUSAL,"],
+      ["forge/src/containment.ts", "\"source-cleared\": SOURCE_CLEARED_REFUSAL,"],
       ["forge/src/containment.ts", "\"unverifiable\": RELEASE_APPROVAL_REQUIRED,"],
     ], (text) => refusalMessages.includes(text)),
   ];

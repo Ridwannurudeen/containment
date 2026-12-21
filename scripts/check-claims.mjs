@@ -1130,8 +1130,8 @@ function resolveLabel(label, ctx) {
   return null;
 }
 
-// Native release refusals are the base sentence plus one fixed reason sentence
-// in NATIVE_RELEASE_REFUSAL_MESSAGES (forge/src/containment.ts). Read the
+// Native release refusals are fixed reason sentences in
+// NATIVE_RELEASE_REFUSAL_MESSAGES (forge/src/containment.ts). Read the
 // constants from that file so the full messages resolve as product text.
 function nativeRefusalMessages(reader) {
   const file = "forge/src/containment.ts";
@@ -1139,12 +1139,12 @@ function nativeRefusalMessages(reader) {
   const source = reader.read(file);
   const anchors = [
     "export const RELEASE_APPROVAL_REQUIRED =",
-    "\"awaiting-approval\": RELEASE_APPROVAL_REQUIRED + \" \" + AWAITING_APPROVAL_REFUSAL,",
-    "\"approval-stale\": RELEASE_APPROVAL_REQUIRED + \" \" + STALE_APPROVAL_REFUSAL,",
-    "\"human-hold\": RELEASE_APPROVAL_REQUIRED + \" \" + HUMAN_HOLD_REQUIRED,",
-    "\"other-source\": RELEASE_APPROVAL_REQUIRED + \" \" + OTHER_SOURCE_REFUSAL,",
-    "\"hold-marker\": RELEASE_APPROVAL_REQUIRED + \" \" + HOLD_MARKER_REFUSAL,",
-    "\"source-cleared\": RELEASE_APPROVAL_REQUIRED + \" \" + SOURCE_CLEARED_REFUSAL,",
+    "\"awaiting-approval\": AWAITING_APPROVAL_REFUSAL,",
+    "\"approval-stale\": STALE_APPROVAL_REFUSAL,",
+    "\"human-hold\": HUMAN_HOLD_REQUIRED,",
+    "\"other-source\": OTHER_SOURCE_REFUSAL,",
+    "\"hold-marker\": HOLD_MARKER_REFUSAL,",
+    "\"source-cleared\": SOURCE_CLEARED_REFUSAL,",
     "\"unverifiable\": RELEASE_APPROVAL_REQUIRED,",
   ];
   if (!anchors.every((anchor) => source.includes(anchor))) return [];
@@ -1162,7 +1162,7 @@ function nativeRefusalMessages(reader) {
     "HOLD_MARKER_REFUSAL",
     "SOURCE_CLEARED_REFUSAL",
   ].map(constant).filter(Boolean);
-  return [base, ...tails.map((tail) => `${base} ${tail}`)];
+  return [base, ...tails];
 }
 
 function resolveQuote(quote, ctx) {

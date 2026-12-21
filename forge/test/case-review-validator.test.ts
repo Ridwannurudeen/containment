@@ -4,11 +4,11 @@ import { createReviewWorld } from "./case-review-fixture.ts";
 
 const stale = {
   result: false,
-  errorMessage: "This imported case review is stale. Open the saved case in Lab and continue on the replacement review.",
+  errorMessage: "This imported case review is stale. Open the saved case in Lab, then choose Create Jira review for the replacement review.",
 };
 const unavailable = {
   result: false,
-  errorMessage: "The imported case review could not be verified. Retry the transition or recover the Jira review in Lab.",
+  errorMessage: "The imported case review could not be verified. Retry the transition, or use Check Jira review in Lab to recover it.",
 };
 
 for (const target of ["Done", "Released"]) {

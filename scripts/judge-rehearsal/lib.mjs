@@ -84,21 +84,21 @@ export function siteFromUrl(value) {
 // Refusal classification
 
 // The release gate's errorMessage (forge/src/containment.ts, RELEASE_APPROVAL_REQUIRED, returned by
-// forge/src/index.ts). It is the full base sentence alone or followed by one fixed reason sentence.
-// Only a listed full form, as the whole line or after a short Jira prefix of up to 80 characters ending
-// in ": " or ". " (for example "Error: "), counts as a validator refusal. The setup probe's form, the
-// base sentence followed by " Verification reference <ref>.", is its own class, validator-setup-check,
-// and never passes. The bare "Release requirements are outstanding." gate line (forge/ui/src/Panel.tsx),
-// the approval comment (containment.ts), Rovo action summaries (forge/src/actions.ts) and the module
-// name (forge/manifest.yml) are not refusals.
+// forge/src/index.ts). It is the generic unverifiable refusal, and each mapped reason is its own
+// standalone sentence. Only a listed full form, as the whole line or after a short Jira prefix of up
+// to 80 characters ending in ": " or ". " (for example "Error: "), counts as a validator refusal.
+// The setup probe's form, the generic refusal followed by " Verification reference <ref>.", is its
+// own class, validator-setup-check, and never passes. The bare "Release requirements are outstanding."
+// gate line (forge/ui/src/Panel.tsx), the approval comment (containment.ts), Rovo action summaries
+// (forge/src/actions.ts) and the module name (forge/manifest.yml) are not refusals.
 export const VALIDATOR_REFUSAL =
-  "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
+  "Release requirements are not verified for this lot. Check the lot panel, then use Hold, Repair hold or Approve release as shown.";
 export const VALIDATOR_REFUSAL_REASONS = [
-  "No approval covers a current hold yet. Place or repair the hold if the lot panel asks, then ask a different person to approve it.",
-  "The recorded approval covers earlier evidence. Use Repair hold on the current evidence, then ask a different person to approve it.",
-  "This evidence requires a human hold. Use Repair hold.",
-  "Another source still holds or flags this lot without a current approved hold. Review every listed source in the lot panel.",
-  "This lot still carries a Jira hold marker. Reconcile the hold in Jira or the lot panel before release.",
+  "No approval covers the current hold yet. Use Hold or Repair hold in the lot panel, then have a different person choose Approve release.",
+  "The recorded approval covers earlier evidence. In the lot panel, use Repair hold, then a different person chooses Approve release.",
+  "This evidence requires a human hold. In the lot panel, use Repair hold, then have a different person choose Approve release.",
+  "Another source still flags this lot without a current approved hold. Review every source in the lot panel, then use Hold or Repair hold.",
+  "This lot still carries a Jira hold marker. Reconcile it in Jira or use Hold or Repair hold in the lot panel before release.",
   "The held source has no current failure report. Review it in the lot panel and use Clear stale hold if it no longer flags this lot.",
 ];
 
@@ -112,15 +112,15 @@ const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // A whole-line match may follow a short Jira prefix such as "Error: " (at most 80 characters ending in ": "
 // or ". "). A longer lead-in, a quote or trailing text makes the line read as "other".
 const SHORT_PREFIX = "(?:.{0,80}?[:.] )?";
-const VALIDATOR_REFUSAL_FORMS = [
+export const VALIDATOR_REFUSAL_FORMS = [
   VALIDATOR_REFUSAL,
-  ...VALIDATOR_REFUSAL_REASONS.map((reason) => `${VALIDATOR_REFUSAL} ${reason}`),
+  ...VALIDATOR_REFUSAL_REASONS,
 ];
 const VALIDATOR_REFUSAL_LINE = new RegExp(
   `^${SHORT_PREFIX}(?:${VALIDATOR_REFUSAL_FORMS.map(escapeRegExp).join("|")})$`,
 );
-// The setup probe's refusal (containment.ts) appends " Verification reference <ref>." to the base
-// sentence. It proves the setup probe ran, not the release gate, so it is its own class and never passes.
+// The setup probe's refusal (containment.ts) appends " Verification reference <ref>." to the generic
+// refusal. It proves the setup probe ran, not the release gate, so it is its own class and never passes.
 const VALIDATOR_SETUP_CHECK_LINE = new RegExp(`^${SHORT_PREFIX}${escapeRegExp(VALIDATOR_REFUSAL)} Verification reference \\S+\\.$`);
 const VALIDATOR_ERROR_LINE = new RegExp(`${escapeRegExp(VALIDATOR_ERROR)}$`);
 

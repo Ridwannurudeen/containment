@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { StoragePendingError } from "../src/database.ts";
+import { RELEASE_APPROVAL_REQUIRED } from "../src/containment.ts";
 import { createReleaseValidator } from "../src/index.ts";
 import { Jira } from "../src/jira.ts";
 import { EvidenceUnavailable } from "../src/read-auth.ts";
@@ -47,8 +48,9 @@ test("validator resolves the trusted destination status ID and blocks missing ap
   const app = fixture();
   const result = await app.validate(app.event);
   assert.equal(result.result, false);
-  assert.match(result.errorMessage!, /different person/);
-  assert.match(result.errorMessage!, /second-person approval/);
+  assert.equal(result.errorMessage, RELEASE_APPROVAL_REQUIRED);
+  assert.match(result.errorMessage!, /not verified/i);
+  assert.match(result.errorMessage!, /lot panel/);
   assert.doesNotMatch(result.errorMessage!, /sign/i);
   assert.deepEqual(app.calls, [
     ["status", "20001"],

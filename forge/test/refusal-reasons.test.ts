@@ -20,20 +20,24 @@ import {
   type WorldOptions,
 } from "./setup-world.ts";
 
-const BASE =
-  "Release requirements are outstanding. Open the lot panel to review the available sources and any second-person approval needed from a different person.";
+const UNVERIFIED =
+  "Release requirements are not verified for this lot. Check the lot panel, then use Hold, Repair hold or Approve release as shown.";
 const AWAITING =
-  `${BASE} No approval covers a current hold yet. Place or repair the hold if the lot panel asks, then ask a different person to approve it.`;
+  "No approval covers the current hold yet. Use Hold or Repair hold in the lot panel, then have a different person choose Approve release.";
 const STALE =
-  `${BASE} The recorded approval covers earlier evidence. Use Repair hold on the current evidence, then ask a different person to approve it.`;
+  "The recorded approval covers earlier evidence. In the lot panel, use Repair hold, then a different person chooses Approve release.";
 const HUMAN_HOLD =
-  `${BASE} This evidence requires a human hold. Use Repair hold.`;
+  "This evidence requires a human hold. In the lot panel, use Repair hold, then have a different person choose Approve release.";
 const OTHER_SOURCE =
-  `${BASE} Another source still holds or flags this lot without a current approved hold. Review every listed source in the lot panel.`;
+  "Another source still flags this lot without a current approved hold. Review every source in the lot panel, then use Hold or Repair hold.";
 const HOLD_MARKER =
-  `${BASE} This lot still carries a Jira hold marker. Reconcile the hold in Jira or the lot panel before release.`;
+  "This lot still carries a Jira hold marker. Reconcile it in Jira or use Hold or Repair hold in the lot panel before release.";
 const SOURCE_CLEARED =
-  `${BASE} The held source has no current failure report. Review it in the lot panel and use Clear stale hold if it no longer flags this lot.`;
+  "The held source has no current failure report. Review it in the lot panel and use Clear stale hold if it no longer flags this lot.";
+const REVIEW_STALE =
+  "This imported case review is stale. Open the saved case in Lab, then choose Create Jira review for the replacement review.";
+const REVIEW_UNAVAILABLE =
+  "The imported case review could not be verified. Retry the transition, or use Check Jira review in Lab to recover it.";
 
 const SIGNER_ACCOUNT = "account-signer";
 const OPTIONS: WorldOptions = {
@@ -325,8 +329,8 @@ test("another source flagging the lot without current approval refuses for that 
   }
 });
 
-test("every native refusal message keeps the existing sentence and carries no identifier", () => {
-  assert.equal(RELEASE_APPROVAL_REQUIRED, BASE);
+test("every native refusal message is short and carries no identifier", () => {
+  assert.equal(RELEASE_APPROVAL_REQUIRED, UNVERIFIED);
   const expected: [ReleaseRefusalContext | undefined, string | undefined][] = [
     ["awaiting-approval", AWAITING],
     ["approval-stale", STALE],
@@ -334,15 +338,14 @@ test("every native refusal message keeps the existing sentence and carries no id
     ["other-source", OTHER_SOURCE],
     ["hold-marker", HOLD_MARKER],
     ["source-cleared", SOURCE_CLEARED],
-    ["unverifiable", BASE],
+    ["unverifiable", UNVERIFIED],
     ["setup-check", undefined],
     [undefined, undefined],
   ];
   for (const [context, message] of expected) {
     assert.equal(caseReviewRefusalMessage(context), message, String(context));
     if (!message) continue;
-    assert.ok(message.startsWith(BASE), String(context));
-    assert.ok(message.length < 300, `${context}: ${message.length}`);
+    assert.ok(message.length <= 140, `${context}: ${message.length}`);
     assert.doesNotMatch(
       message,
       /GP-26|CAL-|LAB-|account-|Fictional Customer|Harbor|PRS-|[0-9a-f]{64}/i,
@@ -350,6 +353,43 @@ test("every native refusal message keeps the existing sentence and carries no id
     );
     assert.doesNotMatch(message, /[\u2013\u2014]/, String(context));
   }
-  assert.notEqual(caseReviewRefusalMessage("review-stale"), undefined);
-  assert.notEqual(caseReviewRefusalMessage("review-unavailable"), undefined);
+  assert.equal(caseReviewRefusalMessage("review-stale"), REVIEW_STALE);
+  assert.equal(caseReviewRefusalMessage("review-unavailable"), REVIEW_UNAVAILABLE);
+});
+
+test("every refusal is at most 140 characters and starts with its specific reason", () => {
+  const reasons: [ReleaseRefusalContext, string][] = [
+    ["awaiting-approval", "No approval covers the current hold yet."],
+    ["approval-stale", "The recorded approval covers earlier evidence."],
+    ["human-hold", "This evidence requires a human hold."],
+    ["other-source", "Another source still flags this lot without a current approved hold."],
+    ["hold-marker", "This lot still carries a Jira hold marker."],
+    ["source-cleared", "The held source has no current failure report."],
+    ["unverifiable", "Release requirements are not verified for this lot."],
+    ["review-stale", "This imported case review is stale."],
+    ["review-unavailable", "The imported case review could not be verified."],
+  ];
+  const actionLabels = [
+    "Repair hold",
+    "Approve release",
+    "Clear stale hold",
+    "Create Jira review",
+    "Check Jira review",
+    "Hold",
+  ];
+  const messages = new Set<string>();
+  for (const [context, reason] of reasons) {
+    const message = caseReviewRefusalMessage(context);
+    assert.ok(message, `${context} has a message`);
+    assert.ok(message.length <= 140, `${context}: ${message.length} characters`);
+    assert.ok(message.startsWith(reason), `${context} starts with its reason: ${message}`);
+    assert.ok(
+      actionLabels.some((label) => message.includes(label)),
+      `${context} names a panel action label: ${message}`,
+    );
+    assert.ok(!messages.has(message), `${context} has its own message`);
+    messages.add(message);
+  }
+  assert.equal(messages.size, 9, "nine distinct refusal messages");
+  assert.equal(caseReviewRefusalMessage("unverifiable"), RELEASE_APPROVAL_REQUIRED);
 });
