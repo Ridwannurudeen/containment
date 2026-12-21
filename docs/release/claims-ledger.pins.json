@@ -1,5 +1,5 @@
 {
-  "pin": "a86431d",
+  "pin": "dbdb907",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|416": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -235,7 +235,7 @@
     "a reviewer changes shipment status and recomputes the customer review list|forge/test/case-format.test.ts|263": "48560ac4cee7aef212e8037ce54ea36b304acbe19d0f8b79ec6b818bd4822cbd",
     "a status change into the release status runs the guard, then the look-back|forge/test/guard.test.ts|129": "dcc452a33776b22c93796f9d627f097a65c3e3f42490f6e3a690dbd53fc83fd1",
     "a sweep run with 5 held lots makes 3 SQL statements|forge/test/release-sweep-sql.test.ts|199-207": "a6e26574703e43f1a87aeac3da76a5574533906d83043d718ea55607c2023a32",
-    "a sweep run with 5 unconfirmed released lots makes 9 SQL statements and flags each once|forge/test/release-sweep-sql.test.ts|209-224": "acca930bf492cdca60dac58a29321581b2fb1d1ff4610e8dc1b667b80cfaca90",
+    "a sweep run with 5 unconfirmed released lots makes 9 SQL statements and flags each once|forge/test/release-sweep-sql.test.ts|209-222": "e351ee5b8f6e182f7867848106610fe519f558a8160740f9055c112ccbc8da0c",
     "action:|forge/manifest.yml|47-121": "0a8a4e2da2d3b1df6227b48e42750a3966a711a6ae56dc0053568366279bf283",
     "actionVerb: GET|forge/manifest.yml|52,68,79,100,123-131": "6863b7cf1b2cf62c6275ead75bd6ca34c40ac49b2b6844c2743f5b0a85e984de",
     "all 12 admin endpoints|forge/test/permission-matrix.test.ts|635": "f6fa6bec10b0ade3c4bc005abf8995f6c37135290a82a423cdc845b356375c5e",
@@ -394,7 +394,7 @@
     "the release revert guard does not wait for a lease held by a user action|forge/test/containment.test.ts|2619": "fe26ccf6818005af02e6ce6dbc7b6bf2b9db65926044e59b72bbcaddd2367ef3",
     "the review flag is one label and one comment, idempotent, and never claims the release was wrong|forge/test/release-sweep.test.ts|1109-1147": "69037a3dd0bd98a606c5123f4453ce476a6dd6dd74569f0ed6e9262ce686b29c",
     "the swap atlas is a collapsed native details with the census result in its summary|forge/ui/test/swap-atlas.test.tsx|242": "1198fef822e1636383034d24253c164f905eed79ed08f093cbe69861fa0fd29c",
-    "the sweep flags a missing approval for review without moving the lot and leaves a bound legitimate release alone|forge/test/recovery-fuzz.test.ts|3750-3845": "03aaa630f6b3e71bd06d0558bafeea6d723d73b25b5582c75719c738f5583403",
+    "the sweep flags a missing approval for review without moving the lot and leaves a bound legitimate release alone|forge/test/recovery-fuzz.test.ts|3750-3839": "8724f042118fbc46a170167c93a5b8c0a222537bda22b35f366dea54dbd79845",
     "the thermal reference pins the computed counts and flagged readings|forge/test/thermal-reference.test.ts|410": "907dcaffba494c7ed88e904fc75b0644e73659d7f20c303ca6b19733574159e3",
     "uncertaintyAdvisory|forge/src/actions.ts|726-727": "b2a8392fe9385119019978277bee4bc78cdc74c35e63322c125098d45609ba7b",
     "unchanged-totals sentence|forge/ui/src/Amendment.tsx|50-87,352,421": "c19d6820bf78f008df2e1761a9e012d06c476927c035bf729da7b576620a9b4a",
