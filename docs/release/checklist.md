@@ -1,6 +1,6 @@
 # Containment release checklist
 
-For the release integrator and owner. Attach evidence to the exact candidate commit and Forge environment/version. Record each result with the tester, date, and receipt or sanitized evidence. Keep unfinished items open. The 28-point audit below follows §4.4 of the release plan.
+For the release integrator and owner. Attach evidence to the exact candidate commit and Forge environment/version. Record each result with the tester, date, and receipt or sanitized evidence. Keep unfinished items open. The 28-point audit below follows §4.4 of the release plan. Judged-build observations recorded so far are listed in [live-receipts.md](live-receipts.md); every row below stays open until its own check is recorded.
 
 ## Owner before paste
 

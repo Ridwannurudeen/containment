@@ -43,7 +43,91 @@ function derivedSampleRecordCount(sample) {
 
 export const KEY_CLAIMS_PATH = "docs/release/key-claims.md";
 export const LIVE_RECEIPTS_PATH = "docs/validation/live-receipts.md";
+export const LIVE_BUILD_RECEIPTS_PATH = "docs/release/live-receipts.md";
 export const LEDGER_PATH = "docs/release/claims-evidence.md";
+
+const LIVE_RECEIPT_COLUMNS = ["Receipt", "Item", "Candidate", "Commit", "Version", "Environment", "Date", "Tester", "Observed result", "Measurement"];
+// Pending live proof items in README.md that a judged-build receipt covers.
+// A judged-build receipt item must not still appear under Pending live proof.
+const PENDING_ITEM_PATTERNS = new Map([
+  ["guided-setup", /\bguided setup\b/i],
+  ["self-test", /\bself-test\b/i],
+  ["look-back", /\blook-back\b/i],
+  ["edit-lab", /\bedit lab\b/i],
+  ["rovo-answer", /\brovo (?:agent )?(?:live )?answers?\b/i],
+  ["first-open", /\bcold first-open timing\b/i],
+]);
+const JUDGED_LIVE_CLAIM = /seen live on the judged build/i;
+
+// Parses docs/release/live-receipts.md. Judged-build rows (L<n>-item) need
+// candidate, commit, version, environment "production", date, tester and an
+// observation. Staging rows (S<n>-item) are recorded separately and never
+// back a judged-build claim.
+export function parseLiveReceipts(reader) {
+  const result = {
+    found: false,
+    rows: [],
+    judgedBuild: new Map(),
+    staging: new Map(),
+    latestFirstOpenSeconds: undefined,
+    violations: [],
+  };
+  if (!reader.exists(LIVE_BUILD_RECEIPTS_PATH)) return result;
+  result.found = true;
+  const lines = reader.read(LIVE_BUILD_RECEIPTS_PATH).split(/\r?\n/);
+  let columns = null;
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim();
+    if (line.startsWith("| Receipt |")) {
+      columns = line.split("|").map((cell) => cell.trim()).slice(1, -1);
+      continue;
+    }
+    if (!/^\|\s*[LS]\d+-/.test(line)) continue;
+    const cells = line.split("|").map((cell) => cell.trim()).slice(1, -1);
+    if (!columns || columns.join("|") !== LIVE_RECEIPT_COLUMNS.join("|")) {
+      result.violations.push({ line: index + 1, message: `receipt table header must be ${LIVE_RECEIPT_COLUMNS.join(" | ")}` });
+      continue;
+    }
+    if (cells.length !== LIVE_RECEIPT_COLUMNS.length) {
+      result.violations.push({ line: index + 1, message: `receipt row has ${cells.length} cells, expected ${LIVE_RECEIPT_COLUMNS.length}` });
+      continue;
+    }
+    const [id, item, candidate, commit, version, environment, date, tester, observed, measurement] = cells;
+    const judged = id.startsWith("L");
+    const candidateMatch = /^candidate (\d+)$/.exec(candidate);
+    const missing = [];
+    if (!/^[LS]\d+-[a-z0-9-]+$/.test(id)) missing.push("receipt id");
+    if (!/^[a-z0-9-]+$/.test(item)) missing.push("item");
+    if (judged) {
+      if (!candidateMatch) missing.push("candidate");
+      if (!/^[0-9a-f]{7,40}$/.test(commit)) missing.push("commit");
+      if (!/^\d+\.\d+\.\d+$/.test(version)) missing.push("version");
+      if (environment !== "production") missing.push("production environment");
+    } else if (!candidate) {
+      missing.push("candidate");
+    }
+    if (!environment) missing.push("environment");
+    if (!/\d{1,2} \w{3} \d{4}/.test(date)) missing.push("date");
+    if (!tester) missing.push("tester");
+    if (!observed) missing.push("observation");
+    const row = {
+      id, item, candidate, commit, version, environment, date, tester, observed, measurement,
+      line: index + 1, judged, missing, valid: missing.length === 0,
+      candidateNumber: candidateMatch ? Number(candidateMatch[1]) : undefined,
+    };
+    result.rows.push(row);
+    if (judged) {
+      result.judgedBuild.set(id, row);
+      if (item === "first-open") {
+        const value = /^(\d+(?:\.\d+)?)\s*s$/.exec(measurement);
+        if (value) result.latestFirstOpenSeconds = Number(value[1]);
+      }
+    } else {
+      result.staging.set(id, row);
+    }
+  }
+  return result;
+}
 
 const SKIP_DIRECTORIES = new Set(["node_modules", "dist", ".git", "build", "lookback", "generated"]);
 const BINARY_EXTENSIONS = /\.(?:png|jpe?g|gif|webp|svg|xlsx|mp4|mov|zip|woff2?|ttf)$/i;
@@ -454,6 +538,7 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
   };
 
   const receipts = parseReceipts(read(LIVE_RECEIPTS_PATH));
+  const liveReceipts = parseLiveReceipts(reader);
   const guidedSteps = (indexHtml.match(/class="rail-state"/g) ?? []).length;
   const checklistSource = read("docs/release/checklist.md");
   const checklistAudit = Number(parseOne(checklistSource, /## Final (\d+)-point release audit/, "checklist audit points")[1]);
@@ -511,6 +596,7 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
     comparison,
     pressure,
     receipts,
+    liveReceipts,
     guidedSteps,
     checklistAudit,
     manifestCliVersion,
@@ -1031,6 +1117,7 @@ function classifyBacktick(value) {
   if (/^case:/.test(text)) return null;
   if (/^default\s+[A-Za-z-]+$/i.test(text)) return null;
   if (/^[a-z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+$/.test(text)) return null;
+  if (/^[LS]\d+-[a-z0-9-]+$/.test(text)) return null;
   if (/^"shipped": (?:true|false)$/.test(text)) return null;
   if (/^\/configure\/$/.test(text)) return null;
   if (/^(?:remote|bench-bridge)\/$/.test(text)) return null;
@@ -1537,6 +1624,20 @@ function buildNumberRules(facts, runtime, reader) {
     }
   });
 
+  // Judged-build first-open measurement: any first-open time stated in docs
+  // must match the latest measured receipt. The fixed on-screen wait message
+  // ("Still loading. The first open ... can take up to 30 seconds.") is a UI
+  // literal verified against App.tsx by the quote rules and owned by the split
+  // lane, so it is not a measured first-open claim.
+  add("first-open-measured", /\bfirst[- ]open\b[^.\n]{0,90}?\b(?:took|takes|take|taking)\s+(?:about\s+|up to\s+)?(\d+)\s*(?:seconds?|s)\b/gi, (m, c) => {
+    const before = c.text.slice(Math.max(0, m.index - 24), m.index);
+    if (/Still loading\.\s+The\s*$/i.test(before) && /after install or an update can take up to/i.test(m[0])) {
+      c.cover(1);
+      return;
+    }
+    c.expect(1, r.liveReceipts.latestFirstOpenSeconds, "docs/release/live-receipts.md latest first-open receipt");
+  });
+
   // Live staging receipts.
   add("live-warm", /\babout (\d+) seconds after Jira rendered\b/g, (m, c) => c.expect(1, r.receipts["R7-warm-panel-load"]?.seconds, "receipt R7-warm-panel-load"));
   add("live-minutes", /\b(two) minutes\b/gi, (m, c) => {
@@ -1816,6 +1917,8 @@ function buildNumberRules(facts, runtime, reader) {
     const value = m[1];
     if (value === r.manifestCliVersion || value === r.manifestSchemaVersion) {
       c.expect(1, value, value === r.manifestCliVersion ? "recorded reference: manifest-truth.md CLI version" : "recorded reference: manifest-truth.md schema version", { reference: true });
+    } else if ([...r.liveReceipts.judgedBuild.values()].some((row) => row.version === value)) {
+      c.expect(1, value, "docs/release/live-receipts.md judged-build receipt version");
     } else {
       c.violation(`version ${value} is not the recorded CLI or schema version`);
     }
@@ -3014,6 +3117,80 @@ function verifyGuards(documents, reader, result) {
   }
 }
 
+function verifyLiveReceipts(documents, reader, runtime, result) {
+  const receipts = runtime.liveReceipts;
+  for (const violation of receipts.violations) {
+    result.violations.push({ kind: "live-receipts", source: LIVE_BUILD_RECEIPTS_PATH, line: violation.line, message: violation.message });
+  }
+  for (const row of receipts.judgedBuild.values()) {
+    if (row.valid) continue;
+    result.violations.push({
+      kind: "live-receipts",
+      source: LIVE_BUILD_RECEIPTS_PATH,
+      line: row.line,
+      claim: row.id,
+      message: `judged-build receipt ${row.id} is missing ${row.missing.join(", ")}; a seen-live claim needs candidate, commit, version, date and tester`,
+    });
+  }
+  for (const doc of documents) {
+    if (doc.json) continue;
+    for (const row of doc.rows) {
+      if (!JUDGED_LIVE_CLAIM.test(row.text)) continue;
+      result.counts.liveClaims += 1;
+      const ids = [...new Set([...row.text.matchAll(/\bL\d+-[a-z0-9-]+\b/g)].map((match) => match[0]))];
+      const found = ids.map((id) => receipts.judgedBuild.get(id));
+      const record = { kind: "live-receipts", source: doc.label, line: row.line, claim: row.text.trim().slice(0, 160) };
+      if (ids.length > 0 && found.every((entry) => entry && entry.valid)) {
+        result.proven.push({ ...record, proof: `receipt row(s) ${ids.join(", ")} in ${LIVE_BUILD_RECEIPTS_PATH}` });
+        continue;
+      }
+      const missingIds = ids.filter((id, index) => !found[index]);
+      const invalid = found.filter((entry) => entry && !entry.valid);
+      const reason = ids.length === 0
+        ? "the line names no receipt id (L<n>-item)"
+        : missingIds.length > 0
+          ? `receipt id(s) ${missingIds.join(", ")} not found in ${LIVE_BUILD_RECEIPTS_PATH}`
+          : `receipt row(s) ${invalid.map((entry) => `${entry.id} missing ${entry.missing.join(", ")}`).join("; ")}`;
+      result.violations.push({
+        ...record,
+        message: `"seen live on the judged build" needs a matching row in ${LIVE_BUILD_RECEIPTS_PATH} with candidate, commit, version, date and tester: ${reason}`,
+      });
+    }
+  }
+  if (!reader.exists("README.md")) return;
+  const lines = reader.read("README.md").split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === "## Pending live proof");
+  if (start < 0) return;
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (/^#{1,2}\s/.test(lines[index].trim())) { end = index; break; }
+  }
+  const section = lines.slice(start + 1, end).join("\n");
+  for (const row of receipts.judgedBuild.values()) {
+    const pattern = PENDING_ITEM_PATTERNS.get(row.item);
+    if (!pattern) {
+      result.violations.push({
+        kind: "live-receipts-overlap",
+        source: LIVE_BUILD_RECEIPTS_PATH,
+        line: row.line,
+        claim: row.id,
+        message: `no Pending live proof pattern is registered for receipt item "${row.item}"; add it to PENDING_ITEM_PATTERNS in scripts/check-claims.mjs`,
+      });
+      continue;
+    }
+    const match = pattern.exec(section);
+    if (!match) continue;
+    const offset = section.slice(0, match.index).split(/\r?\n/).length - 1;
+    result.violations.push({
+      kind: "live-receipts-overlap",
+      source: "README.md",
+      line: start + 2 + offset,
+      claim: row.item,
+      message: `"${row.item}" has judged-build receipt ${row.id} and must not stay under Pending live proof`,
+    });
+  }
+}
+
 export function findUiEvidence(label, options = {}) {
   const reader = makeReader(options);
   const uiIndex = makeSourceIndex(reader, UI_ROOTS);
@@ -3045,7 +3222,7 @@ export function verifyAll(options = {}) {
     proven: [],
     references: [],
     notices: [...notices],
-    counts: { numbers: 0, numberTokens: 0, buttonLabels: 0, quotes: 0, identifiers: 0, keyClaims: 0, tests: 0, receipts: 0 },
+    counts: { numbers: 0, numberTokens: 0, buttonLabels: 0, quotes: 0, identifiers: 0, keyClaims: 0, tests: 0, receipts: 0, liveClaims: 0 },
     facts,
     runtime,
   };
@@ -3059,6 +3236,7 @@ export function verifyAll(options = {}) {
   verifyKeyClaims(reader, facts, runtime, result, keyTests);
   verifyFilmCopy(reader, facts, runtime, result);
   verifyGuards(documents, reader, result);
+  verifyLiveReceipts(documents, reader, runtime, result);
   result.ok = result.violations.length === 0;
   return result;
 }

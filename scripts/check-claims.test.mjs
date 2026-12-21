@@ -433,3 +433,101 @@ test("receipted live facts are restored, measured on staging, and smooth wording
   assert.match(receipts, /R2-walkthrough-step4 \| candidate 2 \| 19 Dec 2026 \|[^|]*\| 2 min \|/);
   assert.match(receipts, /R7-warm-panel-load \| candidate 7 \| 19 Dec 2026 \|[^|]*\| 5 s \|/);
 });
+
+// The judged-build live receipts lane: claims that something was seen live on
+// the judged build must resolve to a row in docs/release/live-receipts.md that
+// carries candidate, commit, version, date and tester.
+
+test("a seen live on the judged build claim needs a matching live receipt with candidate, commit, version, date and tester", () => {
+  const live = verifyAll();
+  assert.equal(
+    live.ok,
+    true,
+    live.violations.map((violation) => `${violation.source}:${violation.line ?? ""}: ${violation.kind}: ${violation.message}`).join("\n"),
+  );
+  assert.ok(live.runtime.liveReceipts, "docs/release/live-receipts.md is parsed");
+  assert.ok(live.runtime.liveReceipts.judgedBuild.size >= 1, "judged-build receipts exist");
+
+  const readme = read("README.md");
+  const unbacked = verifyAll({
+    overlays: new Map([["README.md", `${readme}\n\nGuided setup was seen live on the judged build.\n`]]),
+  });
+  assert.equal(unbacked.ok, false, "a seen-live claim without a receipt id is red");
+  assert.ok(
+    unbacked.violations.some((violation) => violation.source === "README.md" && violation.kind === "live-receipts"),
+    `unbacked seen-live claim reports live-receipts: ${unbacked.violations.map((violation) => violation.kind).join(", ")}`,
+  );
+
+  const receipts = read("docs/release/live-receipts.md");
+  const lines = receipts.split(/\r?\n/);
+  const headerIndex = lines.findIndex((line) => line.startsWith("| Receipt |"));
+  assert.ok(headerIndex >= 0, "live-receipts.md has a receipt table header");
+  const columns = lines[headerIndex].split("|").map((cell) => cell.trim()).slice(1, -1);
+  const testerColumn = columns.indexOf("Tester");
+  const l1 = lines.findIndex((line) => line.startsWith("| L1-guided-setup |"));
+  assert.ok(l1 > headerIndex && testerColumn >= 0, "the L1 receipt row and Tester column exist");
+  const cells = lines[l1].split("|");
+  cells[testerColumn + 1] = " ";
+  const withoutTester = lines.map((line, index) => (index === l1 ? cells.join("|") : line)).join("\n");
+  const claimOverlay = new Map([
+    ["docs/release/live-receipts.md", withoutTester],
+    ["README.md", `${readme}\n\nGuided setup was seen live on the judged build (receipt \`L1-guided-setup\`).\n`],
+  ]);
+  const missingTester = verifyAll({ overlays: claimOverlay });
+  assert.equal(missingTester.ok, false, "a receipt without a tester does not back the claim");
+  assert.ok(
+    missingTester.violations.some((violation) => violation.kind === "live-receipts"),
+    `missing tester reports live-receipts: ${missingTester.violations.map((violation) => violation.message).join(" | ")}`,
+  );
+
+  const backed = verifyAll({
+    overlays: new Map([["README.md", `${readme}\n\nGuided setup was seen live on the judged build (receipt \`L1-guided-setup\`).\n`]]),
+  });
+  assert.equal(
+    backed.ok,
+    true,
+    backed.violations.map((violation) => `${violation.source}:${violation.line ?? ""}: ${violation.kind}: ${violation.message}`).join("\n"),
+  );
+});
+
+test("no judged-build receipt item appears under Pending live proof", () => {
+  const readme = read("README.md");
+  assert.ok(/^## Pending live proof$/m.test(readme), "README has a Pending live proof section");
+  for (const item of ["Guided setup", "Self-test", "Look-back", "Edit lab"]) {
+    const overlap = verifyAll({
+      overlays: new Map([[
+        "README.md",
+        readme.replace(/^## Pending live proof$/m, `## Pending live proof\n\n- ${item} on the judged build remains open.`),
+      ]]),
+    });
+    assert.equal(overlap.ok, false, `${item} both receipted and pending is red`);
+    assert.ok(
+      overlap.violations.some((violation) => violation.kind === "live-receipts-overlap" && violation.source === "README.md"),
+      `${item} pending overlap reports live-receipts-overlap: ${overlap.violations.map((violation) => violation.kind).join(", ")}`,
+    );
+  }
+});
+
+test("any first-open time stated in docs matches the latest measured receipt", () => {
+  const live = verifyAll();
+  assert.equal(live.runtime.liveReceipts.latestFirstOpenSeconds, 35, "the latest measured first-open receipt is 35 s");
+  assert.ok(
+    live.proven.some((claim) => claim.kind === "number/count" && /first-open/i.test(claim.proof ?? "")),
+    "the live docs carry a proven first-open time matching the receipt",
+  );
+  const judgeGuide = read("docs/release/judge-guide.md");
+  const staleText = judgeGuide.replace(
+    "First open of the Look-back on the judged build took about 35 seconds live",
+    "The first open after install or an update can take up to 30 seconds.",
+  );
+  assert.notEqual(staleText, judgeGuide, "the judged-build first-open sentence exists in judge-guide.md");
+  const stale = verifyAll({ overlays: new Map([["docs/release/judge-guide.md", staleText]]) });
+  assert.equal(stale.ok, false, "a 30 s first-open claim against the 35 s receipt is red");
+  assert.ok(
+    stale.violations.some((violation) =>
+      violation.kind === "number/count" &&
+      /first-open/i.test(violation.message) &&
+      /document says 30, runtime value is 35/.test(violation.message)),
+    `stale first-open time reports number/count: ${stale.violations.map((violation) => violation.message).join(" | ")}`,
+  );
+});
