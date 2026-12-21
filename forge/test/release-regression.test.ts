@@ -12,7 +12,7 @@ import {
   FIXTURE_HOLD_LOT,
   HELD_LABEL,
   mirror,
-  RELEASE_APPROVAL_REQUIRED,
+  NATIVE_RELEASE_REFUSAL_MESSAGES,
   type LotContainmentView,
   type WorkflowProtection,
 } from "../src/containment.ts";
@@ -836,12 +836,18 @@ describe("release regression suite", () => {
     assert.equal(explained.release.destination, "Released");
 
     // The legacy "Released" target stays gated until the hold is repaired and approved again.
-    const refused = { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED };
+    const refused = {
+      result: false,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
+    };
     assert.deepEqual(await releaseHeldLot(w), refused);
     const rev = panel.value!.revision as string;
     const repaired = await w.invokeLab("holdLot", { lotId: heldLotId, hash: report.hash, revision: rev }, ext);
     assert.equal(repaired.ok, true, repaired.error);
-    assert.deepEqual(await releaseHeldLot(w), refused);
+    assert.deepEqual(await releaseHeldLot(w), {
+      result: false,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
+    });
     const resigned = await w.invokeLab("signRelease", { lotId: heldLotId, hash: report.hash, revision: rev }, ext, "account-signer");
     assert.equal(resigned.ok, true, resigned.error);
     assert.deepEqual(await releaseHeldLot(w), { result: true });
@@ -1238,7 +1244,7 @@ describe("release gate on a cold reinstall", () => {
     ]);
     assert.deepEqual(await g.transition(HELD_LOT, "31"), {
       result: false,
-      errorMessage: RELEASE_APPROVAL_REQUIRED,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["hold-marker"],
     });
     assert.deepEqual(await g.transition(ORDINARY_LOT, "31"), { result: true });
     assert.deepEqual(g.jiraCalls.map((path) => path.split("?")[0]), [
@@ -1317,7 +1323,10 @@ describe("release gate on a cold reinstall", () => {
       "the case migration is still pending",
     );
     const result = await g.transition(HELD_LOT, "10003");
-    assert.deepEqual(result, { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+    assert.deepEqual(result, {
+      result: false,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["hold-marker"],
+    });
     assert.equal(
       g.jiraCalls.filter((path) => path.startsWith(`/rest/api/3/issue/${HELD_LOT}?`)).length,
       1,
@@ -1336,7 +1345,7 @@ describe("release gate on a cold reinstall", () => {
     assert.deepEqual(await g.transition(ORDINARY_LOT, "31"), { result: true });
     assert.deepEqual(await g.transition(HELD_LOT, "31"), {
       result: false,
-      errorMessage: RELEASE_APPROVAL_REQUIRED,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["hold-marker"],
     });
     await g.db.putContainment(SITE, {
       version: 1,
@@ -1353,7 +1362,7 @@ describe("release gate on a cold reinstall", () => {
     });
     assert.deepEqual(await g.transition(SAVED_HOLD_LOT, "31"), {
       result: false,
-      errorMessage: RELEASE_APPROVAL_REQUIRED,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
     });
   });
 

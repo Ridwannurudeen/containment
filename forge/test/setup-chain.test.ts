@@ -10,7 +10,7 @@ import { flagged, type LookBackReport } from "../../shared/engine.ts";
 import { MASS_V3_CORRECTIONS, MASS_V3_JULY_ONSET, MASS_V3_ONSET_CORRECTIONS, SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
 import {
   FIXTURE_HOLD_LOT,
-  RELEASE_APPROVAL_REQUIRED,
+  NATIVE_RELEASE_REFUSAL_MESSAGES,
   type ContainmentView,
   type WorkflowProtection,
 } from "../src/containment.ts";
@@ -518,7 +518,7 @@ async function runStandardChain(chain: StandardChain): Promise<void> {
   for (const transition of world.guardedTransitions) {
     const refusal = await world.releasePost(lot.issueId, transition.id);
     assert.equal(refusal.status, 400);
-    assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+    assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"]]);
     assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
     const payload = world.validatorPayloads[world.validatorPayloads.length - 1];
     assertValidatorAttempt(payload, world, transition, {
@@ -760,7 +760,7 @@ test("setup chain: two read contexts (user read Fertig, app read Done) are refus
   assert.deepEqual(savedSettings?.releaseStatusIds, [attempt.to.id]);
   const refused = await world.releasePost(lot.issueId, attempt.id);
   assert.equal(refused.status, 400);
-  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"]]);
   assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
   assert.equal(world.validatorPayloads.length, 2);
   assertValidatorAttempt(world.validatorPayloads[1], world, attempt, {
@@ -811,7 +811,7 @@ test("two read contexts keep stored release status ids through a plain Configure
   assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
   const refused = await world.releasePost(lot.issueId, attempt.id);
   assert.equal(refused.status, 400);
-  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"]]);
   assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
 });
 
@@ -893,7 +893,7 @@ test("setup chain: removing stored release status ids flags protection unverifie
   assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
   const refused = await world.releasePost(lot.issueId, attempt.id);
   assert.equal(refused.status, 400);
-  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"]]);
   assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
 });
 
@@ -1068,7 +1068,7 @@ test("setup chain: 51 release statuses store 50 ids and the overflow stays prote
   assert.ok(lot?.issueId && lot.issueKey, "the held sample lot is mapped");
   const refused = await world.releasePost(lot.issueId, overflow.id);
   assert.equal(refused.status, 400);
-  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"]]);
   assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
 });
 
@@ -1191,7 +1191,7 @@ test("setup chain: the installed enabled validator refuses the post-setup releas
   assert.ok(transition, "the fixture has a guarded release transition");
   const refusal = await world.releasePost(lot.issueId, transition.id);
   assert.equal(refusal.status, 400);
-  assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"]]);
   assert.deepEqual(world.issueStatus(lot.issueId), { id: HELD_STATUS_ID, name: "Held" });
   assert.equal((installed.value as { installed?: unknown }).installed, true);
   assert.equal((verified.value as { verified?: unknown }).verified, true);
@@ -1430,7 +1430,7 @@ async function buildClockAnswer(date: string): Promise<ClockAnswer> {
   const refusal = await world.releasePost(lot.issueId, transition.id);
   const errorMessages = JSON.parse(await refusal.text()).errorMessages as string[];
   assert.equal(refusal.status, 400);
-  assert.deepEqual(errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(errorMessages, [NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"]]);
   const lotStatus = world.issueStatus(lot.issueId);
   assert.deepEqual(lotStatus, { id: HELD_STATUS_ID, name: "Held" });
   const fit = (await world.actions(
@@ -2197,7 +2197,10 @@ async function heroRun(
   const done = secondRunConfig(world).done;
   const refusal = await world.releasePost(lotIssueId, done.id);
   assert.equal(refusal.status, 400);
-  assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(
+    JSON.parse(await refusal.text()).errorMessages,
+    [NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"]],
+  );
 
   const withdrawn = await world.invokeLab(
     "withdrawNotice",
@@ -2477,7 +2480,10 @@ test("WE-06: an older withdrawal cannot complete a replacement notice with a los
   const beforeRefusal = await releaseGuidance();
   const refused = await world.releasePost(lot.issueId, done.id);
   assert.equal(refused.status, 400);
-  assert.deepEqual(JSON.parse(await refused.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(
+    JSON.parse(await refused.text()).errorMessages,
+    [NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"]],
+  );
   assert.deepEqual(lotIssue.fields.status, originalStatus);
   await t.test("WE-12: Step 5 asks the judge to observe the release outcome with stale evidence", () => {
     assert.match(beforeRefusal.headline, /^Step 5 of 7: Check release and review Customer B's notice/);
@@ -2808,7 +2814,7 @@ async function assertGuidedRerun(world: World, page: AdminPage): Promise<string>
   assert.ok(failure?.issueId && lot?.issueId, "the re-run maps fresh sample work items");
   const refusal = await world.releasePost(lot.issueId!, secondRunConfig(world).done.id);
   assert.equal(refusal.status, 400);
-  assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"]]);
   return failure.issueId!;
 }
 
@@ -2877,7 +2883,7 @@ for (const run of SECOND_RUN_CASES) {
       secondRunConfig(world).done.id,
     );
     assert.equal(refusal.status, 400);
-    assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+    assert.deepEqual(JSON.parse(await refusal.text()).errorMessages, [NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"]]);
 
     const selfTest = document.getElementById("self-test") as HTMLButtonElement;
     selfTest.click();
@@ -3852,7 +3858,7 @@ test("judging clock keeps step 1 and the gate unchanged at both window edges", {
     const answer = await runClockCase(date);
     assert.equal(answer.fitAt, date);
     assert.equal(answer.gate.status, 400);
-    assert.deepEqual(answer.gate.errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+    assert.deepEqual(answer.gate.errorMessages, [NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"]]);
     assert.deepEqual(answer.snapshot.counts, { ...BASELINE_COUNTS });
     assert.equal(answer.snapshot.results, BASELINE_RESULTS);
     assert.equal(answer.snapshot.flagged, BASELINE_FLAGGED);

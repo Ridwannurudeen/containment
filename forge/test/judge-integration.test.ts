@@ -22,7 +22,7 @@ import {
   draftNoticeText,
   evidenceLinkOf,
   FIXTURE_HOLD_LOT,
-  RELEASE_APPROVAL_REQUIRED,
+  NATIVE_RELEASE_REFUSAL_MESSAGES,
   type ContainmentView,
   type WorkflowProtection,
 } from "../src/containment.ts";
@@ -981,11 +981,11 @@ async function completeTransition(w: World, lotIssueId: string) {
   assert.equal(w.issues.get(lotIssueId)!.fields.status.name, "Done");
 }
 
-async function refusedTransition(w: World, lotIssueId: string) {
+async function refusedTransition(w: World, lotIssueId: string, expectedMessage: string) {
   const recorded = w.issues.get(lotIssueId)!.fields.status.name;
   const response = await postRelease(w, lotIssueId);
   assert.equal(response.status, 400);
-  assert.deepEqual(JSON.parse(await response.text()).errorMessages, [RELEASE_APPROVAL_REQUIRED]);
+  assert.deepEqual(JSON.parse(await response.text()).errorMessages, [expectedMessage]);
   assert.equal(w.issues.get(lotIssueId)!.fields.status.name, recorded);
   assert.notEqual(w.issues.get(lotIssueId)!.fields.status.name, "Done");
 }
@@ -1152,7 +1152,7 @@ test("IE-01 and IE-04 native GP-26Q4 skips imported reads and refuses a concurre
     await importCorrectedExport(w);
     correctedBeforeNativeDecision = true;
   };
-  await refusedTransition(w, lot.issueId!);
+  await refusedTransition(w, lot.issueId!, NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"]);
   assert.equal(correctedBeforeNativeDecision, true);
 });
 
@@ -1218,7 +1218,7 @@ describe("release lease handoff", () => {
       const corrected = await panelSnapshot(w, ext);
       assert.notEqual(corrected.revision, baseline.revision);
       assert.notEqual(corrected.report.hash, baseline.report.hash);
-      await refusedTransition(w, lotIssueId);
+      await refusedTransition(w, lotIssueId, NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"]);
     });
   }
 
@@ -1229,7 +1229,7 @@ describe("release lease handoff", () => {
     assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
     assert.equal(await w.db.leaseSecondsRemaining(SITE, "sample"), 0);
     await importCorrectedExport(w);
-    await refusedTransition(w, lotIssueId);
+    await refusedTransition(w, lotIssueId, NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"]);
   });
 
   test("a failed expiry write releases the validator's lease for a clean retry", async () => {
@@ -1285,7 +1285,7 @@ describe("release lease handoff", () => {
       }, { cloudId: SITE });
       assert.equal(w.issues.get(lotIssueId)?.fields.status.name, "Held");
       assert.deepEqual(await w.db.listReleaseGuards(SITE), []);
-      await refusedTransition(w, lotIssueId);
+      await refusedTransition(w, lotIssueId, NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"]);
     });
   }
 });
@@ -1349,7 +1349,7 @@ describe("seven-step judge journey integration", () => {
 
     assert.deepEqual(await releaseValidation(w, lotQ4.issueId!), {
       result: false,
-      errorMessage: RELEASE_APPROVAL_REQUIRED,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
     });
     assert.deepEqual(railState(panel).states, [
       "done", "current", "next", "next", "check", "next", "next", "next",
@@ -1515,9 +1515,9 @@ describe("seven-step judge journey integration", () => {
 
     assert.deepEqual(await releaseValidation(w, lotQ4.issueId!), {
       result: false,
-      errorMessage: RELEASE_APPROVAL_REQUIRED,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
     });
-    await refusedTransition(w, lotQ4.issueId!);
+    await refusedTransition(w, lotQ4.issueId!, NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"]);
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,current,next,next");
     assert.equal(railState(panel).current, "refused");
     assert.match(railState(panel).action!, /^Step 5 of 7: Check release and review Customer B's notice\. Next action: Try the release transition on GP-26Q4 in Jira\. Check whether Jira refuses it and whether the lot's status changes\. In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft\.$/);
@@ -1585,9 +1585,9 @@ describe("seven-step judge journey integration", () => {
     });
     assert.deepEqual(await releaseValidation(w, lotQ4.issueId!), {
       result: false,
-      errorMessage: RELEASE_APPROVAL_REQUIRED,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
     });
-    await refusedTransition(w, lotQ4.issueId!);
+    await refusedTransition(w, lotQ4.issueId!, NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"]);
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,done,current,next");
     assert.equal(railState(panel).current, "reapproved");
     assert.match(railState(panel).action!, /^Step 6 of 7: Re-hold, approve and release\. Next action: Under its source calibration, choose Repair hold, then Approve release\.$/);
@@ -1647,7 +1647,7 @@ describe("seven-step judge journey integration", () => {
     assert.ok(repairedGeneration);
     assert.deepEqual(await releaseValidation(w, lotQ4.issueId!), {
       result: false,
-      errorMessage: RELEASE_APPROVAL_REQUIRED,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
     });
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,done,current,next");
     assert.equal(railState(panel).current, "reapproved");
@@ -1917,7 +1917,8 @@ describe("seven-step judge journey integration", () => {
     assert.equal(q4?.gate, "stale");
     assert.equal(panel.containment.holds.find(({ lotId }) => lotId === "GP-26Q2")?.obsoleteNotice?.mayWithdraw, true);
     assert.deepEqual(await releaseValidation(w, lot.issueId), {
-      result: false, errorMessage: RELEASE_APPROVAL_REQUIRED,
+      result: false,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
     });
 
     const rail = railState(panel);
@@ -2066,7 +2067,7 @@ describe("seven-step judge journey integration", () => {
     const baseGeneration = baseQ4.generation;
     assert.deepEqual(await releaseValidation(w, lotQ4.issueId!), {
       result: false,
-      errorMessage: RELEASE_APPROVAL_REQUIRED,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
     });
     assert.equal(railState(panel).states.join(","), "done,current,next,next,check,next,next,next");
     assert.equal(railState(panel).current, "drafted");
@@ -2110,9 +2111,9 @@ describe("seven-step judge journey integration", () => {
     });
     assert.deepEqual(await releaseValidation(w, lotQ4.issueId!), {
       result: false,
-      errorMessage: RELEASE_APPROVAL_REQUIRED,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
     });
-    await refusedTransition(w, lotQ4.issueId!);
+    await refusedTransition(w, lotQ4.issueId!, NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"]);
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,next,next,next");
     assert.equal(railState(panel).current, "refused");
     await assertAgreement(w, ext, failureKey, panel, {
@@ -2150,7 +2151,7 @@ describe("seven-step judge journey integration", () => {
     assert.notEqual(repairedQ4.generation, baseGeneration);
     assert.deepEqual(await releaseValidation(w, lotQ4.issueId!), {
       result: false,
-      errorMessage: RELEASE_APPROVAL_REQUIRED,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
     });
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,next,current,next");
     assert.equal(railState(panel).current, "reapproved");
