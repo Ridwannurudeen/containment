@@ -1980,7 +1980,7 @@ export function Panel({
                 >
                   Draft notice
                 </button>}
-                {state?.held && (
+                {state?.held && !staleClear && (
                   <button
                     type="button"
                     aria-label={`Approve release for lot ${lotId}`}
