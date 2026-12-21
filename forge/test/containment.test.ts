@@ -7,17 +7,20 @@ import { createHash } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { reportForCalibration } from "../src/core.ts";
 import {
+  caseReviewRefusalMessage,
   ContainmentService,
   draftNoticeText,
   finishFixtureHold,
   FIXTURE_HOLDER,
   HELD_LABEL,
   mirror,
+  NATIVE_RELEASE_REFUSAL_MESSAGES,
   ONSET_UNAVAILABLE,
   placeFixtureHold,
   placeFixtureOnsetProposal,
   RELEASE_APPROVAL_REQUIRED,
   UNAPPROVED_LABEL,
+  type ReleaseRefusalContext,
   type WorkflowProtection,
 } from "../src/containment.ts";
 import {
@@ -814,7 +817,10 @@ test("mass-v3 corrected export exercises the native eight-step Jira approval seq
   assert(lotContext?.changes.every((change) => !change.includes("GP-BAL01-03")));
   assert.doesNotMatch(JSON.stringify(lotContext), /reviewedLot|fingerprint/);
   const refusal = await f.release();
-  assert.deepEqual(refusal, { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+  assert.deepEqual(refusal, {
+    result: false,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
+  });
   for (const identity of [
     f.failure.issueId,
     old.hash,
@@ -1116,7 +1122,10 @@ test("the Jira validator refuses release without identifying a calibration corre
   assert.equal(current.report, null);
   assert.notEqual(current.revision, reviewed.revision);
   const refusal = await f.release();
-  assert.deepEqual(refusal, { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+  assert.deepEqual(refusal, {
+    result: false,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["source-cleared"],
+  });
   for (const identity of [f.failure.issueId, hash, reviewed.revision, current.revision])
     assert(!refusal.errorMessage?.includes(identity), "workflow refusal exposed evidence identity");
   assert.equal(f.issues.get(f.lot.issueId!)!.fields.status.name, "Held");
@@ -1208,8 +1217,18 @@ test(`the native lot panel scopes its ${check} to caller visibility`, async () =
     transition: { to: { id: "42" } },
   });
   assert.equal(refusal.result, false);
-  assert.deepEqual(refusal, unsigned);
-  assert.deepEqual(refusal, unheld);
+  assert.deepEqual(unheld, {
+    result: false,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
+  });
+  assert.deepEqual(unsigned, {
+    result: false,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
+  });
+  assert.deepEqual(refusal, {
+    result: false,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
+  });
   assert.match(refusal.errorMessage!, /lot panel/i);
   for (const identity of [f.failure.issueId, start.report!.hash, revised.report!.hash, start.revision, revised.revision])
     assert(!refusal.errorMessage?.includes(identity), "workflow refusal exposed restricted evidence identity");
@@ -1424,7 +1443,10 @@ test("mass-v3 zero-consequence swap expires approval and explains the identity r
   assert.notEqual(revised.report!.hash, old.hash);
   assert.notEqual(revised.revision, start.revision);
   const refusal = await f.release();
-  assert.deepEqual(refusal, { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+  assert.deepEqual(refusal, {
+    result: false,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
+  });
   await assert.rejects(
     f.containment.sign(
       SITE,
@@ -3973,8 +3995,14 @@ test("the lot resolver lists authorized approvals while an omitted cause still b
   assert.equal(visible.lotContext?.releaseBlocked, true);
   for (const identity of [second.issueId, second.issueKey, second.record.data.id, other.report.hash])
     assert(!JSON.stringify(visible).includes(identity), "hidden evidence escaped the lot projection");
-  assert.deepEqual(unsignedRefusal, { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
-  assert.deepEqual(await f.release(), unsignedRefusal);
+  assert.deepEqual(unsignedRefusal, {
+    result: false,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
+  });
+  assert.deepEqual(await f.release(), {
+    result: false,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["other-source"],
+  });
 
   await f.containment.hold(SITE, second.issueId, f.lot.id, other.report.hash, SIGNER);
   await f.containment.sign(SITE, second.issueId, f.lot.id, other.report.hash, HOLDER);
@@ -4893,6 +4921,21 @@ test("clearStaleHold releases a lot when NoCurrentFailure clears its sole cause,
   assert.equal(await secondaryOnly.release(), true);
 });
 
+test("validateRelease reports source-cleared when the held source has no current failure report", async () => {
+  const t = twoCauses();
+  await t.hold(t.first, HOLDER);
+  await t.sign(t.first, JUDGE);
+  t.passed.add(t.first);
+  const seen: { reason: string; context: ReleaseRefusalContext | undefined }[] = [];
+  const allowed = await t.service.validateRelease(SITE, t.lotIssueId, "Done", (reason, context) => {
+    seen.push({ reason, context });
+  });
+  assert.equal(allowed, false);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].context, "source-cleared");
+  assert.equal(caseReviewRefusalMessage(seen[0].context), NATIVE_RELEASE_REFUSAL_MESSAGES["source-cleared"]);
+});
+
 test("RL-25: two stale holds clear in either order without approval after both flags are gone", async () => {
   for (const firstIsPrimary of [true, false]) {
     const t = twoCauses();
@@ -5380,7 +5423,10 @@ for (const shipping of ["gated", "ungated", "unreached"] as const)
       assert.match(result.message, shipping === "unreached" ? /unverified.*"Shipped"/ : /unverified.*missing this installation's enabled release validator/);
     }
     // The ordinary gate: unapproved, the additional status is refused with the approval message.
-    assert.deepEqual(await into("44"), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+    assert.deepEqual(await into("44"), {
+      result: false,
+      errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"],
+    });
     assert.deepEqual(await into("45"), { result: true }, "an unconfigured status is not gated");
     await assert.rejects(jira.transition(item.id, "34"), (error) => error instanceof JiraError && error.status === 400);
     assert.equal(item.fields.status.name, "Held");
@@ -5400,8 +5446,10 @@ test("setting or changing the QA approver group invalidates outstanding approval
   f.panel.settings.approverGroup = "QA Approvers";
   const grouped = await f.panelNow();
   assert.notEqual(grouped.revision, start.revision);
-  assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED },
-    "an approval given before the group was set no longer releases");
+  assert.deepEqual(await f.release(), {
+    result: false,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
+  }, "an approval given before the group was set no longer releases");
   const view = (await f.containment.snapshot(SITE, f.failure.issueId, "fictional-qa-member")).holds.find(({ lotId }) => lotId === f.lot.id)!;
   assert.deepEqual([view.approved, view.gate], [false, "stale"]);
   await assert.rejects(
@@ -5413,9 +5461,15 @@ test("setting or changing the QA approver group invalidates outstanding approval
   await f.containment.sign(SITE, f.failure.issueId, f.lot.id, grouped.report!.hash, SIGNER);
   assert.deepEqual(await f.release(), { result: true });
   f.panel.settings.approverGroup = "Other QA";
-  assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+  assert.deepEqual(await f.release(), {
+    result: false,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
+  });
   delete f.panel.settings.approverGroup;
-  assert.deepEqual(await f.release(), { result: false, errorMessage: RELEASE_APPROVAL_REQUIRED });
+  assert.deepEqual(await f.release(), {
+    result: false,
+    errorMessage: NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"],
+  });
 });
 
 test("release gate uses a stored release status id when the status name does not match", async () => {

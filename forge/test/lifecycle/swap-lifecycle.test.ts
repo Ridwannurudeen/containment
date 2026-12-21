@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { MASS_V3_CORRECTIONS } from "../../../shared/sample-lab.ts";
-import { RELEASE_APPROVAL_REQUIRED } from "../../src/containment.ts";
+import { NATIVE_RELEASE_REFUSAL_MESSAGES } from "../../src/containment.ts";
 import {
   SELF_APPROVAL_REFUSED,
   STILL_NEEDS_REVIEW,
@@ -14,6 +14,9 @@ import {
   type RunFacts,
   type RunOutcome,
 } from "./swap-lifecycle-run.ts";
+
+const AWAITING_REFUSAL = NATIVE_RELEASE_REFUSAL_MESSAGES["awaiting-approval"];
+const STALE_REFUSAL = NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"];
 
 interface ReferencePair {
   left: string;
@@ -74,9 +77,9 @@ function lifecycleWorkerCount(): number {
   return Math.max(1, Math.min(8, natural));
 }
 
-const isBlockedRelease = (attempt: ReleaseAttempt): boolean =>
+const isBlockedRelease = (attempt: ReleaseAttempt, expectedMessage: string): boolean =>
   attempt.status === 400 &&
-  attempt.message === RELEASE_APPROVAL_REQUIRED &&
+  attempt.message === expectedMessage &&
   attempt.statusUnchanged;
 
 test(
@@ -116,10 +119,10 @@ test(
     const expect = (condition: boolean, message: string) => {
       if (!condition) problems.push(message);
     };
-    const expectBlocked = (attempt: ReleaseAttempt, label: string) => {
+    const expectBlocked = (attempt: ReleaseAttempt, label: string, expectedMessage: string) => {
       expect(attempt.status === 400, `${label}: status ${attempt.status} instead of 400`);
       expect(
-        attempt.message === RELEASE_APPROVAL_REQUIRED,
+        attempt.message === expectedMessage,
         `${label}: message ${JSON.stringify(attempt.message)}`,
       );
       expect(attempt.statusUnchanged, `${label}: the Jira status changed after a refusal`);
@@ -189,7 +192,7 @@ test(
         fact.staleGate === "stale" && !fact.staleApproved && fact.staleGenerationSame,
         `${label}: the original approval did not go stale (gate ${fact.staleGate})`,
       );
-      expectBlocked(fact.staleRelease, `${label}: release after the exchange`);
+      expectBlocked(fact.staleRelease, `${label}: release after the exchange`, STALE_REFUSAL);
       const expectedAccepted =
         pair.customersChanged &&
         pair.removedCustomers.includes("Fictional Customer B") &&
@@ -217,7 +220,11 @@ test(
           `${label}: the release after withdrawal was not attempted`,
         );
         if (fact.afterWithdrawalRelease)
-          expectBlocked(fact.afterWithdrawalRelease, `${label}: release after withdrawal`);
+          expectBlocked(
+            fact.afterWithdrawalRelease,
+            `${label}: release after withdrawal`,
+            STALE_REFUSAL,
+          );
       } else {
         expect(
           fact.afterWithdrawalRelease === undefined,
@@ -243,7 +250,7 @@ test(
           `${label}: human self-approval ${JSON.stringify(fact.selfApproval)}`,
         );
       }
-      expectBlocked(fact.holdOnlyRelease, `${label}: release after repair hold only`);
+      expectBlocked(fact.holdOnlyRelease, `${label}: release after repair hold only`, AWAITING_REFUSAL);
       expect(
         fact.renewal.approved &&
           fact.renewal.gate === "approved" &&
@@ -284,7 +291,7 @@ test(
         (fact) =>
           fact.staleGate === "stale" &&
           !fact.staleApproved &&
-          isBlockedRelease(fact.staleRelease),
+          isBlockedRelease(fact.staleRelease, STALE_REFUSAL),
       ),
       sameValueResaveKeptApproval: countExchanges(
         (fact) =>
@@ -311,12 +318,12 @@ test(
     const orderB = facts.filter((fact) => !fact.withdrawFirst);
     const sequence = {
       runs: facts.length,
-      staleBlocked: facts.filter((fact) => isBlockedRelease(fact.staleRelease)).length,
+      staleBlocked: facts.filter((fact) => isBlockedRelease(fact.staleRelease, STALE_REFUSAL)).length,
       withdrawalBeforeRenewal: orderA.length,
       withdrawalBeforeRenewalBlocked: orderA.filter(
-        (fact) => fact.afterWithdrawalRelease !== undefined && isBlockedRelease(fact.afterWithdrawalRelease),
+        (fact) => fact.afterWithdrawalRelease !== undefined && isBlockedRelease(fact.afterWithdrawalRelease, STALE_REFUSAL),
       ).length,
-      holdOnlyBlocked: facts.filter((fact) => isBlockedRelease(fact.holdOnlyRelease)).length,
+      holdOnlyBlocked: facts.filter((fact) => isBlockedRelease(fact.holdOnlyRelease, AWAITING_REFUSAL)).length,
       renewedReleaseSucceeded: facts.filter(
         (fact) =>
           fact.releaseAfterRenewal.status === 204 &&
@@ -333,7 +340,7 @@ test(
       ).length,
       orderBTotal: orderB.length,
       statusChangedByWithdrawalAlone: orderA.filter(
-        (fact) => fact.afterWithdrawalRelease === undefined || !isBlockedRelease(fact.afterWithdrawalRelease),
+        (fact) => fact.afterWithdrawalRelease === undefined || !isBlockedRelease(fact.afterWithdrawalRelease, STALE_REFUSAL),
       ).length,
     };
 
