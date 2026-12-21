@@ -143,6 +143,7 @@ interface AmendmentFacts {
 
 interface Facts {
   schemaVersion: number;
+  judgedBuild: { candidate: number; commit: string; version: string; date: string };
   sample: {
     id: string;
     policy: string;
@@ -783,6 +784,7 @@ describe("submission-truth facts match the engine and sample", () => {
       ["privacy, terms and support", /privacy|terms|support/i],
       ["repository layout", /layout|repository/i],
       ["verify a checkout", /checkout|verify/i],
+      ["live receipts", /live receipts/i],
       ["pending live proof", /pending live proof|live proof/i],
       ["known limits", /limits/i],
       ["license", /license/i],
@@ -847,6 +849,74 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.match(text, /19 Dec 2026/, "the README surfaces the dated staging evidence");
     assert.match(text, /staging candidate 3/, "the README names the staging candidate for the recorded evidence");
     assert.match(text, /docs\/release\/judge-guide\.md/, "the README cites the file holding the staging receipts");
+    assert.match(text, /docs\/release\/live-receipts\.md/, "the README cites the judged-build live receipts");
+    const receiptTable = readRepo("docs/release/live-receipts.md").split(/\r?\n/);
+    const receiptHeader = receiptTable.find((line) => line.startsWith("| Receipt |"));
+    assert.ok(receiptHeader, "live-receipts.md carries a receipt table");
+    const receiptColumns = receiptHeader.split("|").map((cell) => cell.trim()).slice(1, -1);
+    assert.deepEqual(receiptColumns, [
+      "Receipt", "Item", "Candidate", "Commit", "Version", "Environment", "Date", "Tester", "Observed result", "Measurement",
+    ]);
+    const receiptRows = receiptTable.filter((line) => /^\| L\d+-[a-z0-9-]+ \|/.test(line));
+    assert.ok(receiptRows.length >= 6, "live-receipts.md records each judged-build receipt");
+    for (const row of receiptRows) {
+      const cells = row.split("|").map((cell) => cell.trim()).slice(1, -1);
+      assert.equal(cells.length, 10, "receipt row has ten columns: " + row);
+      assert.match(cells[2], new RegExp("^candidate " + facts.judgedBuild.candidate + "$"), "receipt candidate: " + row);
+      assert.equal(cells[3], facts.judgedBuild.commit, "receipt commit: " + row);
+      assert.equal(cells[4], facts.judgedBuild.version, "receipt version: " + row);
+      assert.equal(cells[5], "production", "receipt environment: " + row);
+      assert.equal(cells[6], facts.judgedBuild.date, "receipt date: " + row);
+      assert.ok(cells[7].length > 0, "receipt tester: " + row);
+      assert.ok(cells[8].length > 0, "receipt observation: " + row);
+    }
+    const readmeLines = text.split(/\r?\n/);
+    const liveAt = readmeLines.findIndex((line) => /^### Live receipts on the judged build$/.test(line));
+    assert.notEqual(liveAt, -1, "the README carries a Live receipts section");
+    const pendingAt = readmeLines.findIndex((line) => line === "## Pending live proof");
+    assert.ok(liveAt < pendingAt, "the Live receipts section sits before Pending live proof");
+    const liveSection = readmeLines.slice(liveAt, pendingAt).join("\n");
+    assert.match(liveSection, /seen live on the judged build/i, "the Live receipts section states what was seen live");
+    assert.match(liveSection, /`L\d+-[a-z0-9-]+`/, "the Live receipts section names a judged-build receipt id");
+    const pendingEnd = readmeLines.findIndex((line, index) => index > pendingAt && /^## /.test(line));
+    const pendingSection = readmeLines.slice(pendingAt, pendingEnd === -1 ? readmeLines.length : pendingEnd).join("\n");
+    assert.ok(
+      pendingSection.includes("open until recorded on the judged build and are not claimed as live results here"),
+      "the Pending live proof section keeps its qualifier",
+    );
+    const pendingBullets = pendingSection.split(/\r?\n/).filter((line) => line.startsWith("- "));
+    assert.ok(pendingBullets.length > 0, "the Pending live proof list is not empty");
+    for (const required of [/distribution link/i, /populated upgrade/i, /stale approval/i, /guard recovery/i, /reconciler/i, /two-account/i, /Teamwork Graph/i, /phone layout/i, /MCP enablement/i, /walkthrough/i]) {
+      assert.ok(pendingBullets.some((bullet) => required.test(bullet)), "Pending live proof still lists " + required);
+    }
+    // Every item that was pending on main stays pending here.
+    const mainPending: Array<[string, RegExp]> = [
+      ["distribution install and upgrade", /distribution link/i],
+      ["fresh software space from Configure", /Creating a fresh software space from Configure on the judged build/i],
+      ["stale approval refusal", /stale approval/i],
+      ["guard recovery and reconciler", /guard recovery/i],
+      ["two-account run", /two-account/i],
+      ["Teamwork Graph", /Teamwork Graph/i],
+      ["phone layout", /phone layout/i],
+      ["Rovo answers", /Rovo agent questions/i],
+      ["MCP enablement", /MCP enablement/i],
+      ["walkthrough", /walkthrough/i],
+    ];
+    for (const [name, pattern] of mainPending) {
+      const staysPending = pendingBullets.some((bullet) => pattern.test(bullet));
+      assert.ok(staysPending, "Pending live proof keeps " + name);
+    }
+    const l1Row = readRepo("docs/release/live-receipts.md").split(/\r?\n/).find((line) => line.startsWith("| L1-guided-setup |"));
+    assert.ok(l1Row, "receipt L1-guided-setup exists");
+    const l1Observed = l1Row.split("|").map((cell) => cell.trim()).slice(1, -1)[8];
+    assert.ok(
+      l1Observed.includes("Verify Jira refusal on held GP-26Q4: Done"),
+      "receipt L1-guided-setup records the guided setup and validator attachment check",
+    );
+    assert.equal(/seen live on the judged build/i.test(pendingSection), false, "pending items are not claimed as seen live");
+    for (const bullet of pendingBullets) {
+      assert.equal(/`L\d+-[a-z0-9-]+`/.test(bullet), false, "a pending item names no judged-build receipt: " + bullet);
+    }
     const checked = checkJson(["--files", file, "--draft"]);
     assert.equal(checked.status, 0);
     assert.deepEqual(
@@ -2411,6 +2481,29 @@ function repoFilesUnder(directory: string): string[] {
 }
 
 describe("check-submission.mjs on corrupted temp copies", () => {
+  test("publish mode exits 0 on the publish-ready fixture with the owner fields filled", () => {
+    const fixture = fileURLToPath(new URL("scripts/fixtures/publish-ready", root));
+    assert.ok(existsSync(fixture), "the publish-ready fixture exists");
+    const { status, report } = checkJson(["--publish", "--root", fixture]);
+    assert.equal(
+      status,
+      0,
+      report.findings.map((finding) => `${finding.file}:${finding.line} [${finding.rule}] ${finding.message}`).join("\n"),
+    );
+    assert.deepEqual(report.findings, []);
+    for (const file of [
+      "README.md",
+      "docs/release/devpost-draft.md",
+      "docs/release/judge-guide-final.md",
+      "docs/release/judge-guide.md",
+    ]) {
+      assert.ok(report.files.includes(file), "the publish scan reads the fixture file " + file);
+    }
+    const liveGuide = checkJson(["--publish", "--files", "docs/release/judge-guide.md"]);
+    assert.equal(liveGuide.status, 1, "publish mode still refuses the live draft while owner fields remain");
+    assert.ok(liveGuide.report.summary.errors > 0, "the live draft has publish-mode errors");
+  });
+
   test("reports a wrong sample figure at its file and line without touching the copy", () => {
     tempRepo((directory) => {
       const corrupted = corrupt(

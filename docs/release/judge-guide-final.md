@@ -22,6 +22,17 @@ The panel's Hero walkthrough tracks the same journey from guide step 4 onward in
 9. **See the stale refusal and withdraw the draft.** (In-app step 5 of 7.) On **Look-back**, select **GP-26Q4**, expand its **Containment** panel marked **Lot**, and try **Done** again: refused. The source now reads `Review this source again. Its hold or approval is for older evidence.` Click **Open source calibration <KEY>**, choose **Review containment**, then **Withdraw draft <KEY>** on GP-26Q2 (draft key from step 5).
 10. **Re-hold, approve and release.** (In-app step 6 of 7.) In **Lots and customers**, select **GP-26Q4**, expand its **Containment** panel marked **Lot**; choose **Repair hold** and **Approve release**, then transition to **Done**: the lot shows `Jira status Done.`
 
+## Live receipts on the judged build
+
+Production candidate 18 (main `49bbf3f`, app version 4.1.0) was observed in the browser on the demo Jira Cloud site on 21 Dec 2026. The rows are recorded in `docs/release/live-receipts.md`; staging observations on candidates 16 and 17 are recorded in `docs/release/judge-guide.md`.
+
+- Guided setup on a fresh space reached four of four steps Done in about two minutes, including the check that Jira refused Done on held GP-26Q4 while the lot stayed To Do (seen live on the judged build, receipt `L1-guided-setup`).
+- Self-test passed six of six (seen live on the judged build, receipt `L2-self-test`).
+- Look-back on the failed calibration showed 16 results need review, with Fictional Customers B and C (seen live on the judged build, receipt `L3-look-back`).
+- Edit lab opened the production Lab page (seen live on the judged build, receipt `L4-edit-lab`).
+- The Containment look-back Rovo agent answered from production data that GP-26Q4 now fails, held, approval awaiting (seen live on the judged build, receipt `L5-rovo-answer`).
+- The first open of the Look-back took about 35 seconds live on candidate 18 (seen live on the judged build, receipt `L6-first-open`).
+
 ## If something goes wrong
 
 | If you see | Do |
