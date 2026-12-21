@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { ForgeSQLAPIError } from "@forge/sql";
 import { SAMPLES, SELECTABLE_SAMPLES } from "../../shared/sample-lab.ts";
-import { createAgentActions } from "../src/actions.ts";
+import { createAgentActions, type AgentTool } from "../src/actions.ts";
 import { createAmendmentPreview } from "../src/amend.ts";
 import { ContainmentService } from "../src/containment.ts";
 import {
@@ -23,11 +23,17 @@ import {
   workflowInput,
 } from "../src/index.ts";
 import { Jira, type JiraResponse, type JiraTransport } from "../src/jira.ts";
-import { readOnlyJira } from "../src/mcp.ts";
+import { createAgentHandler, readOnlyJira } from "../src/mcp.ts";
 import { SETTINGS_CHANGED } from "../src/records.ts";
 import { LabService, settingsVersion, WRITE_LEASE_SECONDS } from "../src/service.ts";
 import { SetupSelfTest } from "../src/setup.ts";
 import { WorkflowSetup, type WorkflowSetupInput } from "../src/workflow.ts";
+import {
+  ContractRecorder,
+  forgeSqlBoundError,
+  jiraSearchPage,
+  rovoPayload,
+} from "./platform-contract.ts";
 
 export const SITE = "site-setup-chain";
 export const PROJECT_ID = "10000";
@@ -42,14 +48,16 @@ export const HELD_STATUS_ID = "9002";
 const HOLD_TRANSITION_ID = "9001";
 export const FIXTURES = new URL("../../../test/fixtures/jira-shapes/", import.meta.url);
 
-class MemorySql implements SqlAdapter {
+export class MemorySql implements SqlAdapter {
   readonly db = new DatabaseSync(":memory:");
+  readonly contract: ContractRecorder;
   readonly migrations = new Set<string>();
   now = 1_800_000_000;
   claim?: () => Promise<boolean>;
   private claimed = false;
 
-  constructor() {
+  constructor(contract: ContractRecorder = new ContractRecorder()) {
+    this.contract = contract;
     this.db.function("UNIX_TIMESTAMP", () => this.now);
   }
 
@@ -89,6 +97,9 @@ class MemorySql implements SqlAdapter {
     statement: string,
     parameters: SqlValue[],
   ): Promise<{ rows: unknown }> {
+    const violation = this.contract.sql(statement);
+    if (violation)
+      throw forgeSqlBoundError(violation.message.endsWith("OFFSET") ? "OFFSET" : "LIMIT");
     if (statement === "SELECT name FROM __migrations")
       return { rows: [...this.migrations].map((name) => ({ name })) };
     const table = /(?:FROM|INTO) (asfound_schema|asfound_release_guards|asfound_settings)\b/.exec(
@@ -543,7 +554,8 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
     currentActor: ADMIN_ACCOUNT,
   };
   const { issues, calls, validatorPayloads, validatorRef } = state;
-  const sql = new MemorySql();
+  const contract = new ContractRecorder();
+  const sql = new MemorySql(contract);
   const storageDb = new Database(sql);
   const db = new Database(sql, undefined, { deferSchema: true });
   const clock = options.clock ?? (() => NOW);
@@ -610,6 +622,8 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
     });
     const base = basePath(path);
     const json = (status: number, value?: unknown) => response(status, value);
+    const violation = contract.jira(method, path, body);
+    if (violation) return json(violation.status, { errorMessages: [violation.message] });
 
     if (base === "/rest/forge/1/app/properties") {
       if (method === "GET")
@@ -712,11 +726,9 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
         refuseSearch = undefined;
         return json(status, { errorMessages: ["Fictional search refusal."] });
       }
-      // Jira's search API documents "up to 5 issue properties" per request.
-      if (requestedProperties.length > 5)
-        return json(400, { errorMessages: ["A search can include at most 5 issue properties."] });
+      const page = jiraSearchPage(list, body);
       return json(200, {
-        issues: list.map((issue) => ({
+        issues: page.items.map((issue) => ({
           id: issue.id,
           key: issue.key,
           fields: issue.fields,
@@ -726,7 +738,8 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
               .filter(([, value]) => value !== undefined),
           ),
         })),
-        isLast: true,
+        isLast: page.isLast,
+        ...(page.nextPageToken === undefined ? {} : { nextPageToken: page.nextPageToken }),
       });
     }
     if (base === "/rest/api/3/issue" && method === "POST") {
@@ -950,6 +963,21 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
     service: new LabService(db.readOnly(), agentJira, SAMPLES["mass-v3"]),
     now: () => clock(),
   });
+  const invokeRovo = async (
+    tool: AgentTool,
+    input: Record<string, unknown>,
+    actor = state.currentActor,
+  ) => {
+    const handler = createAgentHandler(tool, actions, appContext);
+    const payload = rovoPayload(input);
+    const started = Date.now();
+    const reply = await handler(payload, {
+      principal: { accountId: actor },
+      installContext: `ari:cloud:jira::site/${SITE}`,
+    });
+    contract.action(payload, reply, Date.now() - started);
+    return reply as { ok: boolean; value?: unknown; error?: string };
+  };
   const setup = new SetupSelfTest(
     db,
     appJira,
@@ -1043,10 +1071,13 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
     actor = ADMIN_ACCOUNT,
   ): Promise<ResolverReply> => {
     state.currentActor = actor;
-    return adminResolver({
+    const started = Date.now();
+    const reply = await adminResolver({
       call: { functionKey: name, payload },
       context: { cloudId: SITE, accountId: actor },
-    }) as Promise<ResolverReply>;
+    }) as ResolverReply;
+    contract.resolver(payload, reply, Date.now() - started);
+    return reply;
   };
   const invokeLab = async (
     name: string,
@@ -1055,13 +1086,16 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
     actor = MEMBER_ACCOUNT,
   ): Promise<ResolverReply> => {
     state.currentActor = actor;
-    return labResolver(
+    const started = Date.now();
+    const reply = await labResolver(
       {
         call: { functionKey: name, payload },
         context: { cloudId: SITE, accountId: actor, extension },
       },
       { principal: { accountId: actor } },
-    ) as Promise<ResolverReply>;
+    ) as ResolverReply;
+    contract.resolver(payload, reply, Date.now() - started);
+    return reply;
   };
 
   const labPathFor = (projectKey: string) =>
@@ -1097,8 +1131,10 @@ export function createWorld(options: WorldOptions, previous?: ReinstallState) {
     calls,
     validatorPayloads,
     guardedTransitions,
+    contract,
     invokeAdmin,
     invokeLab,
+    invokeRovo,
     actions,
     userTransport,
     issues,
