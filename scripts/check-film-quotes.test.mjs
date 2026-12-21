@@ -188,7 +188,7 @@ test("film-kit QA output carries no absolute local path", () => {
   ];
   for (const file of files) {
     const text = readFileSync(file, "utf8");
-    assert.equal(/[A-Za-z]:\\\\|\/Users\/|\bgudma\b/i.test(text), false, `absolute local path in ${path.relative(filmKitRoot, file)}`);
+    assert.equal(/[A-Za-z]:\\\\|\/Users\/|\/home\//i.test(text), false, `absolute local path in ${path.relative(filmKitRoot, file)}`);
   }
 });
 
