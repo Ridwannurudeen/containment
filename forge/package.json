@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Containment: native Forge app for calibration look-back and lot containment in Jira",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "scripts": {
     "build": "tsc -p tsconfig.backend.json && tsc --noEmit && node scripts/build.mjs",
     "test": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc && node --test --test-force-exit \"dist/forge/test/*.test.js\" \"dist/forge/ui/test/*.test.js\"",

@@ -202,4 +202,4 @@ The following are open until recorded on the judged build and are not claimed as
 
 ## License
 
-`forge/package.json` and `bench-bridge/package.json` declare `UNLICENSED`. Third-party dependency notices for distributed artifacts are retained in [NOTICE](NOTICE) and verified offline with `node scripts/check-notice.mjs`.
+The source code is MIT licensed, see [LICENSE](LICENSE). Third-party dependency notices for distributed artifacts are retained in [NOTICE](NOTICE) and verified offline with `node scripts/check-notice.mjs`.

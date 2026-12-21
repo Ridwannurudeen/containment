@@ -383,7 +383,7 @@ test("readme lane wording shapes do not create false reds", () => {
     "",
     "The lifecycle recorded 302 of 302 runs completed; B withdrawals were accepted in 16 of 151 runs and refused in 135 of 151 runs in each action order, or 32 accepted and 270 refused across the 302 runs. The other 150 exchange pairs need a second person.",
     "",
-    "Inline `UNLICENSED` and `Transition` are not UI claims.",
+    "Inline `MIT` and `Transition` are not UI claims.",
     "",
     "This is an offline simulation over one fictional cohort; it is not a live Jira result.",
   ].join("\n");
