@@ -1,5 +1,5 @@
 {
-  "pin": "49face7",
+  "pin": "6e2aeb8",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|342": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -30,7 +30,7 @@
     "Configuration and actor-linked state belong in authorized Forge SQL|docs/release/manifest-truth.md|29": "e034d68cebdd71fa126703b9c23d765d12859ed7965fc3ec88c60f63a7c7fb53",
     "Configuration and actor-linked state belong in authorized Forge SQL|docs/release/manifest-truth.md|29-37": "022c26204db60076f3d238f7a4a91df487075adac84ea65e0871c57d4088baf1",
     "Consequence | Exchanges|docs/validation/reference/swap-census.md|9-15": "e9ee56a61249951293e48fcff2d6cfc5e4b592a80cd7724d56c8838fcddaac96",
-    "Containment helps calibration and quality teams decide|docs/release/judge-guide-final.md|3": "7dffc5524516020ff8c74c2da82194a3da8e04344bbf69bd2c6656695561ee6f",
+    "Containment helps calibration and quality teams decide|docs/release/judge-guide-final.md|3": "1e2f57772348202a0fc0a7730093cdc02e14f029fe44ac16dac2006fca4e62a7",
     "Containment stopped on an unexpected reply|forge/src/reply-sanitizer.ts|66": "974005df3c9656769265ec1a570ac0e5645195d61d4e054e69375b803f706ed3",
     "Containment uses Jira installation|docs/privacy-policy-draft.md|7": "afe5c60fd21ccbf93731d941e15cc1fa1f71c54fe13a2a6d350a3fd8d45a0340",
     "Containment uses Jira installation|docs/privacy-policy-draft.md|7,19,31": "fdb32c9084fbdcb652a8971e3a2542dbb99fe2da30ee9d73e68bb6393a31a8ee",
@@ -170,7 +170,7 @@
     "Spreadsheet oracle (offline asset)|docs/release/checklist.md|19": "2b8549cac50d2958f8056af203347e5619c2f0f294e62d38e1e9f58efc47a75e",
     "Staging evidence (19 and 20 Dec 2026)|docs/release/judge-guide.md|38": "ef4c81ff114682c5d8a401cc52ee9fb3cb782c8e4ad23e2fb04a902a5a59a390",
     "Staging evidence (19 and 20 Dec 2026)|docs/release/judge-guide.md|38,103": "45e329e6854e8736cd26d4c0071434bc1716c04767911b4da9ded8f45aa38ba3",
-    "Staging evidence (19 and 20 Dec 2026)|docs/release/judge-guide.md|38-40": "eddab0cbc7aa3d64dc0b597709b7ee04c828063fa20ba5537d15147a3c3f71bb",
+    "Staging evidence (19 and 20 Dec 2026)|docs/release/judge-guide.md|38-40": "1b0773376236e8b1d08ea0cd5afa6c671e5cdc682a8e6e04aeb1b1ffbb3b568e",
     "Stale approval refusal|docs/release/checklist.md|98-99": "2ea291cd2f6cb246f14f73b9adf03e7442d5b25b7f32dadbf5282cbde04daa04",
     "Sterilisation temperature chain (fictional)|shared/sample-names.ts|2": "82bf2ae2946485dce8012afec3cd4112af4dbc29b0f40a78b2e43b83a6ed0ae8",
     "Still conform | 49|docs/numbers.md|35-37": "fbb82e6b3d18d8297f104df1f6b2f4e643476d0b98023c683d1c2231a888c57e",
@@ -188,7 +188,7 @@
     "The current lab contains the imported readings.|forge/ui/src/App.tsx|486": "c0ae261558341218f36a619bc215e57709d1b5f997f7ca9f1b3c8c02ab25c9e2",
     "The evidence changed since the hold or approval was recorded.|forge/ui/src/Panel.tsx|1539,1613": "198eaa95ba120a12fbefc84ae29bc3a37ebf5f7466dfd96e01276b5d79810d66",
     "The evidence changed. Review the refreshed lot.|forge/ui/src/App.tsx|1034,1079,1259-1260": "7002ab1818672eddc7547ac2eb4e262aad5a756a5802fb4d387c44984b569124",
-    "The first open after install or an update can take up to 30 seconds|docs/release/judge-guide.md|26": "b91bfa0a914583ece15b2565a31f1990d05859de393b0ae99eebf58eb3478e1f",
+    "The first open after install or an update can take up to 30 seconds|docs/release/judge-guide.md|26": "de6183935426f1d943f2e56e48bcfdd2b9afc887dd3918c2d340ae0ce3f25431",
     "The native Rovo agent and MCP tools use|docs/release/manifest-truth.md|7": "24bad966415505578d662df7f54c43a112183cb58f819324b78efde646365f50",
     "The native Rovo agent and MCP tools use|docs/release/manifest-truth.md|7,23-27": "efeda53ac586aeb52f7fb9626be764cbb05241a18885f80d378c6e736f05adb5",
     "The onset proposal could not be confirmed. Review the current onset before continuing.|forge/ui/src/App.tsx|1160": "91217ddc5e1d23b8d3959f50f49a1037e7d1945616cd336dad1c61735a4f6bf9",
