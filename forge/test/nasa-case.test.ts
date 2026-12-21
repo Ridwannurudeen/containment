@@ -22,7 +22,7 @@ function fixtureJson() {
   );
 }
 
-/** NASA-HDBK-8739.19-4 Appendix G.3, Table G-2, as transcribed in the brief. */
+/** NASA-HDBK-8739.19-4 Appendix G.3, Table G-2 (PDF page 188, printed page 168). */
 const PUBLISHED = {
   uutLower: -10,
   uutUpper: 8,
@@ -162,8 +162,9 @@ describe("NASA-HDBK-8739.19-4 G.3 imported case", () => {
     assert.equal(flagged(result), true);
 
     // Step policy: the recorded as-found -2.81 mV is applied as the bias.
-    // Corrected value 4.81 - (-2.81) = 7.62 mV sits inside the guarded band
-    // [lower + w, upper - w] = [-7.67, 5.67], so the engine says indeterminate.
+    // Corrected value 4.81 - (-2.81) = 7.62 mV sits outside the inner band
+    // [-7.67, 5.67] and inside the outer band [-12.33, 10.33], so the engine
+    // says indeterminate.
     const step = result.models.step;
     assert.deepEqual(step.bias, [-2.81, -2.81]);
     assert.deepEqual(step.corrected, [7.62, 7.62]);
@@ -183,6 +184,26 @@ describe("NASA-HDBK-8739.19-4 G.3 imported case", () => {
     assert.deepEqual(result.models.bounded.corrected, [4.81, 7.62]);
     assert.equal(result.models.bounded.verdict, "indeterminate");
     assert.equal(result.models.linear.verdict, "indeterminate");
+  });
+
+  test("with a simple decision rule the same reading still conforms and is not flagged", () => {
+    const document = parseCase(fixtureJson());
+    document.lots[0].specifications[0].decisionRule = { kind: "simple" };
+    const report = evaluateImportedCase(document, "step").report;
+    assert.ok(report);
+    assert.equal(report.results.length, 1);
+    const result = report.results[0];
+    assert.deepEqual(result.models.step.corrected, [7.62, 7.62]);
+    assert.equal(result.models.step.verdict, "conforms");
+    assert.equal(result.overall, "still conforms");
+    assert.equal(flagged(result), false);
+    assert.deepEqual(report.counts, {
+      "still conforms": 1,
+      "not made worse": 0,
+      "not accepted at release": 0,
+      indeterminate: 0,
+      "now fails": 0,
+    });
   });
 
   test("a stale review cannot be closed or released after a 2-row CSV amendment", async () => {
@@ -333,7 +354,7 @@ describe("NASA-HDBK-8739.19-4 G.3 imported case", () => {
       "shipped true",
       "prior pass calibration",
       "2006-04-19",
-      "coverage factor k 2",
+      "coverage factor k 1",
       "adjusted false",
       "guard band 2.33 mV",
       "this note row",
@@ -343,7 +364,7 @@ describe("NASA-HDBK-8739.19-4 G.3 imported case", () => {
     assert.equal(document.calibrations[0].id, "G3-MTE-CAL-PRIOR");
     assert.equal(document.lots[0].customer, CUSTOMER);
     assert.equal(document.lots[0].shipped, true);
-    assert.equal(document.lots[0].specifications[0].k, 2);
+    assert.equal(document.lots[0].specifications[0].k, 1);
     assert.equal(document.lots[0].specifications[0].decisionRule.kind, "guarded");
   });
 });
