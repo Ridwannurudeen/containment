@@ -38,6 +38,7 @@ export function createAgentHandler(
         throw appError(APP_ERROR_CODE, "Invalid tool inputs.");
       const input = { ...payload } as Record<string, unknown>;
       delete input.context;
+      delete input.orgId;
       const value = await actions(tool, input, site);
       const encoded = JSON.stringify(value, (_key, entry: unknown) => {
         if (typeof entry === "number" && !Number.isFinite(entry))
