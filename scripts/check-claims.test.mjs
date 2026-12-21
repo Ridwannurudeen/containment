@@ -1,0 +1,435 @@
+// Offline tests for the release claim-to-evidence checker.
+// Run with: node --test scripts/check-claims.test.mjs
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  LEDGER_PATH,
+  deriveFixtureFacts,
+  findUiEvidence,
+  verifyAll,
+} from "./check-claims.mjs";
+
+const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (relativePath) => readFileSync(path.resolve(repositoryRoot, relativePath), "utf8");
+
+// Frozen copies of the two judge-facing documents keep the mutation and
+// planned-edit suite stable while the live documents are reworded freely.
+// They are applied through overlays, so the live docs still go through the
+// number, label, quote, key-claim phrase, deny-list and lifecycle checks.
+const FROZEN_DOCS = new Set(["docs/release/devpost-draft.md", "docs/release/judge-guide-final.md"]);
+const frozenFixture = (file) => `scripts/fixtures/${path.basename(file)}`;
+const readSource = (file) => (FROZEN_DOCS.has(file) ? read(frozenFixture(file)) : read(file));
+
+function verifyWithDiskMutation(file, mutated) {
+  const full = path.resolve(repositoryRoot, file);
+  const original = readFileSync(full, "utf8");
+  try {
+    writeFileSync(full, mutated);
+    return verifyAll();
+  } finally {
+    writeFileSync(full, original);
+  }
+}
+
+test("fixture-derived census and baseline figures are the claimed tuple", () => {
+  const facts = deriveFixtureFacts();
+  assert.deepEqual(
+    [
+      facts.census.exchanges,
+      facts.census.flaggedChanged,
+      facts.census.customersChanged,
+      facts.sample.measurements,
+      facts.sample.inScope,
+      facts.sample.stillConform,
+      facts.sample.nowFail,
+      facts.sample.indeterminate,
+    ],
+    [151, 52, 16, 71, 65, 49, 8, 8],
+  );
+  assert.equal(facts.census.categories["Same individual verdicts"], 97);
+  assert.equal(facts.census.differentFlaggedIdsSameCustomers, 36);
+  assert.equal(facts.census.differentShippedCustomers, 16);
+  assert.equal(
+    facts.census.differentFlaggedIdsSameCustomers + facts.census.differentShippedCustomers,
+    facts.census.flaggedChanged,
+    "52 = 36 + 16",
+  );
+  assert.equal(facts.census.categories["Same flagged IDs, different verdicts"], 2);
+  assert.equal(facts.sample.requireReview, 16);
+  assert.equal(facts.julyPreview.requireReview, 11);
+  assert.deepEqual(
+    [facts.thermal.records, facts.thermal.measurements, facts.thermal.stillConform, facts.thermal.nowFail, facts.thermal.requireReview],
+    [13, 25, 21, 4, 4],
+  );
+  assert.equal(facts.thermal.pinnedReview, 0);
+  assert.equal(facts.sample.reviewScope.blanket.shippedCustomers, 3);
+  assert.equal(facts.corrected.reviewScope.evidenceDirected.shippedCustomers, 1);
+});
+
+test("release documents, key claims table and staging receipts verify at this head", () => {
+  const result = verifyAll();
+  assert.deepEqual(
+    result.violations,
+    [],
+    result.violations.map((violation) => `${violation.source}: ${violation.kind}: ${violation.claim ?? ""} ${violation.message}`).join("\n"),
+  );
+  assert.equal(result.ok, true);
+  assert.ok(result.counts.numbers > 300, "numbers are compared with runtime values");
+  assert.equal(result.counts.numbers, result.counts.numberTokens, "every extracted number has a value comparison rule");
+  assert.ok(result.counts.buttonLabels > 500, "labels are checked against exact UI literals");
+  assert.ok(result.counts.keyClaims >= 20 && result.counts.keyClaims <= 30, "curated key claims table has about 20 rows");
+  assert.equal(result.counts.tests, 23, "key claims name existing test titles");
+  assert.equal(result.counts.receipts, 3, "live receipts are named in the key claims table");
+  assert.equal(result.proven.some((claim) => claim.kind === "behaviour claim"), false, "no keyword behaviour proof is reported");
+  assert.equal(existsSync(path.resolve(repositoryRoot, LEDGER_PATH)), false, "generated claims ledger is removed");
+});
+
+test("key claims table rejects a missing test title, a wrong number and an unmeasured staging phrase", () => {
+  const source = read("docs/release/key-claims.md");
+  const missingTitle = verifyAll({
+    overlays: new Map([["docs/release/key-claims.md", source.replace("test: every figure in the table is recomputed from the engine", "test: no such test title exists")]]),
+  });
+  assert.equal(missingTitle.ok, false);
+  assert.ok(missingTitle.violations.some((violation) => /named test title not found/.test(violation.message)));
+
+  const wrongNumber = verifyAll({
+    overlays: new Map([["docs/release/key-claims.md", source.replace("The mass-v3 sample has 71 measurements", "The mass-v3 sample has 72 measurements")]]),
+  });
+  assert.equal(wrongNumber.ok, false);
+  assert.ok(wrongNumber.violations.some((violation) => /do not match runtime values/.test(violation.message)));
+
+  const noStagingPhrase = verifyAll({
+    overlays: new Map([["docs/release/key-claims.md", source.replace("Measured on staging candidate 7, 19 Dec 2026, the warm panel load took about 5 seconds after Jira rendered.", "The warm panel load took about 5 seconds after Jira rendered.")]]),
+  });
+  assert.equal(noStagingPhrase.ok, false);
+  assert.ok(noStagingPhrase.violations.some((violation) => /Measured on staging/.test(violation.message)));
+});
+
+test("UI labels require exact literals and full rendered template forms", () => {
+  assert.ok(findUiEvidence("Preview the investigation").some((proof) => proof.startsWith("UI literal in ")));
+  assert.ok(findUiEvidence("Approve release").length > 0);
+  assert.ok(findUiEvidence("Lab settings").length > 0);
+  assert.deepEqual(findUiEvidence("Preview the inquiry"), []);
+  assert.deepEqual(findUiEvidence("Preview and auto-release"), []);
+  assert.deepEqual(findUiEvidence("Lab dashboard"), []);
+  assert.deepEqual(findUiEvidence("Not a real Containment label 92731"), []);
+
+  assert.ok(findUiEvidence("Look-back: REF-100G").length > 0, "full rendered look-back heading");
+  assert.ok(findUiEvidence("Look-back: REF-PRT").length > 0, "full rendered thermal look-back heading");
+  assert.deepEqual(findUiEvidence("Look-back: REF-100X"), [], "unrendered placeholder value does not match");
+  assert.ok(findUiEvidence("Preview 03 ↔ 20").length > 0, "full rendered preview label");
+  assert.deepEqual(findUiEvidence("Preview 03 ↔ 99"), [], "unknown suffix does not match");
+  assert.ok(findUiEvidence("Open failed calibration <KEY>").length > 0, "documented rendered template form");
+  assert.deepEqual(findUiEvidence("Open failed calibration anything"), []);
+});
+
+test("every review mutation stays red without a write escape", () => {
+  const mutations = [
+    ["a", "docs/release/devpost-draft.md", "and 16 change which shipped customers need review", "and 17 change which shipped customers need review", "number/count"],
+    ["a2", "docs/release/devpost-draft.md", "and 300 randomized local recovery sequences", "and 302 randomized local recovery sequences", "number/count"],
+    ["a3", "docs/release/devpost-draft.md", "150 human holders were refused", "151 human holders were refused", "number/count"],
+    ["b", "docs/release/judge-guide-final.md", "Choose **Preview the investigation**, then", "Choose **Preview the inquiry**, then", "button label"],
+    ["b2", "docs/release/judge-guide-final.md", "opening the **Lab settings** page", "opening the **Lab dashboard** page", "button label"],
+    ["c", "forge/ui/src/Panel.tsx", "<p>Held by the fictional sample technician.</p>", "<p>Held by a sample holder.</p>", "quoted string"],
+    ["c2", "forge/ui/src/Panel.tsx", '? "Release requirements are outstanding."', '? "Release is blocked."', "quoted string"],
+    ["d", "docs/release/judge-guide-final.md", "`Look-back: REF-100G`, 71 measurements", "`Look-back: REF-100G`, 72 measurements", "number/count"],
+    ["d2", "docs/release/bonus-writeups.md", "Hero figures unchanged: 71, 65,", "Hero figures unchanged: 72, 65,", "number/count"],
+    ["d3", "docs/release/devpost-draft.md", "full 71-row export", "full 72-row export", "number/count"],
+    ["e", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Containment emails the drafted customer notice to the affected customer automatically.", "guarded-sentence"],
+    ["e2", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. The release gate lets any Jira user release a held lot without a second-person approval.", "guarded-sentence"],
+    ["f", "docs/release/devpost-draft.md", "under **What the correction changed**", "under **What the fix altered**", "button label"],
+    ["g", "docs/release/devpost-draft.md", "across four lots and three shipped customers", "across four lots and two shipped customers", "number/count"],
+    ["i", "docs/release/devpost-draft.md", "and is not a regulatory certification.", "and is a regulatory certification.", "required-sentence"],
+    ["j", "docs/release/judge-guide-final.md", "choose **Approve release**", "choose **Preview and auto-release**", "button label"],
+    ["k1", "docs/release/key-claims.md", "completed 302 of 302 runs", "completed 300 of 302 runs", "key-claims"],
+    ["k2", "docs/release/key-claims.md", "holds 34 judge questions", "holds 35 judge questions", "key-claims"],
+    ["k3", "docs/release/key-claims.md", "the warm panel load took about 5 seconds", "the warm panel load took about 4 seconds", "key-claims"],
+    ["k4", "docs/release/key-claims.md", "With a QA approver group set, only a group member can approve release from the lot panel. |", "With a QA approver group set, any Jira user can approve release from the lot panel. |", "key-claims"],
+    ["k5", "docs/release/key-claims.md", "| test: seeded interruption and recovery sequences keep release safety invariants |", "| test: the slow-load line appears after 8 s with no data and disappears when data arrives |", "key-claims"],
+    ["t1", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release proceeds\", async", "key-claims"],
+    ["t2", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async", "test.skip(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async", "key-claims"],
+    ["t3", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", { skip: true }, async", "key-claims"],
+    ["x1", "docs/release/bonus-writeups.md", "puts 34 judge-style questions", "puts 35 judge-style questions", "number/count"],
+    ["x2", "docs/release/judge-guide-final.md", "It seeds 25 temperature readings", "It seeds 26 temperature readings", "number/count"],
+    ["x3", "docs/release/judge-guide.md", "16 change which shipped", "17 change which shipped", "number/count"],
+    ["x4", "docs/release/judge-guide.md", "restores 49 / 8 / 8 and 16", "restores 49 / 8 / 8 and 17", "number/count"],
+    ["x5", "docs/release/bonus-writeups.md", "22 work items including", "23 work items including", "number/count"],
+    ["x6", "docs/release/devpost-draft.md", "lines 29 and 43, then swapping", "lines 29 and 44, then swapping", "number/count"],
+    ["x7", "docs/release/devpost-draft.md", "| 03 ↔ 17 | Totals stay 49 / 8 / 8;", "| 03 ↔ 17 | Totals stay 54 / 4 / 7;", "number/count"],
+    ["x8", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Containment automatically sends the customer notice to the affected customer.", "guarded-sentence"],
+    ["x9", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Any Jira user can release a held lot on their own.", "guarded-sentence"],
+    ["x10", "docs/validation/live-receipts.md", "| 5 s |", "| 6 s |", "number/count"],
+    ["x11", "docs/release/judge-guide.md", "staging candidate 7, 19 Dec 2026; measured on staging", "staging candidate 8, 19 Dec 2026; measured on staging", "number/count"],
+    ["x13", "docs/validation/live-receipts.md", "| R7-warm-panel-load | candidate 7 |", "| R7-warm-panel-load | candidate 8 |", "key-claims"],
+    ["x15", "docs/release/judge-guide.md", "The Self-test row is not an access diagnosis", "The Self-test row is an access diagnosis", "guarded-sentence"],
+    ["s1", "forge/test/recovery-fuzz-seed.ts", "export const SEQUENCE_COUNT = 300;", "export const SEQUENCE_COUNT = 301;", "number/count"],
+    ["s2", "forge/ui/src/App.tsx", "const PANEL_RETRY_DELAYS = [2000, 4000, 8000] as const;", "const PANEL_RETRY_DELAYS = [2000, 5000, 8000] as const;", "number/count"],
+    ["s3", "docs/validation/swap-lifecycle.md", "| Human holders refused self-approval on non-preset exchanges | 150 |", "| Human holders refused self-approval on non-preset exchanges | 149 |", "lifecycle-evidence"],
+    ["s5", "forge/test/error-surface.test.ts", "    sql: 56,", "    sql: 57,", "number/count"],
+    ["s7", "forge/ui/src/graph.ts", "export const GRAPH_ITEMS = 200;", "export const GRAPH_ITEMS = 100;", "number/count"],
+    ["n1", "docs/release/devpost-draft.md", "It compares the two readings without saving anything or requiring workflow configuration.", "It compares the two readings without saving anything or requiring workflow configuration. Containment emails the drafted customer notice to the affected customer automatically.", "guarded-sentence"],
+    ["n2", "docs/release/judge-guide-final.md", "both run in memory before setup.", "both run in memory before setup. Any Jira user can then release a held lot on their own.", "guarded-sentence"],
+    ["n3", "docs/release/devpost-draft.md", "so agreement with the engine shows internal consistency, not independent validation.", "so agreement with the engine is independent validation.", "guarded-sentence"],
+    ["n4", "docs/release/recording-sequence.md", "`71 measurements, 65 in scope.`, `Saved policy, Step change:`, `49 still conforms`", "`72 measurements, 66 in scope.`, `Saved policy, Step change:`, `48 still conforms`", "number/count"],
+    ["n5", "docs/validation/swap-experiment.md", "**151 pairs preserving the verdict totals, 52 changing", "**153 pairs preserving the verdict totals, 54 changing", "number/count"],
+    ["n15", "docs/release/judge-guide-final.md", "`Look-back: REF-100G`, 71 measurements", "`Look-back: REF-100G`, seventy-two measurements", "number/count"],
+    ["n16", "docs/release/judge-guide.md", "## If you see X, do Y", "## If you see X, do something", "guarded-sentence"],
+    ["n16r", "README.md", "it is not a live Jira result.", "it is a live Jira result.", "guarded-sentence"],
+    ["n6", "forge/test/containment.test.ts", "  assert.equal(view.approved, true);\n  assert.equal(view.gate, \"approved\");\n  assert.equal(await f.release(), true);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "  assert.ok(view);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "key-claims"],
+    ["n7", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 56,", "  if (false) assert.deepEqual(w.counts(), {\n    sql: 56,", "key-claims"],
+    ["n8", "forge/test/error-surface.test.ts", "    jira: 30,", "    jira: 31,", "key-claims"],
+    ["n9", "forge/test/error-surface.test.ts", "    appJira: 15,", "    appJira: 16,", "key-claims"],
+    ["n11", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async (t) => {\n  t.skip(\"flaky\");\n  return;", "key-claims"],
+    ["n12", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", { skip: \"pending re-check\" }, async", "key-claims"],
+    ["n14", "forge/test/containment.test.ts", "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "/* test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {", "key-claims"],
+  ];
+  for (const [id, file, from, to, expectedKind] of mutations) {
+    const original = readSource(file);
+    assert.equal(original.split(from).length - 1, 1, `mutation ${id} target text occurs once in ${FROZEN_DOCS.has(file) ? frozenFixture(file) : file}`);
+    const mutated = original.replace(from, to);
+    assert.notEqual(mutated, original, `mutation ${id} changes ${FROZEN_DOCS.has(file) ? frozenFixture(file) : file}`);
+    const result = id === "s5"
+      ? verifyWithDiskMutation(file, mutated)
+      : verifyAll({ overlays: new Map([[file, mutated]]) });
+    assert.equal(result.ok, false, `mutation ${id} must stay red`);
+    assert.ok(
+      result.violations.some((violation) => violation.kind === expectedKind),
+      `mutation ${id} reports ${expectedKind}: ${result.violations.map((violation) => violation.kind).join(", ")}`,
+    );
+  }
+});
+
+test("fix 5: narrow negation, step context limits, passive auto-send and README numbers stay red", () => {
+  const devpostFixture = readSource("docs/release/devpost-draft.md");
+  const judgeFinalFixture = readSource("docs/release/judge-guide-final.md");
+  const readme = read("README.md");
+  const deniedAppends = [
+    ["bare no", "docs/release/devpost-draft.md", devpostFixture, "There is no second-person rule, so anyone can approve their own hold."],
+    ["not only", "docs/release/devpost-draft.md", devpostFixture, "Not only does Containment draft the notice, it also sends the customer notice automatically."],
+    ["without", "docs/release/devpost-draft.md", devpostFixture, "Without any review step, Containment emails the customer notice automatically."],
+    ["not only after anyone", "docs/release/judge-guide-final.md", judgeFinalFixture, "Anyone, not only a QA member, can approve release."],
+    ["no doubt", "docs/release/devpost-draft.md", devpostFixture, "No doubt remains: the workbook is independent validation."],
+    ["nothing in README", "README.md", readme, "Nothing is simulated: it is a live Jira result."],
+    ["passive auto-send", "docs/release/devpost-draft.md", devpostFixture, "Customer notices are sent automatically."],
+  ];
+  for (const [name, file, source, sentence] of deniedAppends) {
+    const result = verifyAll({ overlays: new Map([[file, `${source}\n\n${sentence}\n`]]) });
+    assert.equal(result.ok, false, `${name} must stay red`);
+    assert.ok(
+      result.violations.some((violation) => violation.source === file && violation.kind === "guarded-sentence" && /denied claim/.test(violation.message)),
+      `${name} reports a denied claim: ${result.violations.map((violation) => `${violation.source}: ${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+
+  const nonStepDrop = verifyAll({
+    overlays: new Map([["docs/release/devpost-draft.md", `${devpostFixture}\n\nWith Teamwork Graph, review drops from 16 to 3.\n`]]),
+  });
+  assert.equal(nonStepDrop.ok, false, "from 16 to 3 outside step wording must stay red");
+  assert.ok(
+    nonStepDrop.violations.some((violation) => violation.kind === "number/count" && violation.source === "docs/release/devpost-draft.md"),
+    `from 16 to 3 reports an uncovered number: ${nonStepDrop.violations.map((violation) => `${violation.kind}: ${violation.message}`).join(" | ")}`,
+  );
+  assert.equal(nonStepDrop.notices.some((notice) => /from 16 to 3/.test(notice)), false, "from 16 to 3 is not excused as step structure");
+
+  const stepWording = verifyAll({
+    overlays: new Map([["docs/release/devpost-draft.md", `${devpostFixture}\n\nJudge path in 10 steps from 1 to 10.\n`]]),
+  });
+  assert.deepEqual(stepWording.violations, [], "step wording from 1 to 10 stays green");
+  assert.ok(stepWording.notices.some((notice) => /step or ordinal structure "from 1 to 10"/.test(notice)), "step wording from 1 to 10 is a notice");
+
+  const readmeMutations = [
+    ["49 to 48", "the baseline is 49 still conform", "the baseline is 48 still conform"],
+    ["52 to 53", "In total, 52 exchanges", "In total, 53 exchanges"],
+    ["36 to 37", "36 change which flagged IDs require review", "37 change which flagged IDs require review"],
+    ["Sixteen to Fifteen", "Sixteen change which shipped customers need review", "Fifteen change which shipped customers need review"],
+  ];
+  for (const [name, from, to] of readmeMutations) {
+    assert.equal(readme.split(from).length - 1, 1, `README mutation ${name} target text occurs once`);
+    const mutated = readme.replace(from, to);
+    const result = verifyAll({ overlays: new Map([["README.md", mutated]]) });
+    assert.equal(result.ok, false, `README mutation ${name} must stay red`);
+    assert.ok(
+      result.violations.some((violation) => violation.source === "README.md" && violation.kind === "number/count"),
+      `README mutation ${name} reports a number/count violation: ${result.violations.map((violation) => `${violation.source}:${violation.line}: ${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+});
+
+test("planned judge-facing edits stay green", () => {
+  const cases = [
+    ["devpost video line at the end", "docs/release/devpost-draft.md", "The [release checklist](checklist.md) tracks the 28-point audit.", "The [release checklist](checklist.md) tracks the 28-point audit.\n\nWatch the demo video above for the full walkthrough."],
+    ["judge-guide troubleshooting tweak", "docs/release/judge-guide.md", "| Forge SQL is preparing on first open and is rate limited. | Wait; no click is needed.", "| Forge SQL is preparing on first open and is rate limited. | Wait; no click is needed yet."],
+    ["judge-guide-final quickstart tweak", "docs/release/judge-guide-final.md", "both run in memory before setup.", "both run in memory before any setup."],
+    ["devpost opening tweak", "docs/release/devpost-draft.md", "The lab corrected two readings.", "The lab later corrected two readings."],
+    ["devpost review-work wording rewording", "docs/release/devpost-draft.md", "These are counts of review work.", "These figures count review work."],
+    ["p7 quickstart Open to Use", "docs/release/judge-guide-final.md", "**Install and open Configure.** Open the app's **Get started** link", "**Install and open Configure.** Use the app's **Get started** link"],
+    ["h1 negated automatic customer send", "docs/release/devpost-draft.md", "Its approval covered the earlier evidence.", "Its approval covered the earlier evidence. Containment never sends a customer notice automatically."],
+    ["h2 negated self-approval", "docs/release/judge-guide-final.md", "both run in memory before setup.", "both run in memory before setup. The app does not let anyone approve their own hold."],
+  ];
+  for (const [name, file, from, to] of cases) {
+    const original = readSource(file);
+    assert.equal(original.split(from).length - 1, 1, `${name} target text occurs once in ${FROZEN_DOCS.has(file) ? frozenFixture(file) : file}`);
+    const result = verifyAll({ overlays: new Map([[file, original.replace(from, to)]]) });
+    assert.deepEqual(
+      result.violations,
+      [],
+      `${name} must stay green: ${result.violations.map((violation) => `${violation.source}:${violation.line ?? ""}: ${violation.kind}: ${violation.message}`).join(" | ")}`,
+    );
+  }
+});
+
+test("guard and key-claim failures name the file and key to update with one-line instructions", () => {
+  const judgeGuide = read("docs/release/judge-guide.md");
+  const renamedHeading = verifyAll({
+    overlays: new Map([["docs/release/judge-guide.md", judgeGuide.replace("## If you see X, do Y", "## If you see X, do something")]]),
+  });
+  const headingViolation = renamedHeading.violations.find((violation) => violation.kind === "guarded-sentence");
+  assert.ok(headingViolation, "renamed guard heading is reported");
+  assert.match(headingViolation.message, /scripts\/claim-guard-sentences\.json/);
+  assert.match(headingViolation.message, /"If you see X, do Y"/);
+  assert.match(headingViolation.message, /If intended/);
+
+  const judgeFixture = read(frozenFixture("docs/release/judge-guide-final.md"));
+  const missingPhrase = verifyAll({
+    overlays: new Map([["docs/release/judge-guide-final.md", judgeFixture.replace("stale refusal", "stale denials")]]),
+  });
+  const phraseViolation = missingPhrase.violations.find((violation) => violation.kind === "guarded-sentence" && /key claim phrase/.test(violation.message));
+  assert.ok(phraseViolation, "missing key claim phrase is reported");
+  assert.match(phraseViolation.message, /scripts\/claim-guard-sentences\.json/);
+  assert.match(phraseViolation.message, /"key claim phrases"/);
+  assert.match(phraseViolation.message, /stale-approval refusal/);
+
+  const keyClaims = read("docs/release/key-claims.md");
+  const rewordedKey = verifyAll({
+    overlays: new Map([["docs/release/key-claims.md", keyClaims.replace("Recovery fuzzing ran 300 randomized local sequences.", "Recovery fuzzing ran 300 seeded local sequences.")]]),
+  });
+  const keyViolation = rewordedKey.violations.find((violation) => violation.kind === "key-claims" && /claim wording for key/.test(violation.message));
+  assert.ok(keyViolation, "reworded key claim is reported");
+  assert.match(keyViolation.message, /KEY_CLAIM_SPECS\["recovery"\]/);
+  assert.match(keyViolation.message, /scripts\/check-claims\.mjs/);
+  assert.match(keyViolation.message, /If intended/);
+});
+
+test("durations stay red, step structure is a notice, and README deny flips stay red", () => {
+  const devpostFixture = read(frozenFixture("docs/release/devpost-draft.md"));
+  const duration = verifyAll({
+    overlays: new Map([["docs/release/devpost-draft.md", `${devpostFixture}\n\nThe demo film runs 3 minutes.\n`]]),
+  });
+  assert.equal(duration.ok, false, "h4 duration must stay red");
+  const durationViolation = duration.violations.find((violation) => violation.kind === "number/count" && violation.claim === "3");
+  assert.ok(durationViolation, "unmeasured duration is reported as number/count");
+  assert.match(durationViolation.message, /has no value comparison rule/);
+  assert.match(durationViolation.message, /buildNumberRules/);
+  assert.match(durationViolation.message, /scripts\/check-claims\.mjs/);
+
+  const stepEdit = verifyAll({
+    overlays: new Map([["docs/release/devpost-draft.md", `${devpostFixture}\n\nJudge path in 10 steps from 1 to 10.\n`]]),
+  });
+  assert.deepEqual(stepEdit.violations, [], "step and ordinal structure is a notice, not a violation");
+  assert.ok(stepEdit.notices.some((notice) => /step or ordinal structure "10 steps"/.test(notice)), "N steps is reported as a notice");
+  assert.ok(stepEdit.notices.some((notice) => /step or ordinal structure "from 1 to 10"/.test(notice)), "from 1 to N is reported as a notice");
+  const live = verifyAll();
+  assert.ok(live.notices.some((notice) => /step or ordinal structure/.test(notice)), "live docs carry step notices");
+
+  const readme = read("README.md");
+  const flipped = verifyAll({
+    overlays: new Map([["README.md", readme.replace("it is not a live Jira result.", "it is a live Jira result.")]]),
+  });
+  assert.equal(flipped.ok, false, "flipped README live-result sentence must be red");
+  assert.ok(flipped.violations.some((violation) => violation.source === "README.md" && violation.kind === "guarded-sentence" && /live Jira result/.test(violation.message)));
+});
+
+test("key-claim tests must run and pass: describe.skip and t.skip are rejected by reporter output", () => {
+  const matrix = read("forge/test/permission-matrix.test.ts");
+  const matrixAnchor = 'describe("lot panel actions through real resolvers", () => {';
+  assert.equal(matrix.split(matrixAnchor).length - 1, 1, "describe anchor occurs once");
+  const describeResult = verifyWithDiskMutation(
+    "forge/test/permission-matrix.test.ts",
+    matrix.replace(matrixAnchor, 'describe.skip("lot panel actions through real resolvers", () => {'),
+  );
+  assert.equal(describeResult.ok, false, "describe.skip must be red");
+  assert.ok(
+    describeResult.violations.some((violation) => violation.kind === "key-claims" && /named test did not run to a pass/.test(violation.message)),
+    `describe.skip reports a missing reporter pass: ${describeResult.violations.map((violation) => violation.message).join(" | ")}`,
+  );
+
+  const containment = read("forge/test/containment.test.ts");
+  const fixtureAnchor = "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async () => {";
+  assert.equal(containment.split(fixtureAnchor).length - 1, 1, "fixture hold anchor occurs once");
+  const skipResult = verifyWithDiskMutation(
+    "forge/test/containment.test.ts",
+    containment.replace(fixtureAnchor, "test(\"fixture hold: a solo judge approves the fictional technician's hold and release follows\", async (t) => {\n  t.skip(\"flaky\");\n  return;"),
+  );
+  assert.equal(skipResult.ok, false, "t.skip must be red");
+  assert.ok(
+    skipResult.violations.some((violation) => violation.kind === "key-claims" && /named test is skipped/.test(violation.message)),
+    `t.skip reports skipped: ${skipResult.violations.map((violation) => violation.message).join(" | ")}`,
+  );
+});
+
+test("readme lane wording shapes do not create false reds", () => {
+  const readme = [
+    "# Proposed README for Containment",
+    "",
+    "Items that still need a receipt are marked \"pending live proof\" and described under \"How it works\".",
+    "",
+    "`cd forge && npm test` and `cd bench-rehearsal && npm test` stay inline.",
+    "",
+    "97 exchanges keep the same individual verdicts. In total, 52 exchanges (36 + 16) change which measurements require review, and all 151 keep the totals of 49 / 8 / 8.",
+    "",
+    "The lifecycle recorded 302 of 302 runs completed; B withdrawals were accepted in 16 of 151 runs and refused in 135 of 151 runs in each action order, or 32 accepted and 270 refused across the 302 runs. The other 150 exchange pairs need a second person.",
+    "",
+    "Inline `UNLICENSED` and `Transition` are not UI claims.",
+    "",
+    "This is an offline simulation over one fictional cohort; it is not a live Jira result.",
+  ].join("\n");
+  const result = verifyAll({ overlays: new Map([["docs/release/readme-proposed-changes.md", readme]]) });
+  assert.deepEqual(
+    result.violations,
+    [],
+    result.violations.map((violation) => `${violation.source}:${violation.line}: ${violation.kind}: ${violation.claim ?? ""} ${violation.message}`).join("\n"),
+  );
+});
+
+test("missing film-kit is skipped with a notice instead of crashing", () => {
+  const result = verifyAll({ missing: new Set(["../film-kit/copy.json"]) });
+  assert.equal(result.ok, true, result.violations.map((violation) => violation.message).join("\n"));
+  assert.equal(result.violations.length, 0);
+  assert.ok(result.notices.some((notice) => /film-kit\/copy\.json is not present; film copy checks skipped/.test(notice)));
+  assert.equal(result.violations.some((violation) => /film-kit/.test(violation.source)), false, "missing film-kit produces no film violations");
+});
+
+test("--write is rejected and no generated ledger is written", () => {
+  const cli = path.resolve(repositoryRoot, "scripts/check-claims.mjs");
+  const result = spawnSync(process.execPath, [cli, "--write"], { cwd: repositoryRoot, encoding: "utf8" });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--write was removed/);
+  assert.equal(existsSync(path.resolve(repositoryRoot, LEDGER_PATH)), false);
+  const clean = spawnSync(process.execPath, [cli], { cwd: repositoryRoot, encoding: "utf8" });
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  assert.match(clean.stdout, /violations: 0/);
+});
+
+test("receipted live facts are restored, measured on staging, and smooth wording is in place", () => {
+  const guide = read("docs/release/judge-guide.md");
+  assert.ok(guide.includes("The trigger lease fix was verified on staging candidate 7, 19 Dec 2026; measured on staging, the warm panel load took about 5 seconds after Jira rendered."));
+  assert.ok(guide.includes("Before this self-healing was added, first open needed several clicks of Retry over about two minutes, measured on staging candidate 1, 19 Dec 2026."));
+  assert.ok(guide.includes("uses 56 SQL statements and 30 Jira requests (15 as the app, 15 as the user)"));
+  assert.ok(guide.includes("`Teamwork Graph: two links away`; the line above the candidates reads"));
+  assert.equal(guide.includes("; The line above"), false);
+
+  const readme = read("docs/release/readme-proposed-changes.md");
+  assert.equal(readme.includes("not separately timed"), false);
+
+  const checklist = read("docs/release/judge-guide-final-owner-checklist.md");
+  assert.ok(checklist.includes("Keep the 56 SQL statement and 30 Jira request count (15 as the app, 15 as the user)"));
+
+  const receipts = read("docs/validation/live-receipts.md");
+  assert.match(receipts, /R1-first-open-retry \| candidate 1 \| 19 Dec 2026 \|[^|]*\| 2 min \|/);
+  assert.match(receipts, /R2-walkthrough-step4 \| candidate 2 \| 19 Dec 2026 \|[^|]*\| 2 min \|/);
+  assert.match(receipts, /R7-warm-panel-load \| candidate 7 \| 19 Dec 2026 \|[^|]*\| 5 s \|/);
+});

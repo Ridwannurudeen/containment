@@ -775,7 +775,7 @@ test("Forge SQL and Forge API error classes map to fixed sentences with the clas
   });
 });
 
-test("one cold production-configured panelSnapshot stays pinned to 56 SQL and 30 Jira calls", async () => {
+test("one cold production-configured panelSnapshot stays pinned to 56 SQL and 30 Jira calls", async (t) => {
   const w = await coldWorld();
   const records = await w.db.listRecords(SITE);
   const failure = failedCalibration(records);
@@ -802,6 +802,7 @@ test("one cold production-configured panelSnapshot stays pinned to 56 SQL and 30
     .calls()
     .filter((line) => line.startsWith("user GET /rest/api/3/issue/"));
   assert.equal(issueReads.length, 14);
+  t.diagnostic(`panelSnapshot counts ${JSON.stringify({ ...w.counts(), mapped: mappedIds.size, issueReads: issueReads.length })}`);
 });
 
 test("mapped authorization reads start the panel issue first, then batches of six and four", async () => {

@@ -1,0 +1,93 @@
+{
+  "key claim phrases": [
+    {
+      "name": "stale-approval refusal",
+      "doc": "docs/release/devpost-draft.md",
+      "phrase": "approval covers older evidence"
+    },
+    {
+      "name": "stale-approval refusal",
+      "doc": "docs/release/judge-guide-final.md",
+      "phrase": "stale refusal"
+    },
+    {
+      "name": "second-person rule",
+      "doc": "docs/release/devpost-draft.md",
+      "phrase": "second-person approval"
+    },
+    {
+      "name": "second-person rule",
+      "doc": "docs/release/judge-guide-final.md",
+      "phrase": "second-person approval"
+    },
+    {
+      "name": "nothing auto-sent",
+      "doc": "docs/release/devpost-draft.md",
+      "phrase": "authorized person decides"
+    },
+    {
+      "name": "nothing auto-sent",
+      "doc": "docs/release/judge-guide-final.md",
+      "phrase": "leave unsent"
+    },
+    {
+      "name": "internal consistency not validation",
+      "doc": "docs/release/devpost-draft.md",
+      "phrase": "internal consistency, not independent validation"
+    },
+    {
+      "name": "not a certification",
+      "doc": "docs/release/devpost-draft.md",
+      "phrase": "not a regulatory certification"
+    }
+  ],
+  "If you see X, do Y": [
+    "A manual **Retry** appears only if setup stalls (three tries without progress or more than ten cooldown waits) or another error occurs.",
+    "Before this self-healing was added, first open needed several clicks of Retry over about two minutes, measured on staging candidate 1, 19 Dec 2026.",
+    "A rejected or malformed `panelSnapshot` or `labSnapshot` reply retries up to three attempts in total after 2 and then 4 more seconds.",
+    "On the Look-back panel, a busy lease reply (`Lab setup or another operation is running; retry shortly.`) retries at 2, 4 and 8 seconds, up to four attempts in total.",
+    "The first open after install or an update can take up to 30 seconds.` | The mounted Look-back panel or Lab page has had no data for 8 seconds; the timer starts on mount.",
+    "This is a wait notice, not an error.",
+    "A `panelSnapshot` or `labSnapshot` read retries by itself, up to three attempts in total after 2 and then 4 more seconds; while it retries the alert is cleared and the status reads `Updating evidence…`.",
+    "Writes and other actions are never retried automatically.",
+    "The message lists the workflow's status names as Jira returns them, Done-category first, at most eight, names only, with `and N more` when there are more.",
+    "Customer-notice drafts stay in Jira with their text, labels and any human edits, including withdrawn drafts.",
+    "**Self-test** then shows **Reference arithmetic: passed** with 71 of 71 reference rows and **Workflow protection: ready**; open the regenerated failed calibration's **Look-back** to check the 49 / 8 / 8 baseline with 16 needing review.",
+    "**Self-test**'s **Rovo/MCP handlers** row tests only the app's own read-only handler, not Rovo chat. | Skip the optional Rovo check: Look-back, Lab, Impact record and the release gate work without it.",
+    "The Self-test row is not an access diagnosis: `Teamwork Graph: not checked` means that run made no Graph query. | Ask the organization administrator to check Teamwork Graph consent."
+  ],
+  "denied claims": [
+    {
+      "name": "automatic customer send",
+      "pattern": "\\bautomatically\\s+(?:sends?|emails?|contacts?|notifies?|delivers?)\\b[^.\\n]{0,120}\\b(?:customer|notice|contact)\\b"
+    },
+    {
+      "name": "automatic customer send",
+      "pattern": "\\b(?:sends?|emails?|contacts?|notifies?|delivers?|submits?)\\b[^.\\n]{0,120}\\b(?:customer|notice|contact)\\b[^.\\n]{0,120}\\b(?:automatically|on its own|without (?:a )?(?:person|human|reviewer|approval|click))\\b"
+    },
+    {
+      "name": "any user can release or approve",
+      "pattern": "\\bany\\s+(?:jira\\s+)?user\\b[^.\\n]{0,120}\\b(?:release[sd]?|approv(?:e[sd]?|al)|holds?|clears?)\\b"
+    },
+    {
+      "name": "anyone can release or approve",
+      "pattern": "\\banyone\\b[^.\\n]{0,80}\\b(?:release[sd]?|approve[sd]?)\\b"
+    },
+    {
+      "name": "regulatory certification",
+      "pattern": "\\b(?:is|are)\\s+(?:a\\s+)?regulatory certification\\b"
+    },
+    {
+      "name": "independent validation",
+      "pattern": "\\b(?:is|are|shows?|provides?)\\s+independent\\s+(?:validation|review|verification|evidence)\\b"
+    },
+    {
+      "name": "live Jira result",
+      "pattern": "\\b(?:is|are)\\s+(?:a\\s+)?live\\s+Jira\\s+(?:result|receipt)\\b"
+    },
+    {
+      "name": "automatic customer send",
+      "pattern": "\\b(?:customer\\s+)?notices?\\b[^.\\n]{0,60}\\b(?:is|are|will be)\\s+(?:sent|emailed|delivered)\\b[^.\\n]{0,40}\\b(?:automatically|on its own)\\b"
+    }
+  ]
+}
