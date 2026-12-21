@@ -10,6 +10,7 @@ import { isReleaseStatus, type OnsetCalibration } from "../../src/records.ts";
 import type { CorrectionView } from "../../src/reversal.ts";
 import type { LabView } from "../../src/service.ts";
 import { correctedExport } from "./corrected-export.ts";
+import { reviewGuidance } from "./escalation.ts";
 import type { PanelData } from "./Panel.tsx";
 
 export type State = "done" | "current" | "next" | "unknown" | "earlier" | "elsewhere" | "check" | "checking";
@@ -147,6 +148,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const gate = hold?.gate;
   const held = source?.heldSource ?? hold?.held;
   const stale = source ? source.approval === "stale" : gate === "stale";
+  const signed = source ? source.priorApproval === true : hold?.priorApproval === true;
   const approved: Fact = source
     ? source.approval === undefined ? undefined :
       source.approval === "current" && source.approvedSource
@@ -381,9 +383,11 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     });
   const savedOnsetRecovery = recoveries.find(({ deviation }) => deviation === "different-onset");
   const nextAction = savedOnsetRecovery?.next ?? current.action;
-  const approvalEvidence = stale ? "Approval is stale on the current evidence." :
-    approved === undefined ? "Approval is unknown in this view." :
-      approved ? "Approval is current on the loaded evidence." : "Current evidence has no approval.";
+  const staleWording = stale
+    ? reviewGuidance({ released: false, flagged: false, evidence: "stale", signed, approved: false }).stale
+    : undefined;
+  const approvalEvidence = staleWording ?? (approved === undefined ? "Approval is unknown in this view." :
+    approved ? "Approval is current on the loaded evidence." : "Current evidence has no approval.");
   const headline = savedOnsetRecovery
     ? `${exercise ? "Saved-onset exercise" : "Saved onset"}: ${savedOnsetRecovery.title}. ${releasedNeedsReview
       ? `${releaseObserved} ${approvalEvidence} ` : ""}Next action: ${nextAction}`

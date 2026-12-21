@@ -359,15 +359,20 @@ function lotWorkDirection(lot: LotDirection, work: SourceWork[]): ReleaseRequire
     : approvalState === "none" ? "hold-and-approve"
     : active.length === 1 && active[0].kind === "approve" && lot.sources.length === 1 ? "approve"
     : "resolve-conflicts";
-  const prefix = code === "hold-and-approve"
-    ? `Release is refused for lot ${lotId}: it is flagged by ${active.map(({ key }) => key).join(", ")} and no hold is recorded. A hold must be placed under source calibration ${active.map(({ key }) => key).join(", ")}, then a different person must approve the current evidence before release.`
-    : `Release is refused for lot ${lotId} on the current evidence.`;
+  const releasedClear = lot.status === "released" && code === "clear-stale-hold";
+  const prefix = releasedClear
+    ? "Jira already shows this lot in a release status. Do not repeat the release transition."
+    : code === "hold-and-approve"
+      ? `Release is refused for lot ${lotId}: it is flagged by ${active.map(({ key }) => key).join(", ")} and no hold is recorded. A hold must be placed under source calibration ${active.map(({ key }) => key).join(", ")}, then a different person must approve the current evidence before release.`
+      : `Release is refused for lot ${lotId} on the current evidence.`;
   const summary = [
     prefix, ...lot.details, ...(changes.length ? [`What changed: ${changes.join("; ")}.`] : []),
     ...summaries,
     ...(code === "repair-hold-and-reapprove" ? [`Complete the required approvals before the Jira release transition to ${lot.destination}.`] : []),
   ].join(" ");
-  const refresh = `Refresh the ${lotPanel} and reassess the remaining work before any Jira release transition.`;
+  const refresh = releasedClear
+    ? `Refresh the ${lotPanel} and reassess the evidence after clearing the stale hold.`
+    : `Refresh the ${lotPanel} and reassess the remaining work before any Jira release transition.`;
   return lotAction(lot, code, summary, `${panel}: ${choices.join(", then ")}.`, [
     `Open the ${panel}.`, ...steps,
     orphan || active.length > 1 || clear.length || active.some(({ kind }) => kind === "resume")
@@ -492,7 +497,11 @@ const rovoDirections = {
         (lot) => lotAction(lot, "escalate-release-review", releasedEscalation, `Jira issue ${lot.lotKey}`,
           [`Review the mapping of Jira issue ${lot.lotKey} with a Jira administrator and use the Lab page to review the source evidence.`])],
       [({ status, work, blocked, orphan, primary, markerMatches }) =>
-        status === "released" && (!!blocked || orphan || !!work.length || (!!primary && !markerMatches)),
+        status === "released" && work.length > 0 && work.every(({ kind }) => kind === "clear") &&
+          !blocked && !orphan && (!primary || markerMatches),
+        (lot) => lotWorkDirection(lot, lot.work)],
+      [({ status, work, blocked, orphan, primary, markerMatches }) =>
+        status === "released" && (!!blocked || orphan || work.some(({ kind }) => kind !== "clear") || (!!primary && !markerMatches)),
         (lot) => lotAction(lot, "escalate-release-review", releasedEscalation, lotPanelOf(lot),
           [`Open the ${lotPanelOf(lot)} to review the recorded hold and source evidence.`])],
       [({ status }) => status === "released",

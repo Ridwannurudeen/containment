@@ -2819,11 +2819,13 @@ Implementation: one commit, `bfbb7d1`, including the manifest scope.
   access under the R10 rules (configured space, not a lab record, suspect
   window, event/due/created dating). Candidates are deduplicated by issue key
   and carry `source: "jira-link" | "teamwork-graph"`.
-- Graph errors, partial data, malformed replies, a missing cloud id or a failed
-  merged request keep the Jira-link candidates and show "Teamwork Graph
-  unavailable; Jira links only." A successful read shows "Jira links read.
-  Teamwork Graph added N; it can omit items without saying so." Nothing claims
-  the graph was complete. No page-owner, user or Confluence query; no egress.
+- Graph errors, partial data, malformed replies or a missing cloud id keep the
+  Jira-link candidates. When the Jira-link read succeeds, the panel shows
+  "The investigation is complete using Jira links. Teamwork Graph adds
+  hierarchy context when available." A failed merged request retains the
+  Jira-link candidates and shows the separate message below in P2-1. A
+  successful Graph read reports any additional candidates and notes that
+  Graph can omit items. No page-owner, user or Confluence query; no egress.
 
 ## Scope changes
 
