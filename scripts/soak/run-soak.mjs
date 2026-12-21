@@ -23,6 +23,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DEFAULT_SEED = 0x52454300;
 export const DEFAULT_RUNS = 50;
+export const MAX_RUNS = 400;
 export const FUZZ_WORKERS = 1;
 export const LIFECYCLE_WORKERS = 2;
 const MIN_START_MS = 2000;
@@ -49,11 +50,12 @@ function usage() {
       "  --minutes N     Time budget in minutes (compile and lifecycle count inside it).",
       "  --seconds N     Time budget in seconds (compile and lifecycle count inside it).",
       "  --seed N        First fuzz seed (unsigned 32-bit integer). Default: fresh from the clock.",
-      "  --runs N        FUZZ_RUNS per batch; the next batch advances the seed by N. Default: 50.",
+      "  --runs N        FUZZ_RUNS per batch (1 to 400); the next batch advances the seed by N. Default: 50.",
       "  --out DIR       Output base directory. Default: <runner repo>/soak-results.",
       "  --help          Show this message.",
       "",
       `The fuzz always runs with RECOVERY_FUZZ_WORKERS=${FUZZ_WORKERS}; the lifecycle suite runs with RECOVERY_LIFECYCLE_WORKERS=${LIFECYCLE_WORKERS}.`,
+      "Create a STOP file in the run directory to stop gracefully (including on Windows).",
     ].join("\n"),
   );
 }
@@ -105,6 +107,8 @@ export function parseArgs(argv) {
     throw new Error("--seed must be an unsigned 32-bit integer");
   if (!Number.isInteger(options.runs) || options.runs < 1)
     throw new Error("--runs must be a positive integer");
+  if (options.runs > MAX_RUNS)
+    throw new Error(`--runs must be at most ${MAX_RUNS} so one batch stays inside its timeout`);
   options.budgetSeconds = budgetSeconds;
   return options;
 }
@@ -341,19 +345,26 @@ async function main() {
   const summaryPath = path.join(outDir, "summary.json");
 
   let commit = null;
+  let dirty = null;
   try {
     const git = spawnSync("git", ["-C", worktreeDir, "rev-parse", "HEAD"], {
       encoding: "utf8",
     });
     if (git.status === 0) commit = git.stdout.trim();
+    const status = spawnSync("git", ["-C", worktreeDir, "status", "--porcelain"], {
+      encoding: "utf8",
+    });
+    if (status.status === 0) dirty = status.stdout.trim().length > 0;
   } catch {
     commit = null;
+    dirty = null;
   }
 
   const startSeed = options.seed ?? freshStartSeed();
   const summary = {
     worktree: worktreeDir,
     commit,
+    dirty,
     startedAt,
     finishedAt: null,
     elapsedSeconds: null,
@@ -382,6 +393,15 @@ async function main() {
   };
   writeSummary();
 
+  const stopFile = path.join(outDir, "STOP");
+  const checkStopFile = () => {
+    if (stopSignal !== null) return;
+    if (existsSync(stopFile)) {
+      stopSignal = "STOP";
+      abortActiveChild?.();
+    }
+  };
+  const stopPoll = setInterval(checkStopFile, 1000);
   const onSignal = (signal) => {
     if (stopSignal !== null) return;
     stopSignal = signal;
@@ -389,9 +409,11 @@ async function main() {
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  if (process.platform === "win32") process.on("SIGBREAK", onSignal);
 
   const signalExitCode = () => (stopSignal === "SIGINT" ? 130 : 143);
   const finalize = (exitCode) => {
+    clearInterval(stopPoll);
     summary.finishedAt = new Date().toISOString();
     summary.elapsedSeconds = Number(
       ((Date.now() - startedMs) / 1000).toFixed(3),
@@ -405,6 +427,7 @@ async function main() {
     `[soak] budget ${options.budgetSeconds}s, start seed ${startSeed}, FUZZ_RUNS ${options.runs}`,
   );
   console.log(`[soak] output ${outDir}`);
+  console.log(`[soak] stop file ${stopFile} (create it to stop gracefully)`);
 
   const deadline = startedMs + options.budgetSeconds * 1000;
   const compileLog = path.join(logsDir, "compile.log");
@@ -420,6 +443,7 @@ async function main() {
   let compileAborted = false;
   let compileBudgetCut = false;
   for (const [name, args] of compileSteps) {
+    checkStopFile();
     if (stopSignal !== null) {
       compileOk = false;
       compileFailure = name;
@@ -488,6 +512,12 @@ async function main() {
     finalize(1);
   }
   console.log(`[soak] compile ok (${summary.compile.durationMs} ms)`);
+  checkStopFile();
+  if (stopSignal !== null) {
+    summary.stoppedBy = "aborted";
+    console.error(`[soak] aborted by ${stopSignal} after compile`);
+    finalize(signalExitCode());
+  }
 
   if (deadline - Date.now() > MIN_START_MS) {
     const lifecycleLog = path.join(logsDir, "lifecycle.log");
@@ -549,6 +579,8 @@ async function main() {
 
   let seed = startSeed;
   while (stopSignal === null) {
+    checkStopFile();
+    if (stopSignal !== null) break;
     const remaining = deadline - Date.now();
     if (remaining <= MIN_START_MS) {
       summary.stoppedBy = "budget";
@@ -661,10 +693,13 @@ async function main() {
     finalize(signalExitCode());
   }
 
-  if (summary.seedCount === 0) {
+  const completed = summary.runs.some(
+    (run) => run.status === "pass" || run.status === "fail",
+  );
+  if (!completed) {
     summary.stoppedBy = "budget-before-first-seed";
     console.error(
-      `[soak] budget of ${options.budgetSeconds}s is too short to run any seed ` +
+      `[soak] budget of ${options.budgetSeconds}s is too short to complete any seed ` +
         `(compile ${summary.compile.durationMs} ms, lifecycle ${summary.lifecycle?.durationMs ?? 0} ms); ` +
         "increase --seconds or --minutes",
     );

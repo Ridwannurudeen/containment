@@ -17,8 +17,10 @@ import {
   DEFAULT_RUNS,
   FUZZ_WORKERS,
   LIFECYCLE_WORKERS,
+  MAX_RUNS,
   fuzzRepro,
   lifecycleRepro,
+  parseArgs,
   parseFailingSeeds,
   shellQuote,
 } from "./run-soak.mjs";
@@ -85,8 +87,17 @@ test("repro commands are exact and single-quote the worktree path", () => {
   assert.equal(shellQuote("/tmp/it's"), "'/tmp/it'\\''s'");
   assert.ok(!fuzzRepro("C:\\a b\\forge", 1, 2).includes('"'));
   assert.equal(DEFAULT_RUNS, 50);
+  assert.equal(MAX_RUNS, 400);
   assert.equal(FUZZ_WORKERS, 1);
   assert.equal(LIFECYCLE_WORKERS, 2);
+  assert.throws(
+    () => parseArgs(["/tmp/worktree", "--seconds", "5", "--runs", "401"]),
+    /at most 400/,
+  );
+  assert.equal(
+    parseArgs(["/tmp/worktree", "--seconds", "5", "--runs", "400"]).runs,
+    400,
+  );
   assert.deepEqual(
     parseFailingSeeds(
       "seed 3000000001 (offset 1619729153, ready) failed: INJECTED\nseed 3000000001 (offset 1619729153, ready) failed: INJECTED\n",
@@ -117,6 +128,18 @@ setTimeout(() => {
   const outBase = path.join(root, "out");
   const fuzzLog = path.join(root, "fuzz-calls.jsonl");
   const lifecycleLog = path.join(root, "lifecycle-calls.jsonl");
+  const git = (...args) => {
+    const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git("init", "-q");
+  git("config", "user.email", "soak-test@example.invalid");
+  git("config", "user.name", "Soak Test");
+  git("add", ".");
+  git("commit", "-qm", "fixture");
+  const expectedCommit = git("rev-parse", "HEAD");
+  writeFileSync(path.join(root, "dirty-marker.txt"), "uncommitted\n");
   try {
     const result = spawnSync(
       process.execPath,
@@ -145,6 +168,8 @@ setTimeout(() => {
     );
     assert.equal(result.status, 1, result.stderr);
     const summary = onlySummary(outBase);
+    assert.equal(summary.commit, expectedCommit);
+    assert.equal(summary.dirty, true);
     assert.equal(summary.stoppedBy, "budget");
     assert.equal(summary.fuzzRunsPerSeed, 3);
     assert.equal(summary.fuzzWorkers, 1);
@@ -208,32 +233,45 @@ setTimeout(() => {
   });
 }
 
-function signalWrapper() {
-  return `import fs from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
-const [runnerPath, ...runnerArgs] = process.argv.slice(2);
-process.argv = [process.argv[0], runnerPath, ...runnerArgs];
-const ready = process.env.FAKE_READY;
-const signal = process.env.FAKE_SIGNAL;
-const timer = setInterval(() => {
-  if (fs.existsSync(ready)) {
-    clearInterval(timer);
-    process.emit(signal, signal);
-  }
-}, 25);
-await import(pathToFileURL(path.resolve(runnerPath)).href);
-`;
+function waitForFile(file, timeoutMs = 15000) {
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const poll = () => {
+      if (existsSync(file)) return resolve();
+      if (Date.now() - started > timeoutMs) {
+        return reject(new Error(`timed out waiting for ${file}`));
+      }
+      setTimeout(poll, 25);
+    };
+    poll();
+  });
 }
 
-function runUntilSignal(root, signal, ready, done, wrapper) {
-  const outBase = path.join(root, `out-${signal}`);
+function waitForRunDir(outBase, timeoutMs = 15000) {
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const poll = () => {
+      if (existsSync(outBase)) {
+        const dir = readdirSync(outBase).find((name) =>
+          existsSync(path.join(outBase, name, "summary.json")),
+        );
+        if (dir) return resolve(path.join(outBase, dir));
+      }
+      if (Date.now() - started > timeoutMs) {
+        return reject(new Error(`timed out waiting for a summary in ${outBase}`));
+      }
+      setTimeout(poll, 25);
+    };
+    poll();
+  });
+}
+
+function runStopped(root, outBase, trigger) {
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
       [
-        wrapper,
         RUNNER,
         root,
         "--seed",
@@ -249,11 +287,11 @@ function runUntilSignal(root, signal, ready, done, wrapper) {
         cwd: REPO,
         env: {
           ...cleanEnv(),
-          FAKE_READY: ready,
-          FAKE_DONE: done,
-          FAKE_SIGNAL: signal,
+          FAKE_READY: path.join(root, "ready"),
+          FAKE_DONE: path.join(root, "done"),
         },
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
       },
     );
     let stdout = "";
@@ -266,8 +304,8 @@ function runUntilSignal(root, signal, ready, done, wrapper) {
     });
     const guard = setTimeout(() => {
       child.kill();
-      reject(new Error(`runner did not exit after ${signal}`));
-    }, 20000);
+      reject(new Error("runner did not exit"));
+    }, 25000);
     child.once("exit", (code, exitSignal) => {
       clearTimeout(guard);
       resolve({
@@ -279,38 +317,139 @@ function runUntilSignal(root, signal, ready, done, wrapper) {
         outBase,
       });
     });
+    Promise.resolve()
+      .then(() => trigger(child))
+      .catch((error) => {
+        clearTimeout(guard);
+        child.kill();
+        reject(error);
+      });
   });
 }
 
-test("SIGINT and SIGTERM write a final aborted summary and stop the active child", async () => {
+function assertAbortedSummary(result, signalName) {
+  assert.ok(result.elapsedMs < 10000, `took ${result.elapsedMs} ms`);
+  const summary = onlySummary(result.outBase);
+  assert.equal(summary.stoppedBy, "aborted");
+  assert.ok(summary.finishedAt);
+  assert.equal(typeof summary.elapsedSeconds, "number");
+  assert.equal(summary.lifecycle.ok, true);
+  assert.equal(summary.runs.length, 1);
+  assert.equal(summary.runs[0].status, "aborted");
+  assert.equal(summary.runs[0].fuzz.aborted, true);
+  assert.equal(summary.runs[0].fuzz.timedOut, false);
+  assert.equal(summary.failureCount, 0);
+  assert.ok(
+    result.stderr.includes(`aborted by ${signalName}`),
+    `stderr did not mention ${signalName}: ${result.stderr}`,
+  );
+}
+
+test(
+  "a real SIGINT or SIGTERM to the runner child writes a final aborted summary and stops the active child",
+  {
+    skip:
+      process.platform === "win32"
+        ? "Windows cannot deliver catchable SIGINT/SIGTERM from another process; use the STOP file test"
+        : false,
+  },
+  async () => {
+    const root = signalWorktree();
+    const ready = path.join(root, "ready");
+    const done = path.join(root, "done");
+    try {
+      for (const [signal, code] of [
+        ["SIGINT", 130],
+        ["SIGTERM", 143],
+      ]) {
+        rmSync(ready, { force: true });
+        rmSync(done, { force: true });
+        const outBase = path.join(root, `out-${signal}`);
+        const result = await runStopped(root, outBase, async (child) => {
+          await waitForFile(ready);
+          process.kill(child.pid, signal);
+        });
+        assert.equal(result.code, code, result.stderr);
+        assert.ok(existsSync(ready), "the fuzz child did not start");
+        assert.ok(!existsSync(done), "the fuzz child was not killed");
+        assertAbortedSummary(result, signal);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("creating a STOP file in the run directory stops the runner child gracefully", async () => {
   const root = signalWorktree();
   const ready = path.join(root, "ready");
   const done = path.join(root, "done");
-  const wrapper = path.join(root, "emit-signal.mjs");
-  writeFileSync(wrapper, signalWrapper());
   try {
-    for (const [signal, code] of [
-      ["SIGINT", 130],
-      ["SIGTERM", 143],
-    ]) {
-      rmSync(ready, { force: true });
-      rmSync(done, { force: true });
-      const result = await runUntilSignal(root, signal, ready, done, wrapper);
-      assert.equal(result.code, code, result.stderr);
-      assert.ok(result.elapsedMs < 10000, `took ${result.elapsedMs} ms`);
-      assert.ok(existsSync(ready), "the fuzz child did not start");
-      assert.ok(!existsSync(done), "the fuzz child was not killed");
-      const summary = onlySummary(result.outBase);
-      assert.equal(summary.stoppedBy, "aborted");
-      assert.ok(summary.finishedAt);
-      assert.equal(typeof summary.elapsedSeconds, "number");
-      assert.equal(summary.lifecycle.ok, true);
-      assert.equal(summary.runs.length, 1);
-      assert.equal(summary.runs[0].status, "aborted");
-      assert.equal(summary.runs[0].fuzz.aborted, true);
-      assert.equal(summary.runs[0].fuzz.timedOut, false);
-      assert.equal(summary.failureCount, 0);
-    }
+    const outBase = path.join(root, "out-stop");
+    const result = await runStopped(root, outBase, async () => {
+      await waitForFile(ready);
+      const runDir = await waitForRunDir(outBase);
+      writeFileSync(path.join(runDir, "STOP"), "stop\n");
+    });
+    assert.equal(result.code, 143, result.stderr);
+    assert.ok(existsSync(ready), "the fuzz child did not start");
+    assert.ok(!existsSync(done), "the fuzz child was not killed");
+    assertAbortedSummary(result, "STOP");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a budget that cuts the only fuzz batch before completion exits non-zero", () => {
+  const root = makeWorktree({
+    fuzz: "setTimeout(() => process.exit(0), 12000);\n",
+    lifecycle: "process.exit(0);\n",
+  });
+  const outBase = path.join(root, "out");
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [
+        RUNNER,
+        root,
+        "--seed",
+        "4000000000",
+        "--runs",
+        "1",
+        "--seconds",
+        "3",
+        "--out",
+        outBase,
+      ],
+      { cwd: REPO, encoding: "utf8", timeout: 20000, env: cleanEnv() },
+    );
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /complete any seed/);
+    const summary = onlySummary(outBase);
+    assert.equal(summary.stoppedBy, "budget-before-first-seed");
+    assert.equal(summary.seedCount, 1);
+    assert.equal(summary.passCount, 0);
+    assert.equal(summary.failureCount, 0);
+    assert.equal(summary.runs.length, 1);
+    assert.equal(summary.runs[0].status, "interrupted");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("--runs above the safe cap is rejected with exit code 2", () => {
+  const root = makeWorktree({
+    fuzz: "process.exit(0);\n",
+    lifecycle: "process.exit(0);\n",
+  });
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [RUNNER, root, "--seconds", "5", "--runs", String(MAX_RUNS + 1)],
+      { cwd: REPO, encoding: "utf8", timeout: 10000, env: cleanEnv() },
+    );
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /at most 400/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
