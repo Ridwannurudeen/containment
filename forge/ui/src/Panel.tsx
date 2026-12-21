@@ -276,6 +276,7 @@ function useConfirmationFocus(busy: boolean, blocked: boolean) {
     }
   }, [busy, blocked]);
   return () => {
+    if (busy || blocked) return;
     state.current = 1;
     origin.current = document.activeElement;
   };
@@ -416,6 +417,8 @@ function Timeline({
             )}
             <div
               className="timeline-track"
+              role="group"
+              aria-label="Onset candidates"
               style={{ height: candidates.length * 44 }}
               onKeyDown={markerKeys}
             >
@@ -506,6 +509,8 @@ function Timeline({
               <strong>{id}</strong>
               <div
                 className="timeline-track"
+                role="group"
+                aria-label={`${id} measurements`}
                 style={{ height: Math.max(44, lanes.length * 44) }}
                 onKeyDown={markerKeys}
               >

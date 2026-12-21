@@ -949,7 +949,75 @@ test("a Hold clicked while rejected containment feedback shows does not steal fo
   assert.ok(document.activeElement === refresh, "Refresh keeps focus on its own control");
 });
 
-test("verdict text meets 4.5:1 contrast on every surface token in both themes", () => {
+test("a blocked no-op click does not arm confirmation focus", () => {
+  const app = fixture();
+  let holds = 0;
+  const host = (busy: boolean, shown: boolean) => (
+    <div>
+      <div className="notebook-feedback">
+        <p className="status" tabIndex={-1}>Refreshing Look-back…</p>
+      </div>
+      <Panel
+        data={app.data}
+        openIssue={() => {}}
+        busy={busy}
+        onContainment={() => { holds += 1; }}
+        containmentFeedback={shown ? {
+          lotId: "GP-26Q3",
+          content: <p role="alert">The lot evidence changed. Refresh to check the lot. Try Hold again if needed.</p>,
+        } : undefined}
+      />
+    </div>
+  );
+  const view = render(host(false, true));
+  const status = view.container.querySelector<HTMLElement>(".notebook-feedback .status")!;
+  const row = view.container.querySelector<HTMLElement>('tr[data-lot-id="GP-26Q1"]')!;
+  const hold = within(row).getByRole("button", { name: "Hold lot GP-26Q1" });
+  assert.ok(document.activeElement === document.body, "the click leaves focus on body as Safari does");
+  fireEvent.click(hold);
+  assert.equal(holds, 1, "the Hold click reached the wrapped action");
+  view.rerender(host(true, true));
+  view.rerender(host(false, false));
+  assert.ok(document.activeElement === document.body, "the no-op click does not arm focus on the status");
+  assert.ok(document.activeElement !== status, "the confirmation status is not focused");
+});
+
+test("timeline marker tracks expose named groups", async () => {
+  const app = fixture();
+  const candidates: OnsetCandidate[] = [
+    {
+      issueKey: "LAB-77",
+      date: "2026-07-14T09:00:00.000Z",
+      summary: "An adhesive asset label was applied to REF-100G.",
+      dateSource: "asfound-event",
+      source: "jira-link",
+      fingerprint: "label",
+    },
+  ];
+  const view = render(
+    <App mode="panel" client={clientFor(app.data, { candidates })} />,
+  );
+  await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const onset = view.getByRole("group", { name: "Onset candidates" });
+  assert.ok(
+    within(onset).getByRole("button", { name: "Pin onset to LAB-77" }),
+    "the onset group contains its candidate marker",
+  );
+  const instruments = [
+    ...new Set(app.data.report!.exposures.map((entry) => entry.instrumentId)),
+  ];
+  assert.ok(instruments.length > 0, "the look-back has instrument tracks");
+  for (const id of instruments) {
+    const group = view.getByRole("group", { name: `${id} measurements` });
+    assert.equal(
+      group.querySelectorAll(".measurement-dot").length,
+      app.data.report!.results.filter((row) => row.instrumentId === id).length,
+      `${id} measurements group contains its measurement markers`,
+    );
+  }
+});
+
+test("verdict text meets 4.5:1 contrast on every fallback surface token in both themes", () => {
   const css = readFileSync(new URL("../../../../ui/src/styles.css", import.meta.url), "utf8");
   const tokens = (block: string) =>
     Object.fromEntries(
