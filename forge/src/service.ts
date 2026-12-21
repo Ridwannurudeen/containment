@@ -4612,7 +4612,10 @@ export class LabService {
     const saveStamp = this.db.saveReconcileStamp?.bind(this.db);
     // Probe before listing: a record mapped after the probe differs from the stamp.
     // A probe that fails must never stop the work, so it falls back to a full tick.
-    const state = probe && saveStamp ? await probe(site).catch(() => undefined) : undefined;
+    const state = probe && saveStamp ? await probe(site).catch((error: unknown) => {
+      console.error("Reconcile probe failed; running a full tick:", errorSummary(error));
+      return undefined;
+    }) : undefined;
     const records = await this.db.listRecords(site);
     const calibrations = records.filter(
       (entry): entry is MappedRecord & { issueId: string } =>
