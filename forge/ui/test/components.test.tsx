@@ -1102,7 +1102,7 @@ test("containment stays busy and announces synchronization until publication fin
   assert.ok(view.getByText("Syncing live updates…").closest('[aria-busy="true"]') === null);
   await act(async () => finish!());
   assert.match(view.getByRole("status").textContent!, /Lot held/);
-  assert.ok(document.activeElement === hold);
+  assert.ok(document.activeElement === view.getByRole("status"), "focus moves to the confirmation status");
   assert.equal(hold.getAttribute("aria-disabled"), "false");
 });
 
@@ -1166,7 +1166,9 @@ test("a panel action keeps the acted lot row, disposition text and controls moun
     assert.ok(view.getByRole("rowheader", { name: "GP-26Q4" }).closest("tr") === row);
     assert.ok(pendingRow.contains(hold), "the same button node survives the refresh");
     assert.equal(hold.textContent, "Repair hold");
-    assert.ok(document.activeElement === hold);
+    const status = view.container.querySelector<HTMLElement>(".notebook-feedback p.status")!;
+    assert.match(status.textContent!, /Lot held/);
+    assert.ok(document.activeElement === status, "focus moves to the confirmation status after the refresh");
     assert.equal(app.calls.filter((call) => call.name === "holdLot").length, 1, "nothing is auto-clicked");
     assert.ok(
       scrolled.some(

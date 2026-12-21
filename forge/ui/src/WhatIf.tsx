@@ -837,10 +837,9 @@ export function WhatIf({
                 </caption>
                 <thead>
                   <tr>
-                    <th scope="col">Assessment</th>
-                    <th scope="col">Conform</th>
-                    <th scope="col">Fail</th>
-                    <th scope="col">Remain unresolved</th>
+                    {["Assessment", "Conform", "Fail", "Remain unresolved"].map((label) => (
+                      <th scope="col" key={label}>{label}</th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>

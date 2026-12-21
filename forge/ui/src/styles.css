@@ -970,8 +970,7 @@ footer {
   }
 }
 @media (max-width: 650px) {
-  .lots-table thead,
-  .preview-table thead {
+  .lots-table thead {
     position: absolute;
     clip: rect(0, 0, 0, 0);
     width: 1px;
@@ -982,14 +981,10 @@ footer {
   .lots-table tr,
   .lots-table th,
   .lots-table td,
-  .preview-table tbody,
-  .preview-table tr,
-  .preview-table th,
-  .preview-table td {
+  .lots-table tr {
     display: block;
   }
-  .lots-table tr,
-  .preview-table tr {
+  .lots-table tr {
     padding-block: 12px;
     border-bottom: 1px solid var(--line);
   }
@@ -997,21 +992,17 @@ footer {
     width: auto;
   }
   .lots-table th,
-  .lots-table td,
-  .preview-table th,
-  .preview-table td {
+  .lots-table td {
     border: 0;
     padding-block: 4px;
     padding-right: 0;
   }
-  .lots-table td,
-  .preview-table td {
+  .lots-table td {
     display: grid;
     grid-template-columns: minmax(112px, 1fr) minmax(0, 1.6fr);
     gap: 12px;
   }
-  .lots-table td::before,
-  .preview-table td::before {
+  .lots-table td::before {
     content: attr(data-label);
     color: var(--muted);
   }
@@ -1082,9 +1073,11 @@ footer {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dot,
-  .strip-bar {
-    transition: none;
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
   }
 }
 .impact-record {

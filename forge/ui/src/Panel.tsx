@@ -1,4 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { decimalSumText } from "../../../shared/decimal.ts";
 import type {
   Lab,
@@ -230,6 +238,50 @@ function OnsetReason({
   );
 }
 
+function markerKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
+  const target = event.target as HTMLButtonElement;
+  const key = event.key;
+  const step =
+    key === "ArrowRight" || key === "ArrowDown" ? 1
+      : key === "ArrowLeft" || key === "ArrowUp" ? -1
+        : 0;
+  if (!step && key !== "Enter") return;
+  const buttons = [
+    ...event.currentTarget.querySelectorAll<HTMLButtonElement>("button"),
+  ];
+  const next = step
+    ? buttons[(buttons.indexOf(target) + step + buttons.length) % buttons.length]
+    : target;
+  event.preventDefault();
+  next.focus();
+  next.click();
+}
+
+/** After a containment action settles, move focus to its confirmation status. */
+function useConfirmationFocus(busy: boolean, blocked: boolean) {
+  const state = useRef(0);
+  useEffect(() => {
+    if (!state.current) return;
+    if (busy) state.current = 2;
+    else {
+      const settled = state.current === 2;
+      state.current = 0;
+      if (!settled || blocked) return;
+      const status = document.querySelector<HTMLElement>(
+        ".notebook-feedback .status",
+      );
+      if (
+        status?.textContent &&
+        !document.querySelector(".notebook-feedback .problem")
+      )
+        status.focus();
+    }
+  }, [busy, blocked]);
+  return () => {
+    state.current = 1;
+  };
+}
+
 function Timeline({
   report,
   model,
@@ -310,6 +362,9 @@ function Timeline({
     (entry) => entry.source === "teamwork-graph",
   ).length;
   const directCount = candidates.length - graphCount;
+  const pinnedIndex = candidates.findIndex(
+    (entry) => pinned?.issueKey === entry.issueKey && pinned.date === entry.date,
+  );
   return (
     <section className="timeline" aria-labelledby={headingId}>
       <h2 id={headingId}>Measurement timeline</h2>
@@ -363,6 +418,7 @@ function Timeline({
             <div
               className="timeline-track"
               style={{ height: candidates.length * 44 }}
+              onKeyDown={markerKeys}
             >
               {candidates.map((candidate, index) => (
                 <button
@@ -378,6 +434,7 @@ function Timeline({
                     pinned?.issueKey === candidate.issueKey &&
                     pinned.date === candidate.date
                   }
+                  tabIndex={index === Math.max(0, pinnedIndex) ? 0 : -1}
                   disabled={!onPin}
                   onClick={() => onPin?.(candidate)}
                 >
@@ -441,19 +498,24 @@ function Timeline({
             lanes[lane] = x;
             return { row, left: left(Date.parse(row.at)), lane };
           });
+          const selectedIndex = points.findIndex(
+            ({ row }) => row.measurementId === selectedId,
+          );
+          const tabStop = Math.max(0, selectedIndex);
           return (
             <div className="timeline-instrument" key={id}>
               <strong>{id}</strong>
               <div
                 className="timeline-track"
                 style={{ height: Math.max(44, lanes.length * 44) }}
+                onKeyDown={markerKeys}
               >
                 <div
                   className="failure-marker"
                   aria-hidden="true"
                   style={{ left: left(Date.parse(report.failure.at), 22) }}
                 />
-                {points.map(({ row, left, lane }) => {
+                {points.map(({ row, left, lane }, index) => {
                   const verdict = row.models[model].verdict;
                   return (
                     <button
@@ -463,9 +525,9 @@ function Timeline({
                       style={{ left, top: lane * 44 }}
                       aria-label={`${row.measurementId}, ${date(row.at)}, ${verdict} under ${ONSETS[model]}`}
                       aria-pressed={row.measurementId === selectedId}
+                      tabIndex={index === tabStop ? 0 : -1}
                       data-verdict={verdict}
                       onClick={() => onSelect(row.measurementId)}
-                      title={`${row.measurementId}: ${verdict}`}
                     >
                       <i aria-hidden="true" className={`dot ${verdict}`} />
                     </button>
@@ -553,10 +615,6 @@ function ControlCharts({ report }: { report: LookBackReport }) {
               <path className="chart-axis" d="M20 20V160H580" />
               {chart.points.map((point) => (
                 <g key={point.id}>
-                  <title>
-                    {point.id}: {point.at}, {number(point.value)} ±{" "}
-                    {number(point.U)} {chart.unit}
-                  </title>
                   <path
                     className="chart-limit"
                     d={`M${x(point.at) - 12} ${y(point.lower)}h24 M${x(point.at) - 12} ${y(point.upper)}h24`}
@@ -581,12 +639,9 @@ function ControlCharts({ report }: { report: LookBackReport }) {
               </caption>
               <thead>
                 <tr>
-                  <th scope="col">Check</th>
-                  <th scope="col">Timestamp</th>
-                  <th scope="col">Reference</th>
-                  <th scope="col">Error ± U; k</th>
-                  <th scope="col">Recorded limits</th>
-                  <th scope="col">Comparison point</th>
+                  {["Check", "Timestamp", "Reference", "Error ± U; k", "Recorded limits", "Comparison point"].map((label) => (
+                    <th scope="col" key={label}>{label}</th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
@@ -770,12 +825,9 @@ export function Arithmetic({
         </caption>
         <thead>
           <tr>
-            <th scope="col">Onset</th>
-            <th scope="col">Correction −b</th>
-            <th scope="col">Corrected v − b</th>
-            <th scope="col">U′</th>
-            <th scope="col">Coverage interval</th>
-            <th scope="col">Model verdict</th>
+            {["Onset", "Correction −b", "Corrected v − b", "U′", "Coverage interval", "Model verdict"].map((label) => (
+              <th scope="col" key={label}>{label}</th>
+            ))}
           </tr>
         </thead>
         <tbody>
@@ -1289,11 +1341,9 @@ export function LookBack({
         <table className="lots-table">
           <thead>
             <tr>
-              <th scope="col">Lot</th>
-              <th scope="col">Customer</th>
-              <th scope="col">Measurements</th>
-              <th scope="col">Verdict</th>
-              {disposition && <th scope="col">Disposition</th>}
+              {["Lot", "Customer", "Measurements", "Verdict", ...(disposition ? ["Disposition"] : [])].map((label) => (
+                <th scope="col" key={label}>{label}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -1419,6 +1469,7 @@ export function Panel({
 }) {
   const historyTitle = useId();
   const reasonId = useId();
+  const armConfirmation = useConfirmationFocus(busy, Boolean(containmentFeedback));
   const historicalLots = data.containment?.historicalNoticeLots ?? [];
   const actionsBlocked = busy || Boolean(impact?.blocked);
   const onset = data.containment && onOnset ? {
@@ -1459,7 +1510,10 @@ export function Panel({
                 disabled={!onContainment}
                 aria-disabled={actionsBlocked || !onContainment}
                 onClick={() => {
-                  if (!actionsBlocked) onContainment?.("withdrawNotice", lotId, obsoleteNotice.issueId, obsoleteNotice.resumeRevision);
+                  if (!actionsBlocked) {
+                    armConfirmation();
+                    onContainment?.("withdrawNotice", lotId, obsoleteNotice.issueId, obsoleteNotice.resumeRevision);
+                  }
                 }}
               >
                 {obsoleteNotice.resumeRevision ? "Resume withdrawal for" : "Withdraw draft"} {obsoleteNotice.issueKey}
@@ -1499,7 +1553,11 @@ export function Panel({
             key={lotId}
             type="button"
             disabled={busy || !onContainment}
-            onClick={() => onContainment?.("recoverNotice", lotId)}
+            onClick={() => {
+              if (busy || !onContainment) return;
+              armConfirmation();
+              onContainment("recoverNotice", lotId);
+            }}
           >
             Resume notice for {lotId}
           </button>
@@ -1693,7 +1751,10 @@ export function Panel({
                     aria-label={`Clear stale hold from ${entry.calibrationId} on lot ${lot.lotId}`}
                     aria-disabled={busy}
                     onClick={() => {
-                      if (!busy) onLotAction!("clearStaleHold", entry.issueId);
+                      if (!busy) {
+                        armConfirmation();
+                        onLotAction!("clearStaleHold", entry.issueId);
+                      }
                     }}
                   >
                     Clear stale hold
@@ -1706,7 +1767,10 @@ export function Panel({
                         aria-label={`${entry.heldSource ? "Repair hold" : "Hold"} for ${entry.calibrationId} on lot ${lot.lotId}`}
                         aria-disabled={busy}
                         onClick={() => {
-                          if (!busy) onLotAction!("holdLot", entry.issueId);
+                          if (!busy) {
+                            armConfirmation();
+                            onLotAction!("holdLot", entry.issueId);
+                          }
                         }}
                       >
                         {entry.heldSource ? "Repair hold" : "Hold"}
@@ -1720,7 +1784,10 @@ export function Panel({
                         aria-disabled={busy || !entry.maySign}
                         aria-describedby={entry.signReason ? `${reasonId}-${entry.issueId}` : undefined}
                         onClick={() => {
-                          if (!busy && entry.maySign) onLotAction!("signRelease", entry.issueId);
+                          if (!busy && entry.maySign) {
+                            armConfirmation();
+                            onLotAction!("signRelease", entry.issueId);
+                          }
                         }}
                       >
                         Approve release
@@ -1745,11 +1812,9 @@ export function Panel({
               <table className="lots-table">
                 <thead>
                   <tr>
-                    <th scope="col">Reading</th>
-                    <th scope="col">Timestamp</th>
-                    <th scope="col">Instrument</th>
-                    <th scope="col">Recorded value</th>
-                    <th scope="col">Saved verdict</th>
+                    {["Reading", "Timestamp", "Instrument", "Recorded value", "Saved verdict"].map((label) => (
+                      <th scope="col" key={label}>{label}</th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
@@ -1963,7 +2028,10 @@ export function Panel({
                     disabled={!onContainment || !state}
                     aria-disabled={actionsBlocked || !onContainment || !state}
                     onClick={() => {
-                      if (!actionsBlocked) onContainment?.("holdLot", lotId);
+                      if (!actionsBlocked) {
+                        armConfirmation();
+                        onContainment?.("holdLot", lotId);
+                      }
                     }}
                   >
                     {state?.held ? "Repair hold" : "Hold"}
@@ -1975,7 +2043,10 @@ export function Panel({
                   disabled={!onContainment || !state}
                   aria-disabled={actionsBlocked || !onContainment || !state}
                   onClick={() => {
-                    if (!actionsBlocked) onContainment?.("draftNotice", lotId);
+                    if (!actionsBlocked) {
+                      armConfirmation();
+                      onContainment?.("draftNotice", lotId);
+                    }
                   }}
                 >
                   Draft notice
@@ -1994,8 +2065,10 @@ export function Panel({
                         : undefined
                     }
                     onClick={() => {
-                      if (!actionsBlocked && state.maySign)
+                      if (!actionsBlocked && state.maySign) {
+                        armConfirmation();
                         onContainment?.("signRelease", lotId);
+                      }
                     }}
                   >
                     Approve release
