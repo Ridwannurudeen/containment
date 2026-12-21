@@ -1,5 +1,5 @@
 {
-  "pin": "197d409",
+  "pin": "d372bf4",
   "hashes": {
     "14 July preview and saved onset both lower review from 16 to 11|forge/test/submission-truth.test.ts|417": "b991c52e59d4a14e2729ebf52767cd375487cdf9c8c6fd1dfa295018417df36e",
     "151 pairs preserving the verdict totals|docs/validation/swap-experiment.md|3,26": "a2909432173e2130f8c70f59f0bf2005d1286b8abdd4bc2533dd0be90e0ccada",
@@ -188,9 +188,9 @@
     "The current lab contains the imported readings.|forge/ui/src/App.tsx|486": "c0ae261558341218f36a619bc215e57709d1b5f997f7ca9f1b3c8c02ab25c9e2",
     "The evidence changed since the hold or approval was recorded.|forge/ui/src/Panel.tsx|1539,1613": "198eaa95ba120a12fbefc84ae29bc3a37ebf5f7466dfd96e01276b5d79810d66",
     "The evidence changed. Review the refreshed lot.|forge/ui/src/App.tsx|1034,1079,1259-1260": "7002ab1818672eddc7547ac2eb4e262aad5a756a5802fb4d387c44984b569124",
-    "The first open after install or an update can take up to 30 seconds. First open of the Look-back on the judged build took about 35 seconds live|docs/release/judge-guide.md|26": "75d633c06db1ba892b291852938b5cc62481b5170bac814d95b3b9dd8eaeab4c",
     "The native Rovo agent and MCP tools use|docs/release/manifest-truth.md|7": "e1fe16cdf80e6917e0fabf94c8c47a03ba9d6f816a8990c230c4c22e909f40df",
     "The native Rovo agent and MCP tools use|docs/release/manifest-truth.md|7,23-27": "8a7c6ba6ce02d35d10dab43c7a52ad70746eec79df707d7c1423cb17b8f4994e",
+    "The on-screen message says the first open after install or an update can take up to 30 seconds. First open of the Look-back on the judged build took about 35 seconds live|docs/release/judge-guide.md|26": "08b7d3142ee15ea1c6b81f29cd24640344b3fef1b3211b72417e671771822233",
     "The onset proposal could not be confirmed. Review the current onset before continuing.|forge/ui/src/App.tsx|1160": "91217ddc5e1d23b8d3959f50f49a1037e7d1945616cd336dad1c61735a4f6bf9",
     "The optional QA group takes the Jira group name|docs/release/manifest-truth.md|23-31": "0d0bf7738c4dd55a536534a09141d20eff73c0a3bc65144f82f3557d03ce27e6",
     "The optional QA group takes the Jira group name|docs/release/manifest-truth.md|23-43": "9bc602785512dfcc6429d1bb2aeb8d7fd654a82b86956c36a5aa594563e42630",
