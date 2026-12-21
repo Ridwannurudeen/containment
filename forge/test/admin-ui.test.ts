@@ -981,6 +981,79 @@ for (const [label, change] of [
   });
 }
 
+test("successful sample look-back moves focus to the visible result, including after Retry", async () => {
+  const direct = await verifiedGuidedSetup((name) =>
+    name === "runLookBack" ? LOOK_BACK_REPLY : undefined,
+  );
+  const output = direct.f.document.getElementById("look-back") as HTMLElement;
+  (direct.f.document.getElementById("run") as HTMLButtonElement).click();
+  await direct.f.settled();
+  assert.equal(output.hidden, false);
+  assert.ok(
+    direct.f.document.activeElement === output,
+    "a successful look-back moves focus to its visible result",
+  );
+
+  let attempts = 0;
+  const { f, r } = await verifiedGuidedSetup((name) => {
+    if (name !== "runLookBack") return;
+    attempts += 1;
+    return attempts === 1
+      ? { ok: false, error: "Lab setup or another operation is running; retry shortly." }
+      : LOOK_BACK_REPLY;
+  });
+  const retried = f.document.getElementById("look-back") as HTMLElement;
+  (f.document.getElementById("run") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(f.document.activeElement?.id, "error");
+  assert.equal(r.error(), "Lab setup or another operation is running; retry shortly.");
+  (f.document.getElementById("retry") as HTMLButtonElement).click();
+  await f.settled();
+  assert.equal(attempts, 2);
+  assert.equal(retried.hidden, false);
+  assert.match(f.status.textContent!, /Sample look-back saved/);
+  assert.ok(
+    f.document.activeElement === retried,
+    "a successful look-back Retry moves focus to its visible result",
+  );
+  assert.deepEqual(primaryActions(f), ["open-failure"]);
+});
+
+for (const label of ["malformed", "lost"]) {
+  test(`verified setup survives a ${label} runLookBack reply through Retry`, async () => {
+    let attempts = 0;
+    const { f, r } = await verifiedGuidedSetup((name) => {
+      if (name !== "runLookBack") return;
+      if (++attempts === 1) {
+        if (label === "lost") throw new Error("bridge lost");
+        return { ok: true, value: { nonsense: 1 } };
+      }
+      return LOOK_BACK_REPLY;
+    });
+    const receipt = r.protection();
+    const output = f.document.getElementById("look-back") as HTMLElement;
+    (f.document.getElementById("run") as HTMLButtonElement).click();
+    await f.settled();
+    assert.equal(
+      r.error(),
+      "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+    );
+    assert.equal(r.protection(), receipt);
+    assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+    assert.deepEqual(primaryActions(f), ["open-failure"]);
+    const retry = f.document.getElementById("retry") as HTMLButtonElement;
+    assert.equal(retry.textContent, "Retry");
+    retry.click();
+    await f.settled();
+    assert.equal(attempts, 2);
+    assert.equal(r.protection(), receipt);
+    assert.deepEqual(r.states(), ["Done", "Done", "Done", "Done"]);
+    assert.deepEqual(primaryActions(f), ["open-failure"]);
+    assert.equal(output.hidden, false);
+    assert.match(f.status.textContent!, /Sample look-back saved/);
+  });
+}
+
 test("sample look-back after another tab removes the sample falls back to guided setup", async () => {
   const sample: ProbeSample = { count: 18, ready: true, id: "mass-v3", generation: SAMPLE_GENERATION };
   const { f, r } = await verifiedGuidedSetup((name) => {
@@ -4471,6 +4544,15 @@ test("SC-08: a saved space with no available types keeps Create sample lab, Rese
   assert.equal(check.disabled, false);
   assert.equal(rail(f).prepare.disabled, false);
   assert.deepEqual(f.calls, ["bootstrap", "projectDetails", "projectDetails"]);
+});
+
+test("SC-10: the empty-types message shows once, not in both the alert and the status", async () => {
+  const f = await fixture(true, undefined, {}, { count: 0, ready: false }, (name) =>
+    name === "projectDetails" ? { ok: true, value: { issueTypes: [] } } : undefined);
+  const message = "No work-item types are available to you in the saved space. Retry or choose another space.";
+  assert.equal(f.document.getElementById("problem")!.hidden, false);
+  assert.equal(f.status.textContent, message);
+  assert.equal(f.document.getElementById("error")!.textContent, "");
 });
 
 test("fresh space creation remains unavailable when setup already exists or admin bootstrap is denied", async () => {
