@@ -286,6 +286,36 @@ test("rovodisc a cold chat question with no key routes to list_open_investigatio
   assert.equal(Object.keys(listAction.inputs ?? {}).length, 0);
 });
 
+test("rovodisc the list tool reports flagged lots and recorded hold state, and the playbooks cover truncation", () => {
+  const prompt = read(resourcePath(agent.prompt)).replace(/\s+/g, " ");
+  const skillText = read(`${skill.source.dir}/SKILL.md`).replace(/\s+/g, " ");
+  for (const [name, text] of [["prompt.md", prompt], ["SKILL.md", skillText]] as const) {
+    assert.match(text, /flaggedLots/, `${name} must name flaggedLots`);
+    assert.match(text, /unshipped lots flagged for review/i, `${name} must define flagged lots`);
+    assert.match(text, /none[^.]*no recorded hold/i, `${name} must explain none as no recorded hold`);
+    assert.doesNotMatch(text, /heldLots|held lots/i, `${name} must not call flagged lots held`);
+  }
+  assert.match(
+    prompt,
+    /If truncated is true, say only the first 20 are shown and ask for the Jira key if theirs is not listed\./,
+    "prompt.md must cover truncated results",
+  );
+  const listAction = manifest.modules.action.find(
+    (entry: { key: string }) => entry.key === "list_open_investigations",
+  );
+  assert(listAction, "list_open_investigations action module is missing");
+  assert.match(listAction.description, /flagged lots/i);
+  assert.doesNotMatch(listAction.description, /held lots/i);
+  assert.match(listAction.description, /recorded hold state/i);
+});
+
+test("rovodisc starter 3 can be answered from a cold chat by naming an instrument", () => {
+  assert.equal(
+    agent.conversationStarters[2],
+    "Is an instrument I name fit to use, or does it have recorded refusal conditions?",
+  );
+});
+
 function fixture() {
   const settings: SiteSettings = {
     projectId: "100",
@@ -655,7 +685,9 @@ test("w2-a the agent's actions accept no onset, policy or write input, so a hypo
     const action = manifest.modules.action.find(
       (entry: { key: string }) => entry.key === key,
     );
-    const names = Object.keys(action.inputs ?? {});
+    const names = Object.keys(
+      key === "list_open_investigations" ? action.inputs ?? {} : action.inputs,
+    );
     assert(
       !names.some((name) => /onset|policy|save|write|hold|approve|release/i.test(name)),
       `${key}: ${names.join(", ")}`,

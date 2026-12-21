@@ -124,6 +124,7 @@ function fixture(
   let browse = true;
   let hidden: string | undefined;
   let resetting = false;
+  let omittedMigration: string | undefined;
   let onSnapshot: (() => void) | undefined;
   const adapter: SqlAdapter = {
     async migrate() {
@@ -136,7 +137,11 @@ function fixture(
         return { rows: coldSchema ? [] : [{ version: parameters[0] }] };
       if (statement === "SELECT name FROM __migrations") {
         assert.deepEqual(parameters, []);
-        return { rows: MIGRATION_NAMES.map((name) => ({ name })) };
+        return {
+          rows: MIGRATION_NAMES
+            .filter((name) => name !== omittedMigration)
+            .map((name) => ({ name })),
+        };
       }
       if (statement.includes("FROM asfound_case_review_bindings")) {
         assert.match(statement, /binding_key = \?/);
@@ -249,6 +254,9 @@ function fixture(
     },
     reset() {
       resetting = true;
+    },
+    omitMigration(name: string | undefined) {
+      omittedMigration = name;
     },
     onSnapshot(callback: () => void) {
       onSnapshot = callback;
@@ -1596,7 +1604,8 @@ test("MCP lists five tools, with action and MCP output parity for list_open_inve
       issueKey: string;
       revision: string;
       counts: Record<string, number>;
-      heldLots: string[];
+      flaggedLots: string[];
+      lots: { lotId: string; approvalState: string }[];
       approvalState: string;
     }[];
     nextStep: string;
@@ -1611,9 +1620,50 @@ test("MCP lists five tools, with action and MCP output parity for list_open_inve
   assert.equal(value.investigations[0].issueKey, app.failure.issueKey);
   assert.equal(value.investigations[0].revision.length, 64);
   assert.deepEqual(value.investigations[0].counts, run.report.counts);
-  assert.deepEqual(value.investigations[0].heldLots, run.report.held);
+  assert.ok(run.report.held.length > 0, "the sample flags at least one unshipped lot");
+  assert.deepEqual(value.investigations[0].flaggedLots, run.report.held);
+  assert.deepEqual(
+    value.investigations[0].lots,
+    run.report.held.map((lotId) => ({ lotId, approvalState: "none" })),
+  );
   assert.equal(value.investigations[0].approvalState, "none");
+  assert.equal(JSON.stringify(value).includes("heldLots"), false);
   assert.match(value.nextStep, /run_lookback/);
+});
+
+test("list_open_investigations returns the native item when the cases schema is still pending", async () => {
+  const app = fixture();
+  app.omitMigration("asfound_028_case_review_bindings");
+  const reply = await app.invoke("list_open_investigations" as AgentTool, {});
+  assert.equal(reply.ok, true, reply.error);
+  const value = reply.value as unknown as {
+    total: number;
+    truncated: boolean;
+    investigations: { kind: string; issueKey: string }[];
+  };
+  assert.equal(value.total, 1);
+  assert.equal(value.truncated, false);
+  assert.equal(value.investigations.length, 1);
+  assert.equal(value.investigations[0].kind, "calibration");
+  assert.equal(value.investigations[0].issueKey, app.failure.issueKey);
+});
+
+test("list_open_investigations treats a null or missing payload as an empty input object", async () => {
+  const app = fixture();
+  for (const payload of [undefined, null]) {
+    const reply = await app.invoke("list_open_investigations" as AgentTool, payload);
+    assert.equal(reply.ok, true, reply.error);
+    const value = reply.value as unknown as {
+      investigations: { issueKey: string }[];
+    };
+    assert.equal(value.investigations.length, 1);
+    assert.equal(value.investigations[0].issueKey, app.failure.issueKey);
+  }
+  for (const tool of ["run_lookback", "list_suspect_results", "explain_verdict", "check_fit_for_use"] as AgentTool[]) {
+    const reply = await app.invoke(tool, null);
+    assert.equal(reply.ok, false, `${tool} still refuses a null payload`);
+    assert.equal(reply.error, "Invalid tool inputs.");
+  }
 });
 
 test("list_open_investigations accepts the live payload orgId and context beside no declared inputs and rejects every other field", async () => {

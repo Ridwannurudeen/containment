@@ -28,7 +28,7 @@ modules:
       conversationStarters:
         - Which failed Calibrations can I review, and is any lot held or waiting for approval?
         - What results need review, and what changed since earlier evidence?
-        - Which instruments have recorded refusal conditions, and what should I check?
+        - Is an instrument I name fit to use, or does it have recorded refusal conditions?
       actions:
         - check_fit_for_use
         - run_lookback
@@ -127,7 +127,7 @@ modules:
       name: List open investigations
       function: lab-agent-list
       actionVerb: GET
-      description: List the mapped failed Calibrations and visible imported case reviews the asking person can open, with Jira key, evidence revision, counts, held lots and approval state. No required inputs.
+      description: List the mapped failed Calibrations and visible imported case reviews the asking person can open, with Jira key, evidence revision, counts, flagged lots (unshipped lots flagged for review), per-lot recorded hold state in lots and approval state. No required inputs.
   jira:workflowValidator:
     - key: asfound-release-gate
       name: Containment release gate

@@ -167,6 +167,7 @@ function makeFixture(settingsOverrides: Partial<SiteSettings> = {}) {
 
   const containment = new Map<string, ContainmentRecord>();
   const sql: string[] = [];
+  const reads: string[] = [];
   const adapter: SqlAdapter = {
     async migrate() {
       return 0;
@@ -221,6 +222,7 @@ function makeFixture(settingsOverrides: Partial<SiteSettings> = {}) {
         });
       const id = /^\/rest\/api\/3\/issue\/([^?]+)/.exec(path)?.[1];
       if (!id) return response(404, {});
+      reads.push(id);
       const byId = items.get(id);
       if (byId) return response(200, byId);
       const byKey = [...items.values()].find(
@@ -256,7 +258,7 @@ function makeFixture(settingsOverrides: Partial<SiteSettings> = {}) {
     service,
     now: () => "2026-08-15T00:00:00.000Z",
   });
-  return { actions, service, items, containment, records, measurements, sql };
+  return { actions, service, items, containment, records, measurements, sql, reads };
 }
 
 test("parseSettings and releaseStatusesOf support additionalReleaseStatuses, approverGroup, and refusalStatuses backward-compatibly", () => {
@@ -916,13 +918,14 @@ test("rovo requests a Jira status check before transition when the observed stat
   assert.doesNotMatch(instructions, REPEATED_TRANSITION);
 });
 
-test("list_open_investigations returns the mapped failed Calibrations with revision, counts, held lots and approval state without writes", async () => {
+test("list_open_investigations returns the mapped failed Calibrations with revision, counts, flagged lots, per-lot recorded hold state and approval state without writes", async () => {
   const fixture = makeFixture();
   const snapshot = await fixture.service.readSnapshot(SITE);
   const run = (await fixture.actions("run_lookback", { issueId: "LAB-3" }, SITE)) as {
     report: { counts: Record<string, number>; held: string[] };
   };
   fixture.sql.length = 0;
+  fixture.reads.length = 0;
   const value = (await fixture.actions(
     "list_open_investigations" as AgentTool,
     {},
@@ -937,7 +940,8 @@ test("list_open_investigations returns the mapped failed Calibrations with revis
       issueKey: string;
       revision: string;
       counts: Record<string, number>;
-      heldLots: string[];
+      flaggedLots: string[];
+      lots: { lotId: string; approvalState: string }[];
       approvalState: string;
     }[];
     nextStep: string;
@@ -956,12 +960,24 @@ test("list_open_investigations returns the mapped failed Calibrations with revis
   const first = value.investigations[0];
   assert.equal(first.revision, snapshot.revision);
   assert.deepEqual(first.counts, run.report.counts);
-  assert.deepEqual(first.heldLots, run.report.held);
+  assert.deepEqual(first.flaggedLots, run.report.held);
+  assert.ok(first.flaggedLots.length > 0, "the fixture flags at least one unshipped lot");
+  assert.deepEqual(
+    first.lots,
+    run.report.held.map((lotId) => ({ lotId, approvalState: "none" })),
+  );
   assert.equal(first.approvalState, "none");
+  assert.equal(Object.hasOwn(first, "heldLots"), false);
   assert.match(value.nextStep, /run_lookback/);
   assert.match(value.nextStep, /ask/i);
   assert(fixture.sql.length > 0);
   assert(fixture.sql.every((statement) => /^SELECT\b/.test(statement)));
+  for (const id of ["201", "202"])
+    assert.equal(
+      fixture.reads.filter((read) => read === id).length,
+      1,
+      `mapped failure issue ${id} is read once`,
+    );
 });
 
 test("list_open_investigations rejects every input field before any read and is read-only", async () => {
@@ -1024,10 +1040,16 @@ test("list_open_investigations reports awaiting, current, expired, stale-hold an
       {},
       SITE,
     )) as unknown as {
-      investigations: { issueKey: string; heldLots: string[]; approvalState: string }[];
+      investigations: {
+        issueKey: string;
+        flaggedLots: string[];
+        lots: { lotId: string; approvalState: string }[];
+        approvalState: string;
+      }[];
     };
     const item = value.investigations.find(({ issueKey }) => issueKey === "LAB-3")!;
-    assert.ok(item.heldLots.includes("LOT-1"), `${label}: LOT-1 must be a held lot`);
+    assert.ok(item.flaggedLots.includes("LOT-1"), `${label}: LOT-1 must be a flagged lot`);
+    assert.deepEqual(item.lots, [{ lotId: "LOT-1", approvalState: expected }], label);
     assert.equal(item.approvalState, expected, label);
   }
 });
@@ -1084,13 +1106,17 @@ test("list_open_investigations returns at most 20 items and marks the list trunc
     lab: { instruments, calibrations, measurements: [], checks: [] },
     failures,
   };
+  let importedScans = 0;
   const actions = createAgentActions({
     db: {
       getSettings: async () => settings,
       listRecords: async () => records,
       getContainment: async () => undefined,
       getImportedCase: async () => undefined,
-      listImportedCases: async () => ({ cases: [] }),
+      listImportedCases: async () => {
+        importedScans += 1;
+        return { cases: [] };
+      },
     },
     user: {
       issue: async (id: string) => ({
@@ -1124,4 +1150,5 @@ test("list_open_investigations returns at most 20 items and marks the list trunc
   assert.equal(value.truncated, true);
   assert.equal(value.investigations[0].issueKey, "LAB-1");
   assert.equal(value.investigations[19].issueKey, "LAB-20");
+  assert.equal(importedScans, 0, "imported cases are not scanned after the native list is truncated");
 });

@@ -1000,7 +1000,7 @@ test("xexam parity: a valid fictional primary hold with a valid additional hold 
 });
 
 
-test("xexam parity: list_open_investigations matches run_lookback and explain_verdict for counts, held lots, revision and approval state", async () => {
+test("xexam parity: list_open_investigations matches run_lookback and explain_verdict for counts, flagged lots, revision and approval state", async () => {
   const world = await v3World();
   const failure = world.records.find(
     (entry) =>
@@ -1023,7 +1023,8 @@ test("xexam parity: list_open_investigations matches run_lookback and explain_ve
       issueKey: string;
       revision: string;
       counts: Record<string, number>;
-      heldLots: string[];
+      flaggedLots: string[];
+      lots: { lotId: string; approvalState: string }[];
       approvalState: string;
     }[];
   };
@@ -1037,8 +1038,9 @@ test("xexam parity: list_open_investigations matches run_lookback and explain_ve
   );
   assert.equal(before.investigations[0].revision, run.revision);
   assert.deepEqual(before.investigations[0].counts, run.report.counts);
-  assert.deepEqual(before.investigations[0].heldLots, run.report.held);
+  assert.deepEqual(before.investigations[0].flaggedLots, run.report.held);
   assert.deepEqual(run.report.held, ["GP-26Q4"]);
+  assert.deepEqual(before.investigations[0].lots, [{ lotId: "GP-26Q4", approvalState: "none" }]);
   assert.equal(before.investigations[0].approvalState, "none");
 
   const lotId = "GP-26Q4";
@@ -1065,6 +1067,8 @@ test("xexam parity: list_open_investigations matches run_lookback and explain_ve
       failure.issueKey!,
     );
     const listed = await list();
+    assert.deepEqual(listed.investigations[0].flaggedLots, ["GP-26Q4"]);
+    assert.deepEqual(listed.investigations[0].lots, [{ lotId, approvalState: expected }]);
     assert.equal(listed.investigations[0].approvalState, expected);
     const explained = (await world.actions(
       "explain_verdict",

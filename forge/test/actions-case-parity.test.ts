@@ -207,6 +207,9 @@ async function makeCaseParityFixture(reviewOverride?: Partial<CaseReview>) {
   let hide501 = false;
   let rateLimit501 = false;
   let hiddenLabRecord: MappedRecord | undefined;
+  let yieldIssueReads = false;
+  let activeIssueReads = 0;
+  let maxActiveIssueReads = 0;
   const sqlStatements: string[] = [];
 
   const appliedMigrations = new Set<string>();
@@ -323,6 +326,14 @@ async function makeCaseParityFixture(reviewOverride?: Partial<CaseReview>) {
           permissions: { BROWSE_PROJECTS: { havePermission: browse } },
         });
       const id = /^\/rest\/api\/3\/issue\/([^?]+)/.exec(path)?.[1];
+      if (yieldIssueReads && id) {
+        activeIssueReads += 1;
+        maxActiveIssueReads = Math.max(maxActiveIssueReads, activeIssueReads);
+        const ticks = id === "501" || id.toUpperCase() === "LAB-501" ? 2 : 1;
+        for (let tick = 0; tick < ticks; tick++)
+          await new Promise((resolve) => setImmediate(resolve));
+        activeIssueReads -= 1;
+      }
       if (id === "501" || id?.toUpperCase() === "LAB-501") {
         if (rateLimit501) return response(429, { errorMessages: ["Rate limited"] });
         if (hide501) return response(404, {});
@@ -368,6 +379,12 @@ async function makeCaseParityFixture(reviewOverride?: Partial<CaseReview>) {
     },
     setHiddenLabRecord(next: MappedRecord | undefined) {
       hiddenLabRecord = next;
+    },
+    setYieldIssueReads(next: boolean) {
+      yieldIssueReads = next;
+    },
+    maxActiveIssueReads() {
+      return maxActiveIssueReads;
     },
   };
 }
@@ -841,7 +858,8 @@ test("list_open_investigations lists visible imported case reviews with counts a
         issueKey: string;
         revision: string;
         counts: Record<string, number>;
-        heldLots: string[];
+        flaggedLots: string[];
+        lots: { lotId: string; approvalState: string }[];
         approvalState: string;
         releaseAuthority?: boolean;
         reviewState?: string;
@@ -858,12 +876,18 @@ test("list_open_investigations lists visible imported case reviews with counts a
     assert.equal(item.kind, "imported-case-review");
     assert.equal(item.approvalState, "none");
     assert.equal(item.releaseAuthority, false);
+    assert.deepEqual(
+      item.lots,
+      item.flaggedLots.map((lotId) => ({ lotId, approvalState: "none" })),
+    );
+    assert.equal(Object.hasOwn(item, "heldLots"), false);
   }
   const current = first.investigations.find((item) => item.issueKey === "LAB-501")!;
   assert.equal(current.revision, "11111111-1111-4111-8111-111111111111");
   assert.equal(current.reviewState, "current");
   assert.equal(current.counts["now fails"] !== undefined, true);
-  assert.ok(Array.isArray(current.heldLots));
+  assert.ok(Array.isArray(current.flaggedLots));
+  assert.equal(JSON.stringify(first).includes("heldLots"), false);
   const stale = first.investigations.find((item) => item.issueKey === "LAB-502")!;
   assert.equal(stale.reviewState, "stale");
   assert(sqlStatements.every((statement) => /^\s*SELECT\b/i.test(statement)));
@@ -873,6 +897,67 @@ test("list_open_investigations lists visible imported case reviews with counts a
   assert.deepEqual(hidden.investigations.map((item) => item.issueKey), ["LAB-503", "LAB-502"]);
   assert.equal(JSON.stringify(hidden).includes("LAB-501"), false);
   assert.equal(JSON.stringify(hidden).includes("501"), false);
+});
+
+test("list_open_investigations omits a hidden mapped native record and still lists visible imported reviews", async () => {
+  const { actions, setHiddenLabRecord } = await makeCaseParityFixture();
+  setHiddenLabRecord({
+    record: {
+      version: 1,
+      kind: "lot",
+      sample: true,
+      data: {
+        id: "LOT-HIDDEN",
+        customer: "Customer H",
+        shipped: false,
+        instrumentIds: ["PT-101"],
+        specifications: [
+          {
+            instrumentId: "PT-101",
+            lower: 90,
+            upper: 110,
+            U: 4,
+            k: 2,
+            decisionRule: { kind: "guarded", guardBand: 2 },
+          },
+        ],
+      },
+    },
+    issueId: "888",
+    issueKey: "LAB-888",
+    ready: true,
+  });
+  const value = (await actions("list_open_investigations" as AgentTool, {}, SITE)) as unknown as {
+    total: number;
+    truncated: boolean;
+    investigations: { kind: string; issueKey: string }[];
+  };
+  assert.equal(value.total, 3);
+  assert.equal(value.truncated, false);
+  assert.deepEqual(
+    value.investigations.map((item) => item.issueKey),
+    ["LAB-503", "LAB-501", "LAB-502"],
+  );
+  assert(value.investigations.every((item) => item.kind === "imported-case-review"));
+  const json = JSON.stringify(value);
+  assert.equal(json.includes("LAB-888"), false);
+  assert.equal(json.includes("888"), false);
+  assert.equal(json.includes("LOT-HIDDEN"), false);
+});
+
+test("list_open_investigations reads imported review issues six at a time and keeps the saved review order", async () => {
+  const fixture = await makeCaseParityFixture();
+  fixture.setYieldIssueReads(true);
+  const value = (await fixture.actions(
+    "list_open_investigations" as AgentTool,
+    {},
+    SITE,
+  )) as unknown as { investigations: { issueKey: string }[] };
+  assert.deepEqual(
+    value.investigations.map((item) => item.issueKey),
+    ["LAB-503", "LAB-501", "LAB-502"],
+  );
+  assert.equal(fixture.maxActiveIssueReads(), 2);
 });
 
 test("list_open_investigations refuses a caller without Browse permission and reads no case rows", async () => {

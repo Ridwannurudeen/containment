@@ -10,6 +10,7 @@ import {
 } from "../../shared/engine.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import {
+  type CaseReview,
   evaluateImportedCase,
   extractCaseReviewRef,
   parseCase,
@@ -42,6 +43,7 @@ import {
 import {
   authorizeLabRead,
   EvidenceUnavailable,
+  pooled,
   readEvidenceIssue,
   requireEvidenceBrowse,
 } from "./read-auth.ts";
@@ -1037,12 +1039,18 @@ function combineApprovalStates(states: ApprovalState[]): ApprovalState {
 
 const MAX_OPEN_INVESTIGATIONS = 20;
 
+interface OpenInvestigationLot {
+  lotId: string;
+  approvalState: ApprovalState;
+}
+
 interface OpenInvestigation {
   kind: "calibration" | "imported-case-review";
   issueKey: string;
   revision: string;
   counts: LookBackReport["counts"];
-  heldLots: string[];
+  flaggedLots: string[];
+  lots: OpenInvestigationLot[];
   approvalState: ApprovalState;
   releaseAuthority?: false;
   reviewState?: "current" | "stale";
@@ -1097,122 +1105,149 @@ async function listOpenInvestigations(
   site: string,
   settings: SiteSettings,
 ) {
-  const access = await authorizeLabRead(
-    dependencies.db,
-    dependencies.user,
-    site,
-    settings,
-    undefined,
-    true,
-  );
+  await requireEvidenceBrowse(dependencies.user, settings.projectId);
   const items: OpenInvestigation[] = [];
   let truncated = false;
-  if (access.mappedRecords.length) {
-    const snapshot = await dependencies.service.readSnapshot(
+  try {
+    const access = await authorizeLabRead(
+      dependencies.db,
+      dependencies.user,
       site,
-      access.issues,
-      access.readIssue,
+      settings,
+      undefined,
+      true,
     );
-    await access.verifySnapshot(snapshot);
-    if (snapshot.guardBandRepairs?.length)
-      throw appError(APP_ERROR_CODE, GUARD_BAND_REPAIR);
-    if (snapshot.records.some((entry) => !entry.ready))
-      throw appError(APP_ERROR_CODE, "Finish saving the lab before reading its evidence.");
-    for (const failure of snapshot.failures) {
-      let issue: JiraIssue;
-      try {
-        issue = await readEvidenceIssue(dependencies.user, settings.projectId, failure.issueId);
-      } catch (error: unknown) {
-        if (error instanceof EvidenceUnavailable) continue;
-        throw error;
-      }
-      if (!jiraKey.test(issue.key)) continue;
-      if (items.length >= MAX_OPEN_INVESTIGATIONS) {
-        truncated = true;
-        break;
-      }
-      const evidence = report(snapshot, failure.issueId);
-      const heldLots = [...evidence.held];
-      const states: ApprovalState[] = [];
-      for (const lotId of heldLots)
-        states.push(await heldLotApprovalState(
-          dependencies,
-          site,
-          snapshot,
-          access,
-          issue,
-          evidence,
-          lotId,
-        ));
-      items.push({
-        kind: "calibration",
-        issueKey: issue.key,
-        revision: snapshot.revision,
-        counts: evidence.counts,
-        heldLots,
-        approvalState: combineApprovalStates(states),
-      });
-    }
-  }
-
-  const seenReviewIssues = new Set<string>();
-  let cursor: { caseId: string; caseKey: string } | undefined;
-  let stopImported = false;
-  while (!stopImported) {
-    const page = await dependencies.db.listImportedCases(site, settings.projectId, cursor);
-    for (const entry of page.cases) {
-      if (stopImported) break;
-      const saved = await dependencies.db.getImportedCase(site, settings.projectId, entry.caseId);
-      if (!saved) continue;
-      for (const review of saved.reviews) {
-        if (!review.issueId || seenReviewIssues.has(review.issueId)) continue;
-        seenReviewIssues.add(review.issueId);
+    if (access.mappedRecords.length) {
+      const snapshot = await dependencies.service.readSnapshot(
+        site,
+        access.issues,
+        access.readIssue,
+      );
+      await access.verifySnapshot(snapshot);
+      if (snapshot.guardBandRepairs?.length)
+        throw appError(APP_ERROR_CODE, GUARD_BAND_REPAIR);
+      if (snapshot.records.some((entry) => !entry.ready))
+        throw appError(APP_ERROR_CODE, "Finish saving the lab before reading its evidence.");
+      for (const failure of snapshot.failures) {
         let issue: JiraIssue;
         try {
-          issue = await readEvidenceIssue(dependencies.user, settings.projectId, review.issueId);
+          issue = access.issues.get(failure.issueId) ??
+            await readEvidenceIssue(dependencies.user, settings.projectId, failure.issueId);
         } catch (error: unknown) {
           if (error instanceof EvidenceUnavailable) continue;
           throw error;
         }
         if (!jiraKey.test(issue.key)) continue;
-        const ref = extractCaseReviewRef(issue);
-        if (!ref || ref.caseId !== entry.caseId || ref.calibrationId !== review.calibrationId) continue;
-        if (issue.id !== review.issueId && !issue.fields.labels.includes(review.label)) continue;
         if (items.length >= MAX_OPEN_INVESTIGATIONS) {
           truncated = true;
-          stopImported = true;
           break;
         }
-        const evaluated = evaluateImportedCase(
-          parseCase(saved.json),
-          saved.policy,
-          review.calibrationId,
-        );
-        if (!evaluated.report) continue;
-        const evidence = evaluated.report;
-        const reviewState =
-          review.revision !== saved.revision ||
-          review.reportHash !== evidence.hash ||
-          (ref.revision !== undefined && ref.revision !== saved.revision) ||
-          (ref.reportHash !== undefined && ref.reportHash !== evidence.hash) ||
-          review.jiraStale ||
-          issue.fields.labels.includes(CASE_REVIEW_STALE_LABEL)
-            ? ("stale" as const)
-            : ("current" as const);
+        const evidence = report(snapshot, failure.issueId);
+        const flagged = [...evidence.held];
+        const lots: OpenInvestigationLot[] = [];
+        for (const lotId of flagged)
+          lots.push({
+            lotId,
+            approvalState: await heldLotApprovalState(
+              dependencies,
+              site,
+              snapshot,
+              access,
+              issue,
+              evidence,
+              lotId,
+            ),
+          });
         items.push({
-          kind: "imported-case-review",
+          kind: "calibration",
           issueKey: issue.key,
-          revision: saved.revision,
+          revision: snapshot.revision,
           counts: evidence.counts,
-          heldLots: [...evidence.held],
-          approvalState: "none",
-          releaseAuthority: false,
-          reviewState,
+          flaggedLots: flagged,
+          lots,
+          approvalState: combineApprovalStates(lots.map(({ approvalState }) => approvalState)),
         });
       }
     }
-    if (!page.nextCursor || stopImported) break;
-    cursor = page.nextCursor;
+  } catch (error: unknown) {
+    if (!(error instanceof EvidenceUnavailable)) throw error;
+    items.length = 0;
+    truncated = false;
+  }
+
+  if (!truncated) {
+    const seenReviewIssues = new Set<string>();
+    let cursor: { caseId: string; caseKey: string } | undefined;
+    try {
+      while (!truncated) {
+        const page = await dependencies.db.listImportedCases(site, settings.projectId, cursor);
+        for (const entry of page.cases) {
+          if (truncated) break;
+          const saved = await dependencies.db.getImportedCase(site, settings.projectId, entry.caseId);
+          if (!saved) continue;
+          const pending: (CaseReview & { issueId: string })[] = [];
+          for (const review of saved.reviews) {
+            if (!review.issueId || seenReviewIssues.has(review.issueId)) continue;
+            seenReviewIssues.add(review.issueId);
+            pending.push({ ...review, issueId: review.issueId });
+          }
+          const issues = new Map<string, JiraIssue>();
+          await pooled(
+            pending.map((review) => review.issueId),
+            async (issueId) => {
+              try {
+                issues.set(issueId, await readEvidenceIssue(dependencies.user, settings.projectId, issueId));
+              } catch (error: unknown) {
+                if (!(error instanceof EvidenceUnavailable)) throw error;
+              }
+            },
+          );
+          for (const review of pending) {
+            if (truncated) break;
+            const issue = issues.get(review.issueId);
+            if (!issue || !jiraKey.test(issue.key)) continue;
+            const ref = extractCaseReviewRef(issue);
+            if (!ref || ref.caseId !== entry.caseId || ref.calibrationId !== review.calibrationId) continue;
+            const evaluated = evaluateImportedCase(
+              parseCase(saved.json),
+              saved.policy,
+              review.calibrationId,
+            );
+            if (!evaluated.report) continue;
+            if (items.length >= MAX_OPEN_INVESTIGATIONS) {
+              truncated = true;
+              break;
+            }
+            const evidence = evaluated.report;
+            const reviewState =
+              review.revision !== saved.revision ||
+              review.reportHash !== evidence.hash ||
+              (ref.revision !== undefined && ref.revision !== saved.revision) ||
+              (ref.reportHash !== undefined && ref.reportHash !== evidence.hash) ||
+              review.jiraStale ||
+              issue.fields.labels.includes(CASE_REVIEW_STALE_LABEL)
+                ? ("stale" as const)
+                : ("current" as const);
+            const flagged = [...evidence.held];
+            items.push({
+              kind: "imported-case-review",
+              issueKey: issue.key,
+              revision: saved.revision,
+              counts: evidence.counts,
+              flaggedLots: flagged,
+              lots: flagged.map((lotId) => ({ lotId, approvalState: "none" })),
+              approvalState: "none",
+              releaseAuthority: false,
+              reviewState,
+            });
+          }
+        }
+        if (!page.nextCursor || truncated) break;
+        cursor = page.nextCursor;
+      }
+    } catch (error: unknown) {
+      if (!(error instanceof StoragePendingError)) throw error;
+    }
   }
 
   const nextStep = items.length === 0

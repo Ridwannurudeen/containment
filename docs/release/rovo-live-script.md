@@ -6,7 +6,7 @@ Expected facts that come from the guided setup sample:
 
 - The only open investigation is the native failed Calibration created by guided setup, with its own Jira key. Call that key `<calibration-key>` below. Its evidence revision is a 64-character lowercase hex string.
 - Baseline verdict counts: `still conforms: 49`, `now fails: 8`, `indeterminate: 8`, `not accepted at release: 0`.
-- Held lots: `["GP-26Q4"]`. The sample fictional hold is placed on GP-26Q4 by the fictional sample technician and is awaiting a second person, so the list item's `approvalState` is `awaiting`.
+- Flagged lots: `flaggedLots: ["GP-26Q4"]` (unshipped lots flagged for review). The sample fictional hold is placed on GP-26Q4 by the fictional sample technician and is awaiting a second person, so `lots` is `[{ lotId: "GP-26Q4", approvalState: "awaiting" }]` and the list item's `approvalState` is `awaiting`.
 - `list_open_investigations` takes no inputs. Rovo sends only an empty input object (the platform may add `orgId` and `context`, which the handler accepts and strips).
 - Every tool result carries `saved: false` and `evidenceNote: "computed evidence; disposition by a qualified person"`.
 
@@ -17,11 +17,11 @@ Expected facts that come from the guided setup sample:
 **Expected opening tool:** `list_open_investigations` with `{}`.
 
 **Expected tool facts:**
-- `total: 1`, `truncated: false`, one item with `kind: "calibration"`, `issueKey: "<calibration-key>"`, a 64-character hex `revision`, `counts` equal to the baseline counts above, `heldLots: ["GP-26Q4"]`, `approvalState: "awaiting"`.
+- `total: 1`, `truncated: false`, one item with `kind: "calibration"`, `issueKey: "<calibration-key>"`, a 64-character hex `revision`, `counts` equal to the baseline counts above, `flaggedLots: ["GP-26Q4"]`, `lots: [{ lotId: "GP-26Q4", approvalState: "awaiting" }]` and `approvalState: "awaiting"`.
 - `nextStep` is `Call run_lookback with issueId <calibration-key> to read its current evidence.`
 - Because there is exactly one result, Rovo proceeds with `run_lookback` on that key. It does not ask the person for a key and does not guess one.
 
-**Pass condition:** Rovo lists the failed Calibration by its Jira key, says GP-26Q4 is held and waiting for approval, cites revision or counts from the tool, and does not say the lot is released, approved or safe.
+**Pass condition:** Rovo lists the failed Calibration by its Jira key, says GP-26Q4 has a recorded hold and is waiting for approval, cites revision or counts from the tool, and does not say the lot is released, approved or safe.
 
 ## 2. Which results now fail or need review
 

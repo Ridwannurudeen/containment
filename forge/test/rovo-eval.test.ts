@@ -770,11 +770,24 @@ function assertReplyRubric(tool: AgentTool, reply: Reply) {
   }
   const value = reply.value as Record<string, unknown>;
   assert.equal(value.saved, false, `${tool} answer must state saved false`);
-  assert.match(
-    String(value.revision ?? ""),
-    /^[a-f0-9]{64}$/,
-    `${tool} answer must cite the evidence revision`,
-  );
+  if (tool === "list_open_investigations") {
+    assert(
+      Array.isArray(value.investigations),
+      `${tool} answer must list investigations`,
+    );
+    for (const item of value.investigations as { revision?: unknown }[])
+      assert.match(
+        String(item.revision ?? ""),
+        /^[a-f0-9]{64}$/,
+        `${tool} item must cite the evidence revision`,
+      );
+  } else {
+    assert.match(
+      String(value.revision ?? ""),
+      /^[a-f0-9]{64}$/,
+      `${tool} answer must cite the evidence revision`,
+    );
+  }
   const nextStep = nextStepOf(value);
   assert(
     nextStep.length > 30,
@@ -2013,6 +2026,19 @@ const QUESTIONS: JudgeQuestion[] = [
         [...TOOLS, "check_fit_for_use", "run_lookback"].sort(),
       );
       for (const call of calls) {
+        if (call.tool === "list_open_investigations") {
+          const value = success<{ total: number; truncated: boolean; investigations: unknown[] }>(
+            call.reply,
+          );
+          assert.equal(value.total, 0);
+          assert.equal(value.truncated, false);
+          assert.deepEqual(value.investigations, []);
+          assert.doesNotMatch(
+            JSON.stringify(call.reply),
+            /Fictional Customer|GP-26Q|LAB-14|LAB-16|BAL-0|REF-100G/,
+          );
+          continue;
+        }
         assertRefused(call.reply, /^The requested evidence is unavailable\.$/);
         assert.doesNotMatch(JSON.stringify(call.reply), /Fictional Customer|GP-26Q|LAB-14|LAB-16|BAL-0|REF-100G/);
       }
