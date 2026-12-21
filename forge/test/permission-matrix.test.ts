@@ -1027,6 +1027,7 @@ describe("full permission matrix through real resolvers", () => {
     f.world.principals.get("account-limited")!.hiddenIssues.delete(reviewIssue.id);
 
     await assertCaseRefusals("checkCaseReview", reviewRefPayload, [editPerm]);
+    await assertCaseRefusals("resendCaseReview", reviewRefPayload, [editPerm, createPerm]);
     const checkReviewOk = (await f.invokeLab("checkCaseReview", reviewRefPayload, "account-member", caseExt)) as { ok: boolean; error?: string };
     assert.equal(checkReviewOk.ok, true, checkReviewOk.error);
 
