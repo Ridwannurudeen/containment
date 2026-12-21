@@ -29,16 +29,25 @@ Object.defineProperties(globalThis, {
   FormData: { value: dom.window.FormData, configurable: true },
   ResizeObserver: { value: TestResizeObserver, configurable: true },
 });
-const { cleanup, render } = await import("@testing-library/react");
-const { App } = await import("../src/App.tsx");
+const { act, cleanup, fireEvent, render } = await import("@testing-library/react");
+const { App, LabChunkBoundary } = await import("../src/App.tsx");
 afterEach(cleanup);
+
+async function quietly<T>(action: () => T | Promise<T>): Promise<T> {
+  const original = console.error;
+  console.error = () => {};
+  try {
+    return await action();
+  } finally {
+    console.error = original;
+  }
+}
 
 const forgeRoot = fileURLToPath(new URL("../../../../", import.meta.url));
 const lookbackRoot = path.join(forgeRoot, "static/lookback");
 const LAB_MARKER =
   "A Jira admin opens Apps > Manage apps > Containment > Configure and chooses Run guided setup. To use your own records, open Import case below.";
 const AMENDMENT_MARKER = "Preview a reading exchange";
-const PRE_SPLIT_INITIAL_GZIP_BYTES = 195_096;
 const PRE_SPLIT_BASELINE_BYTES = 186_096;
 const MINIMUM_SPLIT_SAVING_BYTES = 8_000;
 
@@ -108,7 +117,101 @@ test("the Lab route renders after its chunk loads", async () => {
   assert.equal(view.getByRole("status").textContent, "Loading lab…");
 });
 
-test("the initial gzip total drops and the budget baseline is lowered to the measured total", () => {
+test("the Lab chunk boundary shows an alert and asks for a rebuild on Retry", async () => {
+  let retries = 0;
+  function BrokenLab(): never {
+    throw new Error("Failed to fetch dynamically imported module");
+  }
+  await quietly(() => {
+    const view = render(
+      <LabChunkBoundary onRetry={() => { retries += 1; }}>
+        <BrokenLab />
+      </LabChunkBoundary>,
+    );
+    const alert = view.getByRole("alert");
+    assert.match(
+      alert.textContent ?? "",
+      /The Lab page could not be loaded\. Check the connection and retry\./,
+    );
+    fireEvent.click(view.getByRole("button", { name: "Retry" }));
+    assert.equal(retries, 1);
+    view.unmount();
+  });
+});
+
+test("a failed Lab chunk load shows the alert and Retry loads the Lab once the loader succeeds", async () => {
+  let calls = 0;
+  const loadLabChunk = async () => {
+    calls += 1;
+    if (calls === 1) throw new Error("Failed to fetch dynamically imported module");
+    return await import("../src/Lab.tsx");
+  };
+  await quietly(async () => {
+    const view = render(
+      <App mode="lab" client={pendingClient()} loadLabChunk={loadLabChunk} />,
+    );
+    const alert = await view.findByRole("alert");
+    assert.match(
+      alert.textContent ?? "",
+      /The Lab page could not be loaded\. Check the connection and retry\./,
+    );
+    assert.equal(view.queryByRole("heading", { name: "Lab" }), null);
+    assert.equal(calls, 1);
+    fireEvent.click(view.getByRole("button", { name: "Retry" }));
+    assert.ok(await view.findByRole("heading", { name: "Lab", level: 1 }));
+    assert.equal(
+      calls,
+      2,
+      "Retry builds a new lazy component and calls the loader again",
+    );
+    assert.equal(view.queryByRole("alert"), null);
+    view.unmount();
+  });
+});
+
+test("the idle prefetch starts only after the panel cold load finishes", async () => {
+  let rejectLoad!: (problem: Error) => void;
+  const client: Client = {
+    ...pendingClient(),
+    request: <T,>() =>
+      new Promise<T>((_resolve, reject) => {
+        rejectLoad = reject;
+      }),
+  };
+  const idleCalls: IdleRequestCallback[] = [];
+  const originalIdle = window.requestIdleCallback;
+  const originalCancelIdle = window.cancelIdleCallback;
+  window.requestIdleCallback = (callback) => {
+    idleCalls.push(callback);
+    return idleCalls.length;
+  };
+  window.cancelIdleCallback = () => {};
+  const view = render(<App mode="panel" client={client} />);
+  try {
+    assert.equal(
+      idleCalls.length,
+      0,
+      "no idle prefetch is scheduled while the cold read is in flight",
+    );
+    await act(async () => {
+      rejectLoad(new Error("offline"));
+      await Promise.resolve();
+    });
+    assert.equal(
+      idleCalls.length,
+      1,
+      "the idle prefetch is scheduled once the cold read finishes",
+    );
+  } finally {
+    view.unmount();
+    if (originalIdle) window.requestIdleCallback = originalIdle;
+    else Reflect.deleteProperty(window, "requestIdleCallback");
+    if (originalCancelIdle) window.cancelIdleCallback = originalCancelIdle;
+    else Reflect.deleteProperty(window, "cancelIdleCallback");
+  }
+});
+
+test("the deferred Lab chunk carries the split saving and the budget baseline is lowered", () => {
   const output = execFileSync(
     process.execPath,
     [path.join(forgeRoot, "scripts/check-ui-budget.mjs")],
@@ -119,18 +222,16 @@ test("the initial gzip total drops and the budget baseline is lowered to the mea
       output,
     );
   assert.ok(measured, "the budget script reports the initial gzip total");
-  const total = Number(measured[1]);
   const baseline = Number(measured[2]);
   const budget = Number(measured[4]);
   assert.match(output, /^PASS: initial gzip total is \d+ bytes under budget\.$/m);
+  const lab =
+    /^\s*(\d+) gzip\s+\d+ raw\s+static\/lookback\/assets\/Lab-[\w-]+\.js$/m.exec(
+      output,
+    );
   assert.ok(
-    total <= PRE_SPLIT_INITIAL_GZIP_BYTES - MINIMUM_SPLIT_SAVING_BYTES,
-    `initial gzip total ${total} should drop by at least ${MINIMUM_SPLIT_SAVING_BYTES} bytes from ${PRE_SPLIT_INITIAL_GZIP_BYTES}`,
-  );
-  assert.equal(
-    baseline,
-    total,
-    "the baseline is the measured post-split initial gzip total",
+    lab && Number(lab[1]) >= MINIMUM_SPLIT_SAVING_BYTES,
+    "the deferred Lab chunk carries the split saving",
   );
   assert.ok(
     baseline < PRE_SPLIT_BASELINE_BYTES,

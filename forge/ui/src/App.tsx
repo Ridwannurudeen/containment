@@ -1,12 +1,15 @@
 import {
+  Component,
   lazy,
   Suspense,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import type { LookBackReport, Measurement } from "../../../shared/engine.ts";
 import { SAMPLES, THERMAL_SAMPLE_NAME } from "../../../shared/sample-lab.ts";
@@ -44,9 +47,6 @@ const OUTCOME_ORDER = [
 ] as const;
 
 const loadLab = () => import("./Lab.tsx");
-const Lab = lazy(() =>
-  loadLab().then((module) => ({ default: module.Lab })),
-);
 
 /** Warm the Lab chunk while the first Look-back open is idle. */
 function prefetchLab() {
@@ -68,6 +68,33 @@ function LabLoading({ message }: { message: string }) {
       </div>
     </>
   );
+}
+
+export class LabChunkBoundary extends Component<
+  { onRetry: () => void; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="problem" role="alert">
+        <p>The Lab page could not be loaded. Check the connection and retry.</p>
+        <button
+          type="button"
+          onClick={() => {
+            this.setState({ failed: false });
+            this.props.onRetry();
+          }}
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
 }
 
 /** The storage or setup lease is held by another operation; a fresh panel read can race it. */
@@ -151,10 +178,17 @@ function matchesMeasurements(saved: Measurement[], submitted: Measurement[]): bo
 export function App({
   mode,
   client,
+  loadLabChunk = loadLab,
 }: {
   mode: "panel" | "lab";
   client: Client;
+  loadLabChunk?: typeof loadLab;
 }) {
+  const [labAttempt, setLabAttempt] = useState(0);
+  const Lab = useMemo(
+    () => lazy(() => loadLabChunk().then((module) => ({ default: module.Lab }))),
+    [labAttempt, loadLabChunk],
+  );
   const [data, setData] = useState<LabView | PanelData>();
   const [loading, setLoading] = useState(true);
   const [autoRetrying, setAutoRetrying] = useState(false);
@@ -284,7 +318,7 @@ export function App({
   }, []);
 
   useEffect(() => {
-    if (mode !== "panel") return;
+    if (mode !== "panel" || busy) return;
     if (typeof window.requestIdleCallback === "function") {
       const handle = window.requestIdleCallback(prefetchLab, { timeout: 2000 });
       return () => window.cancelIdleCallback(handle);
@@ -293,7 +327,7 @@ export function App({
       const handle = window.requestAnimationFrame(() => prefetchLab());
       return () => window.cancelAnimationFrame(handle);
     }
-  }, [mode]);
+  }, [mode, busy]);
 
   useEffect(() => {
     if (busy || (status?.savedRevision === undefined && !reconcilingMeasurements))
@@ -1556,21 +1590,23 @@ export function App({
               openIssue={(key) => void open(key)}
             />
           ) : mode === "lab" ? (
-            <Lab
-              epoch={editorVersion}
-              data={data as LabView | undefined}
-              busy={busy || reconcilingMeasurements}
-              loading={loading}
-              exchangeRefreshVersion={exchangeRefreshVersion}
-              caseRefreshVersion={caseRefreshVersion}
-              client={client}
-              canAccept={!dirty && !reconcilingMeasurements}
-              acceptCheck={acceptCheck}
-              onDirty={markDirty}
-              saveRecord={(record: LabRecord) => save({ record })}
-              saveMeasurements={(rows: Measurement[]) => save({ rows })}
-              openIssue={(key) => void open(key)}
-            />
+            <LabChunkBoundary onRetry={() => setLabAttempt((n) => n + 1)}>
+              <Lab
+                epoch={editorVersion}
+                data={data as LabView | undefined}
+                busy={busy || reconcilingMeasurements}
+                loading={loading}
+                exchangeRefreshVersion={exchangeRefreshVersion}
+                caseRefreshVersion={caseRefreshVersion}
+                client={client}
+                canAccept={!dirty && !reconcilingMeasurements}
+                acceptCheck={acceptCheck}
+                onDirty={markDirty}
+                saveRecord={(record: LabRecord) => save({ record })}
+                saveMeasurements={(rows: Measurement[]) => save({ rows })}
+                openIssue={(key) => void open(key)}
+              />
+            </LabChunkBoundary>
           ) : (
             !error && (
               <div className="loading-layout" aria-hidden="true">
