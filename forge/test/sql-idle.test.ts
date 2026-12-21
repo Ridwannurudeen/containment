@@ -5,6 +5,7 @@ import { Database, type SqlAdapter } from "../src/database.ts";
 import { createReconcile } from "../src/index.ts";
 import { createPrivacyHandler } from "../src/privacy.ts";
 import { LabService } from "../src/service.ts";
+import { evidenceHash, type AdfNode } from "../src/evidence-comment.ts";
 import { SAMPLES } from "../../shared/sample-lab.ts";
 import {
   SITE,
@@ -63,23 +64,26 @@ async function createSample(world: World): Promise<void> {
 function freshJobDatabase(
   adapter: SqlAdapter,
   invocationId: () => string,
+  codeVersion?: () => string,
 ): Database {
   return new Database(adapter, undefined, {
     deferSchema: true,
     invocationId,
     fastSchema: true,
+    ...(codeVersion === undefined ? {} : { codeVersion }),
   });
 }
 
 async function reconcileTick(
   world: World,
   tick: number,
+  codeVersion?: () => string,
 ): Promise<{
   reply: { statusCode: number };
   statements: number;
 }> {
   const invocationId = () => `sqlidle-reconcile-${tick}`;
-  const db = freshJobDatabase(world.sql, invocationId);
+  const db = freshJobDatabase(world.sql, invocationId, codeVersion);
   const storage = new Database(world.sql, undefined, { invocationId });
   const service = new LabService(db, world.appJira, SAMPLES["mass-v3"]);
   const containment = new ContainmentService(
@@ -171,11 +175,17 @@ test("scheduled reconcile tick with one open hold does full work once then at mo
     const second = await reconcileTick(world, 2);
     assert.deepEqual(second.reply, { statusCode: 204 });
     assert.ok(
-      second.statements <= 10,
-      `unchanged open hold reconcile tick used ${second.statements} SQL statements, above 10`,
+      second.statements > 10,
+      "the tick after a writing tick records the new state with full work",
+    );
+    const third = await reconcileTick(world, 3);
+    assert.deepEqual(third.reply, { statusCode: 204 });
+    assert.ok(
+      third.statements <= 10,
+      `unchanged open hold reconcile tick used ${third.statements} SQL statements, above 10`,
     );
     t.diagnostic(
-      `one open hold reconcile SQL tick 1 ${first.statements} (before 141), steady tick ${second.statements} (before 135)`,
+      `one open hold reconcile SQL tick 1 ${first.statements} (before 141), settle tick ${second.statements}, steady tick ${third.statements} (before 135)`,
     );
   } finally {
     world.close();
@@ -187,7 +197,8 @@ test("an open hold reconcile redoes work after a Jira only change and then settl
   try {
     await createSample(world);
     assert.ok((await reconcileTick(world, 1)).statements > 10);
-    assert.ok((await reconcileTick(world, 2)).statements <= 10);
+    assert.ok((await reconcileTick(world, 2)).statements > 10);
+    assert.ok((await reconcileTick(world, 3)).statements <= 10);
     const records = await world.db.listRecords(SITE);
     const failure = records.find(
       (entry) =>
@@ -200,13 +211,14 @@ test("an open hold reconcile redoes work after a Jira only change and then settl
     };
     record.data.asFound += 1;
     issue._props.set("asfound", record);
-    const changed = await reconcileTick(world, 3);
+    const changed = await reconcileTick(world, 4);
     assert.deepEqual(changed.reply, { statusCode: 204 });
     assert.ok(
       changed.statements > 10,
       `a Jira only change must run the full work; used ${changed.statements}`,
     );
-    const settled = await reconcileTick(world, 4);
+    assert.ok((await reconcileTick(world, 5)).statements > 10);
+    const settled = await reconcileTick(world, 6);
     assert.deepEqual(settled.reply, { statusCode: 204 });
     assert.ok(
       settled.statements <= 10,
@@ -225,19 +237,21 @@ test("an open hold reconcile redoes work after a settings change and then settle
   try {
     await createSample(world);
     assert.ok((await reconcileTick(world, 1)).statements > 10);
-    assert.ok((await reconcileTick(world, 2)).statements <= 10);
+    assert.ok((await reconcileTick(world, 2)).statements > 10);
+    assert.ok((await reconcileTick(world, 3)).statements <= 10);
     const settings = (await world.db.getSettings(SITE))!;
     await world.db.saveSettings(SITE, {
       ...settings,
       policy: settings.policy === "step" ? "linear" : "step",
     });
-    const changed = await reconcileTick(world, 3);
+    const changed = await reconcileTick(world, 4);
     assert.deepEqual(changed.reply, { statusCode: 204 });
     assert.ok(
       changed.statements > 10,
       `a settings change must run the full work; used ${changed.statements}`,
     );
-    const settled = await reconcileTick(world, 4);
+    assert.ok((await reconcileTick(world, 5)).statements > 10);
+    const settled = await reconcileTick(world, 6);
     assert.deepEqual(settled.reply, { statusCode: 204 });
     assert.ok(
       settled.statements <= 10,
@@ -251,15 +265,122 @@ test("an open hold reconcile redoes work after a settings change and then settle
   }
 });
 
-test("hourly privacy run uses at most two SQL statements when there is nothing to report", async (t) => {
+test("an open hold reconcile reruns after a code version change and then settles", async (t) => {
+  const world = await configuredWorld();
+  try {
+    await createSample(world);
+    assert.ok((await reconcileTick(world, 1)).statements > 10);
+    assert.ok((await reconcileTick(world, 2)).statements > 10);
+    assert.ok((await reconcileTick(world, 3)).statements <= 10);
+    const changed = await reconcileTick(world, 4, () => "2.0.0-deploy");
+    assert.deepEqual(changed.reply, { statusCode: 204 });
+    assert.ok(
+      changed.statements > 10,
+      `a new deploy must run the full work; used ${changed.statements}`,
+    );
+    const settled = await reconcileTick(world, 5, () => "2.0.0-deploy");
+    assert.deepEqual(settled.reply, { statusCode: 204 });
+    assert.ok(
+      settled.statements <= 10,
+      `settled open hold reconcile tick used ${settled.statements} SQL statements, above 10`,
+    );
+    t.diagnostic(
+      `code version change reconcile SQL ${changed.statements}; settled tick ${settled.statements}`,
+    );
+  } finally {
+    world.close();
+  }
+});
+
+test("an open hold reconcile reruns when a Jira change lands mid tick", async (t) => {
+  const world = await configuredWorld();
+  try {
+    await createSample(world);
+    const records = await world.db.listRecords(SITE);
+    const failure = records.find(
+      (entry) =>
+        entry.record.kind === "calibration" && entry.record.data.result === "fail",
+    );
+    assert.ok(failure?.issueId);
+    const issueId = failure.issueId;
+    const issue = world.issues.get(issueId)!;
+    const lookbackHash = () =>
+      (issue._props.get("asfound-lookback") as { hash?: string } | undefined)?.hash;
+    const sampleLeaseHeld = () =>
+      Boolean(
+        world.sql.db
+          .prepare(
+            "SELECT 1 AS held FROM asfound_leases WHERE site_id = ? AND lease_name = 'sample' AND expires_at > UNIX_TIMESTAMP()",
+          )
+          .get(SITE),
+      );
+    const originalIssue = world.appJira.issue.bind(world.appJira);
+    let armed = false;
+    let leasedReads = 0;
+    let flipped = 0;
+    world.appJira.issue = async (id: string) => {
+      const loaded = await originalIssue(id);
+      if (armed && id === issueId && sampleLeaseHeld()) {
+        leasedReads += 1;
+        // The second read under the lease is the notebook load that feeds the
+        // report. Flip the issue after it, before the run finishes.
+        if (leasedReads === 2) {
+          armed = false;
+          const record = structuredClone(issue._props.get("asfound")) as {
+            data: { asFound: number };
+          };
+          record.data.asFound += 1;
+          issue._props.set("asfound", record);
+          flipped++;
+        }
+      }
+      return loaded;
+    };
+    try {
+      armed = true;
+      const raced = await reconcileTick(world, 1);
+      assert.deepEqual(raced.reply, { statusCode: 204 });
+      assert.ok(raced.statements > 10, "the raced tick does reconcile work");
+      assert.equal(flipped, 1, "the change landed while the reconcile run read the issue");
+      const afterRace = lookbackHash();
+      assert.ok(afterRace, "the failed calibration has a published evidence hash");
+      const next = await reconcileTick(world, 2);
+      assert.deepEqual(next.reply, { statusCode: 204 });
+      assert.ok(
+        next.statements > 10,
+        `a change that landed mid tick must not be skipped; used ${next.statements} SQL statements`,
+      );
+      const afterNext = lookbackHash();
+      assert.ok(
+        afterNext && afterNext !== afterRace,
+        "the next tick publishes the new evidence hash",
+      );
+      assert.ok(
+        issue._comments.some(
+          (comment) => evidenceHash(comment.body as AdfNode) === afterNext,
+        ),
+        "an evidence comment carries the new hash",
+      );
+      t.diagnostic(
+        `mid tick change reconcile SQL ${raced.statements}; next tick ${next.statements}`,
+      );
+    } finally {
+      Reflect.deleteProperty(world.appJira, "issue");
+    }
+  } finally {
+    world.close();
+  }
+});
+
+test("hourly privacy run uses at most four SQL statements when there is nothing to report", async (t) => {
   const world = await configuredWorld();
   try {
     const first = await privacyRun(world, 1);
     assert.deepEqual(first.result, { reported: 0, erased: 0 });
     assert.equal(first.reports, 0);
     assert.ok(
-      first.statements <= 2,
-      `idle privacy run used ${first.statements} SQL statements, above 2`,
+      first.statements <= 4,
+      `idle privacy run used ${first.statements} SQL statements, above 4`,
     );
     t.diagnostic(
       `idle privacy SQL per run ${first.statements} (before 17); per day per install ${first.statements * 24} (before ${17 * 24})`,
@@ -269,7 +390,7 @@ test("hourly privacy run uses at most two SQL statements when there is nothing t
   }
 });
 
-test("hourly privacy run settles to two SQL statements after cleanup completes", async (t) => {
+test("hourly privacy run settles to four SQL statements after cleanup completes", async (t) => {
   const world = await configuredWorld();
   try {
     await createSample(world);
@@ -279,11 +400,65 @@ test("hourly privacy run settles to two SQL statements after cleanup completes",
     assert.deepEqual(idle.result, { reported: 0, erased: 0 });
     assert.equal(idle.reports, 0);
     assert.ok(
-      idle.statements <= 2,
-      `steady privacy run used ${idle.statements} SQL statements, above 2`,
+      idle.statements <= 4,
+      `steady privacy run used ${idle.statements} SQL statements, above 4`,
     );
     t.diagnostic(
       `steady privacy SQL per run ${idle.statements} (before 22); cleanup run ${cleanup.statements} (before 94)`,
+    );
+  } finally {
+    world.close();
+  }
+});
+
+test("an imported case review issue outside the cleanup ledger makes the privacy handler run cleanup", async () => {
+  const world = await configuredWorld();
+  try {
+    await createSample(world);
+    const cleanup = await privacyRun(world, 1);
+    assert.deepEqual(cleanup.result, { reported: 0, erased: 0 });
+    const idle = await privacyRun(world, 2);
+    assert.deepEqual(idle.result, { reported: 0, erased: 0 });
+    assert.equal(idle.reports, 0);
+    world.sql.db.prepare(
+      `INSERT INTO asfound_imported_cases
+       (site_id, project_id, case_key, case_id, title, policy, source_digest, revision, case_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      SITE,
+      PROJECT_ID,
+      "case-key-1",
+      "case-1",
+      "Imported case",
+      "step",
+      "a".repeat(64),
+      "rev-1",
+      JSON.stringify({
+        document: { id: "case-1" },
+        reviews: [
+          {
+            issueId: "999001",
+            label: "asfound-case-review-00000000-0000-0000-0000-000000000099",
+          },
+        ],
+      }),
+    );
+    let failure: unknown;
+    let statements = 0;
+    try {
+      await privacyRun(world, 3);
+    } catch (error: unknown) {
+      failure = error;
+      statements = world.sql.statements;
+    }
+    assert.ok(failure, "the imported case review issue made the handler attempt cleanup");
+    assert.ok(
+      statements > idle.statements,
+      `the cleanup run used ${statements} SQL statements, not more than the idle ${idle.statements}`,
+    );
+    assert.ok(
+      world.calls.some((call) => call.path.includes("/rest/api/3/issue/999001")),
+      "the cleanup run read the review issue from Jira",
     );
   } finally {
     world.close();

@@ -857,6 +857,7 @@ export class Database {
       invocationId?: () => string;
       /** The long-lived invocation database can trust the schema version row on warm invocations. */
       fastSchema?: boolean;
+      codeVersion?: () => string;
     } = {},
   ) {}
 
@@ -1802,6 +1803,7 @@ export class Database {
         ]),
       );
     }
+    parts.push(JSON.stringify(["code", this.options.codeVersion?.() ?? ""]));
     parts.sort();
     return {
       fingerprint: createHash("sha256").update(parts.join("\n")).digest("hex"),
@@ -2710,6 +2712,8 @@ export class Database {
     for (const issueId of candidates) if (!completed.has(issueId)) return true;
     for (const account of actors)
       if (validPrivacyAccount(account) && !accounts.has(account)) return true;
+    for (const { issueId } of await this.listCaseReviews(site))
+      if (!completed.has(issueId)) return true;
     return false;
   }
 

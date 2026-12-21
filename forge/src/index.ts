@@ -1373,7 +1373,12 @@ export function createLabResolver(dependencies: LabDependencies) {
 }
 
 const invocationId = () => runtimeContext().invocationId;
-const db = new Database(undefined, undefined, { deferSchema: true, invocationId, fastSchema: true });
+const db = new Database(undefined, undefined, {
+  deferSchema: true,
+  invocationId,
+  fastSchema: true,
+  codeVersion: () => runtimeContext().appVersion,
+});
 const storagePreparation = new Database(undefined, undefined, { invocationId });
 const jira = new Jira(
   (path, options) => sdkCall(() => api.asApp().requestJira(assumeTrustedRoute(path), options)),

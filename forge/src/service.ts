@@ -4512,34 +4512,19 @@ export class LabService {
       return;
     }
     if (Date.now() - started > RECONCILE_BUDGET_MS) return;
-    const issueIds = [
-      ...new Set(records.flatMap((entry) => (entry.issueId ? [entry.issueId] : []))),
-    ].sort();
-    const calibrationIssueIds = [
-      ...new Set(calibrations.map((entry) => entry.issueId)),
-    ].sort();
     const state = await probe(site);
+    const jira = await this.reconcileJiraStamp(
+      state.issueIds,
+      state.calibrationIssueIds,
+    );
     const stored = state.stamp;
-    if (
-      stored !== undefined &&
-      stored.length === 128 &&
-      stored.slice(0, 64) === state.fingerprint
-    ) {
-      const jira = await this.reconcileJiraStamp(
-        issueIds,
-        calibrationIssueIds,
-      );
-      if (jira !== undefined && stored.slice(64) === jira) return;
-    }
+    if (jira !== undefined && stored === state.fingerprint + jira) return;
     // Invalidate first so an interrupted or partial tick retries next time.
     if (stored !== undefined) await saveStamp(site, null);
     if (!(await this.reconcileCalibrations(site, calibrations, started, true))) return;
-    const after = await probe(site);
-    const jira = await this.reconcileJiraStamp(
-      after.issueIds,
-      after.calibrationIssueIds,
-    );
-    if (jira !== undefined) await saveStamp(site, after.fingerprint + jira);
+    // The pre work state: anything changed during the tick, including this
+    // tick's own writes, differs from it and forces the next tick to run.
+    if (jira !== undefined) await saveStamp(site, state.fingerprint + jira);
   }
 
   /**
