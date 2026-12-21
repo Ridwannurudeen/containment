@@ -13,6 +13,9 @@ import { isReleaseStatus, type SiteSettings } from "./records.ts";
  */
 export const RELEASE_SWEEP_LIMIT = 5;
 
+/** Same reconcile budget as RECONCILE_BUDGET_MS in service.ts: no new work after 12 s. */
+const RELEASE_SWEEP_BUDGET_MS = 12_000;
+
 export type ReleaseSweepStore = Pick<
   Database,
   | "getSettings"
@@ -51,8 +54,11 @@ export async function sweepReleasedLots(dependencies: {
   containment: ReleaseSweepContainment;
   site: string;
   labPath: (projectKey: string) => string;
+  started?: number;
 }): Promise<void> {
   const { db, jira, containment, site, labPath } = dependencies;
+  const started = dependencies.started ?? Date.now();
+  if (Date.now() - started > RELEASE_SWEEP_BUDGET_MS) return;
   const settings: SiteSettings | undefined = await db.getSettings(site);
   if (!settings) return;
   const after = await db.getReleaseSweepCursor(site);
@@ -65,6 +71,10 @@ export async function sweepReleasedLots(dependencies: {
   let completedPage = true;
   const failures: unknown[] = [];
   for (const id of ids) {
+    if (Date.now() - started > RELEASE_SWEEP_BUDGET_MS) {
+      completedPage = false;
+      break;
+    }
     try {
       const state = await db.getContainment(site, id);
       if (tracked(state)) {

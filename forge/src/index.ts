@@ -1821,6 +1821,7 @@ export function createReconcile(dependencies: {
         containment: dependencies.containment,
         site,
         labPath: dependencies.labPath,
+        started,
       });
     } finally {
       await dependencies.service.reconcile(site, started);
