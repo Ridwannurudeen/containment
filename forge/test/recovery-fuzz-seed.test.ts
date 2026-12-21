@@ -8,7 +8,7 @@ import {
   requestedOffsets,
   rngFor,
   SEQUENCE_COUNT,
-} from "../recovery-fuzz-seed.ts";
+} from "./recovery-fuzz-seed.ts";
 
 const GOLDEN_DEFAULT_DRAWS = [
   0.15110666840337217,

@@ -2976,7 +2976,7 @@ async function runBatch(offsets: number[]): Promise<BatchSummary> {
       if (isDirectedOffset(offset)) {
         kind = "directed";
         world = cloneWorld(template, rng);
-        trace.push(`seed ${offset} (${seed}) kind=directed variant=${offset - DIRECTED_BASE_OFFSET}`);
+        trace.push(`seed ${seed} (offset ${offset}) kind=directed variant=${offset - DIRECTED_BASE_OFFSET}`);
         summary.operations += await runDirectedSequence(
           world,
           trace,
@@ -2986,7 +2986,7 @@ async function runBatch(offsets: number[]): Promise<BatchSummary> {
       } else {
         kind = rng() < 0.1 ? "setup" : "ready";
         world = kind === "setup" ? emptyWorld(rng) : cloneWorld(template, rng);
-        trace.push(`seed ${offset} (${seed}) kind=${kind}`);
+        trace.push(`seed ${seed} (offset ${offset}) kind=${kind}`);
         if (kind === "setup") {
           summary.operations += await runSetupSequence(world, rng, trace);
           summary.setupSequences++;
@@ -3009,7 +3009,7 @@ async function runBatch(offsets: number[]): Promise<BatchSummary> {
           `fault ${fault.call} ${fault.mode} ${fault.target}${fault.status ? ` (${fault.status})` : ""}`,
         );
       summary.failures.push(
-        `seed ${offset} (${kind}) failed: ${error instanceof Error ? error.message : String(error)}\n  trace:\n    ${trace.join("\n    ")}`,
+        `seed ${seed} (offset ${offset}, ${kind}) failed: ${error instanceof Error ? error.message : String(error)}\n  trace:\n    ${trace.join("\n    ")}`,
       );
     }
   }
