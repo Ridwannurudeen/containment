@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Offline claims-to-evidence checker for the judge-facing release documents.
-// Extracts numbers, counts, quoted UI strings, button labels, status text and
-// behaviour claims, locates the code, test, fixture or reference line that
-// proves each one, and writes docs/release/claims-evidence.md.
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+// Offline value checker for the judge-facing release documents.
+// It compares documented numbers with fixtures and code read at run time,
+// checks UI labels and UI strings against exact literals in the UI source,
+// and verifies docs/release/key-claims.md against named tests and receipts.
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { flagged, lookBack } from "../shared/engine.ts";
@@ -11,7 +11,6 @@ import { MASS_V3_CORRECTIONS, MASS_V3_JULY_ONSET, SAMPLES } from "../shared/samp
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, "..");
-const ledgerPath = path.join(repositoryRoot, "docs/release/claims-evidence.md");
 
 export const SOURCE_DOCS = [
   { label: "docs/release/devpost-draft.md", path: "docs/release/devpost-draft.md" },
@@ -19,524 +18,101 @@ export const SOURCE_DOCS = [
   { label: "docs/release/judge-guide.md", path: "docs/release/judge-guide.md" },
   { label: "docs/release/bonus-writeups.md", path: "docs/release/bonus-writeups.md" },
   { label: "docs/release/readme-proposed-changes.md", path: "docs/release/readme-proposed-changes.md" },
-  { label: "film-kit/copy.json", path: "../film-kit/copy.json", json: true },
+  { label: "film-kit/copy.json", path: "../film-kit/copy.json", json: true, optional: true },
 ];
 
-const EVIDENCE_ROOTS = [
-  "forge/static",
-  "forge/ui/src",
-  "forge/src",
-  "shared",
-  "forge/test",
-  "forge/ui/test",
-  "scripts",
-  "forge/manifest.yml",
-  "forge/agent",
-  "forge/skills",
-  "forge/package.json",
-  "docs/validation",
-  "docs/numbers.md",
-  "docs/data-flows.md",
-  "docs/privacy-policy-draft.md",
-  "docs/release/checklist.md",
-  "docs/release/manifest-truth.md",
-  "docs/release/remote-keep-or-remove.md",
-  "docs/case-format.md",
-  "../film-kit/copy.json",
-];
+export const KEY_CLAIMS_PATH = "docs/release/key-claims.md";
+export const LIVE_RECEIPTS_PATH = "docs/validation/live-receipts.md";
+export const LEDGER_PATH = "docs/release/claims-evidence.md";
 
-const SKIP_DIRECTORIES = new Set(["node_modules", "dist", ".git"]);
-const SKIP_FILES = new Set([
-  "forge/scripts/jira-openapi.json",
-  "forge/scripts/unused-openapi.json",
-  "docs/validation/mass-v3-oracle.xlsx",
-  "scripts/check-claims.mjs",
-  "scripts/check-claims.test.mjs",
-  "docs/release/claims-evidence.md",
-]);
+const SKIP_DIRECTORIES = new Set(["node_modules", "dist", ".git", "build", "lookback", "generated"]);
 const BINARY_EXTENSIONS = /\.(?:png|jpe?g|gif|webp|svg|xlsx|mp4|mov|zip|woff2?|ttf)$/i;
 
-const rankOf = (pathName) => {
-  if (pathName.startsWith("forge/static/")) return 0;
-  if (pathName.startsWith("forge/ui/src/")) return 1;
-  if (pathName.startsWith("forge/src/") || pathName.startsWith("shared/") ||
-      pathName === "forge/manifest.yml") return 2;
-  if (pathName.startsWith("forge/test/") || pathName.startsWith("forge/ui/test/") ||
-      pathName.startsWith("scripts/")) return 3;
-  return 4;
-};
-
-const EVIDENCE_SKIP_PREFIXES = [
-  "forge/static/build",
-  "forge/static/lookback",
-  "forge/src/generated",
-  "forge/ui/src/generated",
-];
-
-function collectEvidenceFiles() {
-  const files = [];
-  const visit = (relative) => {
-    if (EVIDENCE_SKIP_PREFIXES.some((prefix) => relative === prefix || relative.startsWith(`${prefix}/`))) return;
-    const full = path.join(repositoryRoot, relative);
-    if (!existsSync(full)) return;
-    const stats = statSync(full);
-    if (stats.isDirectory()) {
-      for (const entry of readdirSync(full, { withFileTypes: true })) {
-        if (SKIP_DIRECTORIES.has(entry.name)) continue;
-        visit(path.posix.join(relative, entry.name));
-      }
-    } else if (!BINARY_EXTENSIONS.test(relative) && !SKIP_FILES.has(relative)) {
-      files.push(relative);
-    }
-  };
-  for (const root of EVIDENCE_ROOTS) visit(root);
-  return files.sort((left, right) => rankOf(left) - rankOf(right) || left.localeCompare(right));
-}
-
 const normalizeSpace = (value) => value.replace(/\s+/g, " ").trim();
-
-let evidenceIndex;
-function indexEntries() {
-  if (evidenceIndex) return evidenceIndex;
-  evidenceIndex = [];
-  for (const file of collectEvidenceFiles()) {
-    let text;
-    try {
-      text = readFileSync(path.join(repositoryRoot, file), "utf8");
-    } catch {
-      continue;
-    }
-    const lines = text.split(/\r?\n/);
-    for (const [offset, raw] of lines.entries()) {
-      evidenceIndex.push({
-        file,
-        line: offset + 1,
-        raw,
-        text: normalizeSpace(raw),
-        rank: rankOf(file),
-      });
-    }
-  }
-  return evidenceIndex;
-}
-
-function uniqueLocations(entries) {
-  const seen = new Set();
-  const result = [];
-  for (const entry of entries) {
-    const location = `${entry.file}:${entry.line}`;
-    if (seen.has(location)) continue;
-    seen.add(location);
-    result.push(location);
-  }
-  return result;
-}
-
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-let templatePatterns;
-function compileTemplatePattern(candidate) {
-  const expression = /\$\{([^{}]*)\}|\{([^{}]*)\}/g;
-  let source = "^";
-  let last = 0;
-  let letters = 0;
-  for (const match of candidate.matchAll(expression)) {
-    const literal = candidate.slice(last, match.index).replace(/\s+/g, " ");
-    source += escapeRegExp(literal);
-    letters += (literal.match(/[A-Za-z]/g) ?? []).length;
-    const body = match[1] ?? match[2];
-    const branch = body.includes("?") ? body.slice(body.indexOf("?") + 1) : "";
-    const quoted = [...branch.matchAll(/"([^"]*)"/g)].map((entry) => entry[1]);
-    const alternatives = quoted.length >= 2 && quoted.every((value) => value.length > 0)
-      ? [...new Set(quoted)]
-      : [];
-    if (alternatives.length > 0) {
-      const unique = [...new Set(alternatives)];
-      source += `(?:${unique.map(escapeRegExp).join("|")})`;
-      letters += (unique.join("").match(/[A-Za-z]/g) ?? []).length;
-    } else {
-      source += ".*?";
-    }
-    last = match.index + match[0].length;
-  }
-  const tail = candidate.slice(last).replace(/\s+/g, " ");
-  source += escapeRegExp(tail);
-  letters += (tail.match(/[A-Za-z]/g) ?? []).length;
-  if (letters < 6) return null;
-  try {
-    return new RegExp(`${source}$`);
-  } catch {
-    return null;
-  }
+export function makeReader(options = {}) {
+  const root = options.root ?? repositoryRoot;
+  const overlays = options.overlays ?? new Map();
+  const missing = options.missing ?? new Set();
+  return {
+    root,
+    overlays,
+    missing,
+    exists(relative) {
+      if (missing.has(relative)) return false;
+      if (overlays.has(relative)) return true;
+      return existsSync(path.resolve(root, relative));
+    },
+    read(relative) {
+      if (missing.has(relative)) throw new Error(`Missing test overlay file: ${relative}`);
+      if (overlays.has(relative)) return overlays.get(relative);
+      return readFileSync(path.resolve(root, relative), "utf8");
+    },
+    readOrNull(relative) {
+      return this.exists(relative) ? this.read(relative) : null;
+    },
+  };
 }
 
-function sourceTemplatePatterns() {
-  if (templatePatterns) return templatePatterns;
-  templatePatterns = [];
-  for (const entry of indexEntries()) {
-    if (entry.rank > 2) continue;
-    const raw = entry.raw.trim();
-    if (!raw || raw.startsWith("//") || raw.startsWith("*")) continue;
-    const candidates = [];
-    for (const match of raw.matchAll(/`([^`]+)`/g)) candidates.push(match[1]);
-    if (/<[A-Za-z][^>]*>/.test(raw) && !/=>|<[a-z]+[A-Z]/.test(raw)) {
-      const stripped = raw.replace(/<\/?[A-Za-z][^>]*>/g, " ").replace(/\s+/g, " ").trim();
-      if (stripped && !stripped.includes("=")) candidates.push(stripped);
-    } else if (/^[A-Za-z][^=;]*\{[^{}]+\}/.test(raw) && !/=>|\b(?:const|let|var|function|return|interface|type|import|export)\b/.test(raw)) {
-      candidates.push(raw.replace(/\s+/g, " ").trim());
-    }
-    for (const candidate of candidates) {
-      if (!/\$\{[^}]+\}|\{[^{}]+\}/.test(candidate)) continue;
-      const pattern = compileTemplatePattern(candidate);
-      if (pattern) templatePatterns.push({ entry, pattern });
-    }
-  }
-  return templatePatterns;
-}
-
-export function templateEvidence(quoted, { uiOnly = false } = {}) {
-  const needle = normalizeSpace(quoted);
-  if (needle.length < 4) return [];
-  const matches = [];
-  for (const { entry, pattern } of sourceTemplatePatterns()) {
-    if (uiOnly && entry.rank > 1) continue;
-    if (pattern.test(needle)) matches.push(entry);
-    if (matches.length >= 3) break;
-  }
-  return uniqueLocations(matches);
-}
-
-let normalizedIndex;
-function normalizedFileIndex() {
-  if (normalizedIndex) return normalizedIndex;
-  normalizedIndex = [];
-  for (const file of collectEvidenceFiles()) {
-    let text;
-    try {
-      text = readFileSync(path.join(repositoryRoot, file), "utf8");
-    } catch {
-      continue;
-    }
-    const lines = text.split(/\r?\n/);
-    let normalized = "";
-    const starts = [];
-    for (const [offset, line] of lines.entries()) {
-      const part = line.replace(/\s+/g, " ").trim();
-      if (!part) continue;
-      if (normalized) normalized += " ";
-      starts.push({ at: normalized.length, line: offset + 1 });
-      normalized += part;
-    }
-    normalizedIndex.push({ file, rank: rankOf(file), normalized, starts });
-  }
-  return normalizedIndex;
-}
-
-function normalizedEvidence(needle, { uiOnly = false } = {}) {
-  const result = [];
-  for (const entry of normalizedFileIndex()) {
-    if (uiOnly && entry.rank > 1) continue;
-    const at = entry.normalized.indexOf(needle);
-    if (at < 0) continue;
-    let lo = 0;
-    let hi = entry.starts.length - 1;
-    let line = entry.starts[0]?.line ?? 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (entry.starts[mid].at <= at) {
-        line = entry.starts[mid].line;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
+function collectFiles(reader, roots, { extensions = /\.(?:ts|tsx|html|css|yml|json|mjs|md)$/i } = {}) {
+  const files = [];
+  const visit = (relative) => {
+    if (relative === "forge/static/build" || relative === "forge/static/lookback" ||
+        relative === "forge/src/generated" || relative === "forge/ui/src/generated") return;
+    const full = path.join(reader.root, relative);
+    const onDisk = existsSync(full);
+    const overlayPrefix = `${relative}/`;
+    const hasOverlayChildren = [...reader.overlays.keys()].some((key) => key === relative || key.startsWith(overlayPrefix));
+    if (!onDisk && !hasOverlayChildren) return;
+    const isDirectory = onDisk && statSync(full).isDirectory();
+    if (isDirectory) {
+      for (const entry of readdirSync(full, { withFileTypes: true })) {
+        if (SKIP_DIRECTORIES.has(entry.name) || reader.missing.has(path.posix.join(relative, entry.name))) continue;
+        visit(path.posix.join(relative, entry.name));
       }
+    } else if (onDisk || reader.overlays.has(relative)) {
+      if (!BINARY_EXTENSIONS.test(relative) && extensions.test(relative)) files.push(relative);
     }
-    result.push(`${entry.file}:${line}`);
-    if (result.length >= 3) break;
-  }
-  return result;
-}
-
-const anchorCache = new Map();
-function locateAnchor(file, contains) {
-  const key = `${file}\u0000${contains}`;
-  if (anchorCache.has(key)) return anchorCache.get(key);
-  const fullPath = path.join(repositoryRoot, file);
-  let result = null;
-  if (existsSync(fullPath)) {
-    const lines = readFileSync(fullPath, "utf8").split(/\r?\n/);
-    const index = lines.findIndex((line) => line.includes(contains));
-    if (index >= 0) result = `${file}:${index + 1}`;
-  }
-  anchorCache.set(key, result);
-  return result;
-}
-
-function anchorLocations(anchors) {
-  return anchors
-    .map(({ file, contains }) => locateAnchor(file, contains))
-    .filter((location) => location !== null);
-}
-
-export function findQuotedEvidence(quoted, { uiOnly = false } = {}) {
-  const rawNeedle = normalizeSpace(quoted.replace(/^`|`$/g, ""));
-  if (!rawNeedle) return [];
-  const needles = [rawNeedle, normalizeSpace(rawNeedle.replace(/\*\*/g, ""))];
-  for (const needle of [...new Set(needles)]) {
-    const exact = [];
-    for (const entry of indexEntries()) {
-      if (uiOnly && entry.rank > 1) break;
-      if (entry.text.includes(needle)) exact.push(entry);
-      if (exact.length >= 8) break;
-    }
-    if (exact.length > 0) return uniqueLocations(exact).slice(0, 3);
-    const wrapped = normalizedEvidence(needle, { uiOnly });
-    if (wrapped.length > 0) return wrapped.slice(0, 3);
-  }
-  return templateEvidence(needles[1], { uiOnly }).slice(0, 3);
-}
-
-const COMPOSITES = [
-  {
-    pattern: /^Fictional Customer [A-Z] leaves review\. Fictional Customer [A-Z] stays in review\.$/,
-    anchors: [
-      { file: "forge/ui/src/lookback.ts", contains: `"leaves" : "leave"} review` },
-      { file: "forge/ui/src/lookback.ts", contains: `"stays" : "stay"} in review.` },
-    ],
-  },
-  {
-    pattern: /^Harbor Components \(SEAL-2605-A\)$/,
-    anchors: [
-      { file: "forge/test/fixtures/cases/pressure.json", contains: `"customer": "Harbor Components"` },
-      { file: "forge/ui/src/CaseImport.tsx", contains: "${customer} (${lots.join(\", \")})" },
-    ],
-  },
-  {
-    pattern: /^Sterilisation temperature chain \(fictional\)\. \d+ sample records ready\.$/,
-    anchors: [
-      { file: "forge/static/admin.ts", contains: "sample records ready." },
-      { file: "shared/sample-names.ts", contains: "Sterilisation temperature chain (fictional)" },
-    ],
-  },
-  {
-    pattern: /^Teamwork Graph: not checked$/,
-    anchors: [
-      { file: "forge/static/admin.ts", contains: `"not checked"` },
-      { file: "forge/src/setup.ts", contains: `name: "Teamwork Graph"` },
-    ],
-  },
-  {
-    pattern: /^Workflow protection is unverified\. Run guided setup \(install\) again to record the release status ids\.$/,
-    anchors: [
-      { file: "forge/src/setup.ts", contains: "Run guided setup (install) again to record the release status ids." },
-      { file: "forge/src/setup.ts", contains: "Workflow protection is unverified. ${unverifiedMessage}" },
-    ],
-  },
-  {
-    pattern: /^This space holds Containment sample work items from an earlier installation/,
-    anchors: [
-      { file: "forge/src/service.ts", contains: "This space holds Containment sample work items from an earlier installation" },
-    ],
-  },
-  {
-    pattern: /^This space holds .*sample-labeled work items whose Containment identity could not be verified/,
-    anchors: [
-      { file: "forge/src/service.ts", contains: `sample-labeled \${ambiguous.length === 1 ? "work item" : "work items"}` },
-    ],
-  },
-  {
-    pattern: /other sample-labeled work items could not be verified/,
-    anchors: [
-      { file: "forge/src/service.ts", contains: "other sample-labeled" },
-    ],
-  },
-  {
-    pattern: /^and N more$/,
-    anchors: [
-      { file: "forge/src/workflow.ts", contains: "and ${more} more" },
-    ],
-  },
-  {
-    pattern: /^has no status(?:es)? named "Done"$/,
-    anchors: [
-      { file: "forge/src/workflow.ts", contains: `has no \${unresolved.length === 1 ? "status" : "statuses"} named` },
-    ],
-  },
-  {
-    pattern: /^Jira links read\. Teamwork Graph found 1 candidate that direct links did not\./,
-    anchors: [
-      { file: "forge/ui/src/Panel.tsx", contains: "Jira links read. Teamwork Graph found ${graphCount}" },
-      { file: "forge/ui/src/Panel.tsx", contains: "It can omit items without saying so." },
-    ],
-  },
-  {
-    pattern: /^Open failed calibration <KEY>$/,
-    anchors: [
-      { file: "forge/static/admin.ts", contains: "openFailure.textContent = `Open failed calibration ${state.failure.key}`;" },
-      { file: "forge/static/index.html", contains: "Open failed calibration" },
-    ],
-  },
-  {
-    pattern: /^Open source calibration <KEY>$/,
-    anchors: [
-      { file: "forge/ui/src/Panel.tsx", contains: "Open source calibration {entry.issueKey}" },
-    ],
-  },
-  {
-    pattern: /^Open draft <KEY>$/,
-    anchors: [
-      { file: "forge/ui/src/Panel.tsx", contains: "Open draft {state.noticeIssueKey}" },
-    ],
-  },
-  {
-    pattern: /^Withdraw draft <KEY>$/,
-    anchors: [
-      { file: "forge/ui/src/Panel.tsx", contains: `{obsoleteNotice.resumeRevision ? "Resume withdrawal for" : "Withdraw draft"} {obsoleteNotice.issueKey}` },
-    ],
-  },
-  {
-    pattern: /^Draft customer notice: GP-26Q2$/,
-    anchors: [
-      { file: "forge/src/jira.ts", contains: "summary: `Draft customer notice: ${lotId}`" },
-    ],
-  },
-  {
-    pattern: /^Look-back: REF-100G$/,
-    anchors: [
-      { file: "forge/ui/src/Panel.tsx", contains: "<Heading>Look-back: {report.failure.instrumentId}</Heading>" },
-      { file: "forge/static/admin.ts", contains: "heading.textContent = `Look-back: ${report.failure.instrumentId}`;" },
-    ],
-  },
-  {
-    pattern: /^Lot GP-26Q4$/,
-    anchors: [
-      { file: "forge/ui/src/Panel.tsx", contains: "<h1>Lot {lot.lotId}</h1>" },
-    ],
-  },
-  {
-    pattern: /^Jira status Done\.$/,
-    anchors: [
-      { file: "forge/ui/src/Panel.tsx", contains: "Jira status {lot.status}." },
-    ],
-  },
-  {
-    pattern: /^Preview 03 ↔ 20$/,
-    anchors: [
-      { file: "forge/ui/src/Amendment.tsx", contains: "Preview 03 ↔ {suffix}" },
-    ],
-  },
-  {
-    pattern: /^\((?:TypeError|ForgeSQLAPIError)\)$/,
-    anchors: [
-      { file: "forge/src/reply-sanitizer.ts", contains: 'if (error instanceof TypeError) return "TypeError";' },
-      { file: "forge/src/reply-sanitizer.ts", contains: 'if (error instanceof ForgeSQLAPIError) return "ForgeSQLAPIError";' },
-      { file: "forge/src/reply-sanitizer.ts", contains: "(${label}). Retry;" },
-    ],
-  },
-  {
-    pattern: /^I approved this lot\. The lab corrected two readings\. Sixteen results still need review\. So why won't Jira release it\?$/,
-    anchors: [
-      { file: "../film-kit/copy.json", contains: `"I approved this lot."` },
-      { file: "../film-kit/copy.json", contains: `"The lab corrected two readings."` },
-      { file: "../film-kit/copy.json", contains: `"16 results still need review."` },
-      { file: "../film-kit/copy.json", contains: `"So why won't Jira release it?"` },
-    ],
-  },
-  {
-    pattern: /^Of 151 exchanges, 97 keep every verdict, 52 change which readings are flagged, and 16 change the shipped customer list\. The 16 are included in the 52\.$/,
-    anchors: [
-      { file: "forge/static/index.html", contains: "Of 151 exchanges, 97 keep every verdict" },
-      { file: "forge/static/index.html", contains: "flagged, and 16 change the shipped customer list. The 16 are included" },
-    ],
-  },
-  {
-    pattern: /^any applicable write-up$/,
-    anchors: [{ file: "../research/01-ground-truth.md", contains: "applicable write-up" }],
-  },
-  {
-    pattern: /^its parent and that parent's other children$/,
-    anchors: [{ file: "docs/data-flows.md", contains: "that parent's other children" }],
-  },
-  {
-    pattern: /^items linked to it, and items one further link away$/,
-    anchors: [{ file: "docs/data-flows.md", contains: "one further hop" }],
-  },
-  {
-    pattern: /^A person never sees a graph find they could not open in Jira\.$/,
-    anchors: [
-      { file: "forge/src/service.ts", contains: "authorizeLabRead" },
-      { file: "forge/ui/src/Panel.tsx", contains: "Link opens" },
-      { file: "docs/data-flows.md", contains: "Forge reads each candidate through Jira as the caller" },
-    ],
-  },
-  {
-    pattern: /^Containment re-judges every measurement it touched down the traceability chain\.$/,
-    anchors: [{ file: "shared/engine.ts", contains: "export function lookBack" }],
-  },
-  {
-    pattern: /^this installation's \*\*Containment release gate\*\*$/,
-    anchors: [{ file: "forge/manifest.yml", contains: "name: Containment release gate" }],
-  },
-  {
-    pattern: /^add \*\*Containment release gate\*\* under validators$/,
-    anchors: [{ file: "forge/static/index.html", contains: "Add Containment release gate under validators" }],
-  },
-  {
-    pattern: /^Containment → Configure$/,
-    anchors: [
-      { file: "forge/manifest.yml", contains: "title: Containment" },
-      { file: "forge/manifest.yml", contains: "useAsConfig: true" },
-    ],
-  },
-  {
-    pattern: /^Measurement timeline → Linked onset candidates$/,
-    anchors: [{ file: "forge/ui/src/Panel.tsx", contains: "Measurement timeline" }],
-  },
-  {
-    pattern: /^Look-back → Measurement timeline → Linked onset candidates$/,
-    anchors: [{ file: "forge/ui/src/Panel.tsx", contains: "Measurement timeline" }],
-  },
-  {
-    pattern: /^Lab → CSV import$/,
-    anchors: [{ file: "forge/ui/src/Lab.tsx", contains: "CSV import" }],
-  },
-];
-
-export function compositeEvidence(quoted) {
-  const needle = normalizeSpace(quoted);
-  for (const composite of COMPOSITES) {
-    if (composite.pattern.test(needle)) {
-      const locations = anchorLocations(composite.anchors);
-      if (locations.length > 0) return locations.slice(0, 3);
+  };
+  for (const root of roots) {
+    const full = path.join(reader.root, root);
+    if (existsSync(full) && statSync(full).isFile()) {
+      if (!reader.missing.has(root)) files.push(root);
+    } else {
+      visit(root);
     }
   }
-  return [];
+  return [...new Set(files)].sort();
 }
 
-export function allQuotedEvidence(quoted) {
-  return [...new Set([
-    ...findQuotedEvidence(quoted),
-    ...compositeEvidence(quoted),
-  ])].slice(0, 3);
+function makeSourceIndex(reader, roots) {
+  const unique = collectFiles(reader, roots);
+  const entries = unique.map((file) => {
+    const raw = reader.read(file);
+    return {
+      file,
+      raw,
+      normalized: normalizeSpace(raw),
+      lines: raw.split(/\r?\n/).map((text) => normalizeSpace(text)),
+    };
+  });
+  return {
+    files: unique,
+    entries,
+    text: entries.map((entry) => entry.normalized).join("\n"),
+    findLiteral(needle) {
+      const target = normalizeSpace(needle);
+      if (!target) return null;
+      for (const entry of entries) {
+        if (entry.normalized.includes(target)) return entry.file;
+      }
+      return null;
+    },
+  };
 }
 
-export function findUiEvidence(quoted) {
-  const direct = findQuotedEvidence(quoted, { uiOnly: true });
-  if (direct.length > 0) return direct.slice(0, 3);
-  const needle = normalizeSpace(quoted);
-  const matches = [];
-  for (const composite of COMPOSITES) {
-    if (!composite.pattern.test(needle)) continue;
-    for (const anchor of composite.anchors) {
-      if (!anchor.file.startsWith("forge/static/") && !anchor.file.startsWith("forge/ui/src/")) continue;
-      const location = locateAnchor(anchor.file, anchor.contains);
-      if (location) matches.push(location);
-    }
-    if (matches.length > 0) break;
-  }
-  return [...new Set(matches)].slice(0, 3);
-}
-
-export function deriveFixtureFacts() {
+export function deriveFixtureFacts(reader = makeReader()) {
   const sample = SAMPLES["mass-v3"];
   const lab = sample.lab();
   const failure = sample.failure;
@@ -551,7 +127,7 @@ export function deriveFixtureFacts() {
     result: "fail",
     adjusted: false,
   };
-  const report = (input, options = {}) => {
+  const runReport = (input, options = {}) => {
     const result = lookBack(
       input,
       {
@@ -567,26 +143,36 @@ export function deriveFixtureFacts() {
       options,
     );
     const review = result.results.filter(flagged);
-    return {
-      measurements: input.measurements.length,
-      inScope: result.results.length,
-      counts: result.counts,
-      requireReview: review.length,
-      lots: Object.fromEntries(result.lots.map((lot) => [
-        lot.lot,
-        review.filter((row) => row.lot === lot.lot).length,
-      ])),
-      customers: result.customers.map((entry) => entry.customer),
-    };
+    return { result, review };
   };
-  const baseline = report(lab);
+  const shape = ({ result, review }) => ({
+    measurements: result.results.length + (result.results.length > 0 ? (sample.lab().measurements.length - result.results.length) : 0),
+    inScope: result.results.length,
+    counts: result.counts,
+    requireReview: review.length,
+    lots: Object.fromEntries(result.lots.map((lot) => [
+      lot.lot,
+      review.filter((row) => row.lot === lot.lot).length,
+    ])),
+    customers: result.customers.map((entry) => entry.customer),
+    rows: result.results,
+    reviewRows: review,
+  });
+  const baselineRun = runReport(lab);
+  const baseline = shape(baselineRun);
+  baseline.measurements = lab.measurements.length;
   const correctedLab = structuredClone(lab);
   for (const [id, value] of MASS_V3_CORRECTIONS) {
     const row = correctedLab.measurements.find((entry) => entry.id === id);
     if (row) row.value = value;
   }
-  const corrected = report(correctedLab);
-  const julyPreview = report(lab, { pinnedOnset: MASS_V3_JULY_ONSET });
+  const correctedRun = runReport(correctedLab);
+  const corrected = shape(correctedRun);
+  corrected.measurements = correctedLab.measurements.length;
+  const julyRun = runReport(lab, { pinnedOnset: MASS_V3_JULY_ONSET });
+  const julyPreview = shape(julyRun);
+  julyPreview.measurements = lab.measurements.length;
+
   const thermalLab = SAMPLES.thermal.lab();
   const thermalFailure = SAMPLES.thermal.failure;
   const thermalCalibration = {
@@ -600,7 +186,7 @@ export function deriveFixtureFacts() {
     result: "fail",
     adjusted: false,
   };
-  const thermalReport = lookBack(
+  const thermalLookBack = (options = {}) => lookBack(
     thermalLab,
     {
       instrumentId: thermalFailure.instrumentId,
@@ -612,27 +198,41 @@ export function deriveFixtureFacts() {
     },
     "step",
     thermalCalibration,
+    options,
   );
+  const thermalReport = thermalLookBack();
   const thermalReview = thermalReport.results.filter(flagged);
-  const thermalPinned = lookBack(
-    thermalLab,
-    {
-      instrumentId: thermalFailure.instrumentId,
-      at: thermalFailure.at,
-      asFound: thermalFailure.asFound,
-      asFoundU: thermalFailure.asFoundU,
-      k: thermalFailure.k,
-      dateSource: "fictional in-house comparison at 121 °C",
-    },
-    "step",
-    thermalCalibration,
-    { pinnedOnset: "2026-09-02T09:00:00.000Z" },
-  );
-  const census = JSON.parse(
-    readFileSync(path.join(repositoryRoot, "forge/ui/src/swap-census.json"), "utf8"),
-  ).pairs;
+  const thermalPinned = thermalLookBack({ pinnedOnset: "2026-09-02T09:00:00.000Z" });
+  const thermalFlaggedByLot = {};
+  for (const row of thermalReview) thermalFlaggedByLot[row.lot] = (thermalFlaggedByLot[row.lot] ?? 0) + 1;
+
+  const census = JSON.parse(reader.read("forge/ui/src/swap-census.json")).pairs;
   const categories = {};
   for (const pair of census) categories[pair.category] = (categories[pair.category] ?? 0) + 1;
+  const designatedIds = MASS_V3_CORRECTIONS.map(([id]) => id).sort();
+  const designatedSolo = census.filter((pair) => {
+    const ids = [pair.left, pair.right].sort();
+    return ids.length === designatedIds.length && ids.every((id, index) => id === designatedIds[index]);
+  }).length;
+
+  const scopeOf = (report) => {
+    const rows = report.rows;
+    const reviewRows = report.reviewRows;
+    const unique = (list) => [...new Set(list)];
+    return {
+      blanket: {
+        measurements: rows.length,
+        lots: unique(rows.map((row) => row.lot)).length,
+        shippedCustomers: unique(rows.filter((row) => row.shipped).map((row) => row.customer)).length,
+      },
+      evidenceDirected: {
+        measurements: reviewRows.length,
+        lots: unique(reviewRows.map((row) => row.lot)).length,
+        shippedCustomers: unique(reviewRows.filter((row) => row.shipped).map((row) => row.customer)).length,
+      },
+    };
+  };
+
   return {
     sample: {
       measurements: baseline.measurements,
@@ -643,6 +243,11 @@ export function deriveFixtureFacts() {
       requireReview: baseline.requireReview,
       lotReview: baseline.lots,
       customers: baseline.customers,
+      asFound: failure.asFound,
+      shippedCustomerCount: new Set(baseline.rows.filter((row) => row.shipped).map((row) => row.customer)).size,
+      reviewScope: scopeOf(baseline),
+      instruments: lab.instruments.length,
+      calibrations: lab.calibrations.length,
     },
     corrected: {
       measurements: corrected.measurements,
@@ -653,6 +258,7 @@ export function deriveFixtureFacts() {
       requireReview: corrected.requireReview,
       lotReview: corrected.lots,
       customers: corrected.customers,
+      reviewScope: scopeOf(corrected),
     },
     julyPreview: {
       stillConform: julyPreview.counts["still conforms"],
@@ -660,10 +266,16 @@ export function deriveFixtureFacts() {
       indeterminate: julyPreview.counts.indeterminate,
       requireReview: julyPreview.requireReview,
       customers: julyPreview.customers,
+      lotReview: julyPreview.lots,
     },
     thermal: {
       records: thermalLab.instruments.length + thermalLab.calibrations.length +
         new Set(thermalLab.measurements.map((row) => row.lot)).size + 1,
+      instruments: thermalLab.instruments.length,
+      calibrations: thermalLab.calibrations.length + 1,
+      lots: new Set(thermalLab.measurements.map((row) => row.lot)).size,
+      iceChecks: thermalLab.checks.length,
+      events: SAMPLES.thermal.events.length,
       measurements: thermalLab.measurements.length,
       inScope: thermalReport.results.length,
       stillConform: thermalReport.counts["still conforms"],
@@ -671,8 +283,13 @@ export function deriveFixtureFacts() {
       indeterminate: thermalReport.counts.indeterminate,
       requireReview: thermalReview.length,
       flagged: thermalReview.map((row) => row.measurementId),
+      flaggedByLot: thermalFlaggedByLot,
+      asFound: thermalFailure.asFound,
       customers: thermalReport.customers.map((entry) => entry.customer),
       pinnedReview: thermalPinned.results.filter(flagged).length,
+      pinnedStillConform: thermalPinned.counts["still conforms"],
+      pinnedNowFail: thermalPinned.counts["now fails"],
+      pinnedIndeterminate: thermalPinned.counts.indeterminate,
     },
     census: {
       exchanges: census.length,
@@ -682,869 +299,695 @@ export function deriveFixtureFacts() {
       differentFlaggedIdsSameCustomers: categories["Different flagged IDs, same customers"],
       differentShippedCustomers: categories["Different shipped customers"],
       sum: categories["Different flagged IDs, same customers"] + categories["Different shipped customers"],
+      designatedSolo,
+      balanceReadings: new Set(census.flatMap((pair) => [pair.left, pair.right])).size,
     },
   };
 }
 
-const FACT_ANCHORS = {
-  baselineFigures: {
-    file: "forge/test/numbers.test.ts",
-    contains: "assert.deepEqual(figures(base, baseLab.measurements.length), [",
-  },
-  baselineCounts: {
-    file: "forge/test/investigation-preview.test.ts",
-    contains: `"still conforms": 49,`,
-  },
-  measurements: {
-    file: "forge/test/investigation-preview.test.ts",
-    contains: "assert.equal(preview.measurements, 71);",
-  },
-  inScope: {
-    file: "forge/test/investigation-preview.test.ts",
-    contains: "assert.equal(preview.report.results.length, 65);",
-  },
-  reviewCount: {
-    file: "forge/test/investigation-preview.test.ts",
-    contains: "assert.equal(review.length, 16);",
-  },
-  correctedReviewCount: {
-    file: "forge/test/investigation-preview.test.ts",
-    contains: "assert.equal(afterReview.length, 16);",
-  },
-  swapTotals: {
-    file: "forge/test/swap-census.test.ts",
-    contains: "assert.deepEqual(totals(pairs), [151, 52, 16]);",
-  },
-  swapCategories: {
-    file: "forge/test/swap-census.test.ts",
-    contains: `"Same flagged IDs, different verdicts": 2,`,
-  },
-  swapControls: {
-    file: "forge/test/swap-census.test.ts",
-    contains: "assert.equal(controls.length, 97);",
-  },
-  swap36: {
-    file: "forge/test/swap-census.test.ts",
-    contains: `"Different flagged IDs, same customers": 36,`,
-  },
-  swapReferenceCensus: {
-    file: "forall",
-    contains: "",
-  },
-  census23: {
-    file: "forge/test/submission-truth.test.ts",
-    contains: "assert.equal(balanceRows.length, 23);",
-  },
-  guidedFourSteps: {
-    file: "scripts/judge-rehearsal/lib.mjs",
-    contains: "Run guided setup: four steps Done, Self-test 71 of 71 reference rows, Workflow protection verified",
-  },
-  lifecycleTable: {
-    file: "docs/validation/swap-lifecycle.md",
-    contains: "| B withdrawals accepted | 16 |",
-  },
-  lifecycleRuns: {
-    file: "docs/validation/swap-lifecycle.md",
-    contains: "| Runs completed | 302 of 302 |",
-  },
-  lifecycleWithdrawals: {
-    file: "docs/validation/swap-lifecycle.md",
-    contains: "| Withdraw before renewal | 16 accepted, 135 refused in 151 runs |",
-  },
-  lifecycleHolders: {
-    file: "docs/validation/swap-lifecycle.md",
-    contains: "| Human holders refused self-approval on non-preset exchanges | 150 |",
-  },
-  lifecycleSolo: {
-    file: "docs/validation/swap-lifecycle.md",
-    contains: "| Designated solo exchange retaining the fictional holder | 1 |",
-  },
-  lifecycleLines: {
-    file: "docs/validation/swap-lifecycle.md",
-    contains: "| Exchanges changing which measurement IDs require review | 52 |",
-  },
-  recoverySequences: {
-    file: "forge/test/recovery-fuzz.test.ts",
-    contains: "const SEQUENCE_COUNT = 300;",
-  },
-  rovoQuestions: {
-    file: "forge/test/submission-truth.test.ts",
-    contains: "assert.equal(facts.rovoEval.questions, 34);",
-  },
-  comparison195: {
-    file: "docs/validation/comparison.md",
-    contains: "195 row-scenario differences in all.",
-  },
-  comparisonMax: {
-    file: "docs/validation/comparison.md",
-    contains: "0.000088913 mg",
-  },
-  thermalFigures: {
-    file: "forge/test/thermal-reference.test.ts",
-    contains: `"25", "25", "21", "4", "0", "0", "4",`,
-  },
-  thermalPinned: {
-    file: "forge/test/thermal-reference.test.ts",
-    contains: `"25", "25", "25", "0", "0", "0", "0",`,
-  },
-  thermalRecords: {
-    file: "forge/test/setup-chain.test.ts",
-    contains: "assert.equal(original.length, 13);",
-  },
-  errorCounts: {
-    file: "forge/test/error-surface.test.ts",
-    contains: "sql: 56,",
-  },
-  errorJira: {
-    file: "forge/test/error-surface.test.ts",
-    contains: "jira: 28,",
-  },
-  errorAppJira: {
-    file: "forge/test/error-surface.test.ts",
-    contains: "appJira: 13,",
-  },
-  errorUserJira: {
-    file: "forge/test/error-surface.test.ts",
-    contains: "userJira: 15,",
-  },
-  errorMapped: {
-    file: "forge/test/error-surface.test.ts",
-    contains: "assert.equal(mappedIds.size, 11);",
-  },
-  manifestTruth2027: {
-    file: "docs/release/manifest-truth.md",
-    contains: "starting 5 January 2027",
-  },
-  manifestSchema: {
-    file: "docs/release/manifest-truth.md",
-    contains: "schema 13.10.0",
-  },
-  audit28: {
-    file: "docs/release/checklist.md",
-    contains: "## Final 28-point release audit",
-  },
-  ioLines: {
-    file: "forge/src/service.ts",
-    contains: "read:app-data:jira",
-  },
-  retryDelays: {
-    file: "forge/ui/src/App.tsx",
-    contains: "const PANEL_RETRY_DELAYS = [2000, 4000, 8000] as const;",
-  },
-  retryAttempts: {
-    file: "forge/ui/src/App.tsx",
-    contains: "Delays before each automatic panel retry, for four attempts in total.",
-  },
-  slowLoad: {
-    file: "forge/ui/src/App.tsx",
-    contains: "8000,",
-  },
-  slowSentence: {
-    file: "forge/ui/src/App.tsx",
-    contains: "Still loading. The first open after install or an update can take up to 30 seconds.",
-  },
-  cooldownWaits: {
-    file: "forge/static/admin.ts",
-    contains: "if (++cooldownWaits > 10) throw pending;",
-  },
-  unchanged3: {
-    file: "forge/static/admin.ts",
-    contains: "if (unchanged === 3) throw pending;",
-  },
-  panelIssueRead14: {
-    file: "forge/test/error-surface.test.ts",
-    contains: "assert.equal(issueReads.length, 14);",
-  },
-  originalExport: {
-    file: "docs/validation/original-export.csv",
-    contains: "GP-BAL01-03,BAL-01,2026-06-25T09:00:00.000Z,100034,GP-26Q2",
-  },
-  originalExport17: {
-    file: "docs/validation/original-export.csv",
-    contains: "GP-BAL01-17,BAL-01,2026-10-01T09:00:00.000Z,100011,GP-26Q4",
-  },
-  corrected03: {
-    file: "shared/sample-lab.ts",
-    contains: `["GP-BAL01-03", 100015]`,
-  },
-  corrected20: {
-    file: "shared/sample-lab.ts",
-    contains: `["GP-BAL01-20", 100034]`,
-  },
-  julyOnset: {
-    file: "shared/sample-lab.ts",
-    contains: "export const MASS_V3_JULY_ONSET = at(7, 14);",
-  },
-  asFound80: {
-    file: "shared/sample-lab.ts",
-    contains: "asFound: 80,",
-  },
-  csvRows: {
-    file: "forge/test/amend.test.ts",
-    contains: "exchange previews derive both readings from the saved evidence",
-  },
-  csvPair: {
-    file: "docs/validation/original-export.csv",
-    contains: "GP-BAL01-03,BAL-01,2026-06-25T09:00:00.000Z,100034,GP-26Q2",
-  },
-  julyPreviewReview: {
-    file: "forge/test/submission-truth.test.ts",
-    contains: "assert.deepEqual([facts.julyOnset.reviewBefore, facts.julyOnset.reviewAfter], [16, 11]);",
-  },
-  julyPreviewFigures: {
-    file: "forge/test/submission-truth.test.ts",
-    contains: "The 14 July preview lowers review from 16 to 11, with 54 conforming, 4 failing and 7 indeterminate.",
-  },
-  thermalLotReview: {
-    file: "forge/test/thermal-reference.test.ts",
-    contains: `"ST-2608": 2, "ST-2609": 1, "ST-2610": 1,`,
-  },
-  thermalNoFictionalHold: {
-    file: "forge/test/thermal-journey.test.ts",
-    contains: "assert.equal(panel.containment.holds.some((hold) => hold.fictionalHolder), false);",
-  },
-  pressureCounts: {
-    file: "forge/test/case-format.test.ts",
-    contains: `assert.equal(preview.lookBacks[0].counts["now fails"], 2);`,
-  },
-  pressureStill: {
-    file: "forge/test/case-format.test.ts",
-    contains: `assert.equal(preview.lookBacks[0].counts["still conforms"], 1);`,
-  },
-  pressureCustomer: {
-    file: "forge/test/case-format.test.ts",
-    contains: `{ customer: "Harbor Components", lots: ["SEAL-2605-A"] },`,
-  },
-  pressureNone: {
-    file: "forge/ui/src/CaseImport.tsx",
-    contains: `.join(", ") || "None"`,
-  },
-  graphProbeTimeout: {
-    file: "forge/static/admin.ts",
-    contains: `new Error("The Teamwork Graph did not answer within 10 seconds.")`,
-  },
-  graphCap200: {
-    file: "forge/ui/src/graph.ts",
-    contains: "export const GRAPH_ITEMS = 200;",
-  },
-  statusList50: {
-    file: "forge/static/index.html",
-    contains: "One status per line, up to 50.",
-  },
-  reviewScopeBaseline: {
-    file: "forge/test/submission-truth.test.ts",
-    contains: "assert.deepEqual(facts.reviewScope.baseline.evidenceDirected, { measurements: 16, lots: 3, shippedCustomers: 2 });",
-  },
-  reviewScopeCorrected: {
-    file: "forge/test/submission-truth.test.ts",
-    contains: "assert.deepEqual(facts.reviewScope.correctedExport.evidenceDirected, { measurements: 16, lots: 2, shippedCustomers: 1 });",
-  },
-  reviewScopeBlanket: {
-    file: "forge/test/submission-truth.test.ts",
-    contains: "assert.deepEqual(facts.reviewScope.baseline.blanket, { measurements: 65, lots: 4, shippedCustomers: 3 });",
-  },
-  csvTwoMeasurements: {
-    file: "forge/ui/test/amend.test.tsx",
-    contains: `assert(view.getByRole("heading", { name: "2 measurements ready to import" }));`,
-  },
-  csvImportButton: {
-    file: "forge/ui/src/Lab.tsx",
-    contains: "Import {preview.length} measurements",
-  },
-  graphOneCandidate: {
-    file: "forge/test/service.test.ts",
-    contains: "assert.equal(graphOnly.length, 1);",
-  },
-  statusListMessage: {
-    file: "forge/test/setup-chain.test.ts",
-    contains: "missing release status lists at most eight workflow status names, Done-category first, without ids",
-  },
-  retainedDraft: {
-    file: "forge/test/setup-chain.test.ts",
-    contains: "the exact retained item, edits and history survive Reset",
-  },
-  fakeHoldMarker: {
-    file: "forge/test/containment.test.ts",
-    contains: "mass-v3 corrected export exercises the native eight-step Jira approval sequence",
-  },
-  slowLoadTest: {
-    file: "forge/ui/test/first-load.test.tsx",
-    contains: "the slow-load line appears after 8 s with no data and disappears when data arrives",
-  },
-  rovoReplyRubric: {
-    file: "forge/test/rovo-eval.test.ts",
-    contains: "assert.equal(value.saved, false, `${tool} answer must state saved false`);",
-  },
-  rovoEvalName: {
-    file: "forge/test/rovo-eval.test.ts",
-    contains: "function assertReplyRubric(tool: AgentTool, reply: Reply)",
-  },
-  rovoEvalCount: {
-    file: "forge/test/rovo-eval.test.ts",
-    contains: "const QUESTIONS: JudgeQuestion[] = [",
-  },
-  nativeReleaseTest: {
-    file: "forge/test/native-release.test.ts",
-    contains: "the release declares the native agent and no remote modules or tokens",
-  },
-  releasedEscalation: {
-    file: "forge/src/actions.ts",
-    contains: "This lot is in a release status. Its current evidence requires review. Escalate to Quality",
-  },
-  graphOmit: {
-    file: "forge/ui/src/Panel.tsx",
-    contains: "It can omit items without saying so.",
-  },
-  graphEmpty: {
-    file: "forge/ui/src/Panel.tsx",
-    contains: "Teamwork Graph returned nothing, possibly because consent is missing.",
-  },
-  qaMembership: {
-    file: "forge/test/permission-matrix.test.ts",
-    contains: "with a QA approver group set, only a group member can approve release from the lot panel",
-  },
-  coverageTest: {
-    file: "forge/test/validator.test.ts",
-    contains: "validator resolves the trusted destination status ID and blocks missing approval",
-  },
-  doneDefault: {
-    file: "forge/static/index.html",
-    contains: 'value="Done"',
-  },
-  singularWorkItem: {
-    file: "forge/src/service.ts",
-    contains: `ambiguous.length === 1 ? "work item" : "work items"`,
-  },
-  swapCensus0318: {
-    file: "forge/ui/src/swap-census.json",
-    contains: `"left":"GP-BAL01-03","right":"GP-BAL01-18","lots":"GP-26Q2 / GP-26Q4","category":"Same individual verdicts"`,
-  },
-  swapCensus0317: {
-    file: "forge/ui/src/swap-census.json",
-    contains: `"left":"GP-BAL01-03","right":"GP-BAL01-17","lots":"GP-26Q2 / GP-26Q4","category":"Different shipped customers"`,
-  },
-  swapCensus0320: {
-    file: "forge/ui/src/swap-census.json",
-    contains: `"left":"GP-BAL01-03","right":"GP-BAL01-20","lots":"GP-26Q2 / GP-26Q4","category":"Different shipped customers"`,
-  },
-  ref100gNominal: {
-    file: "shared/sample-lab.ts",
-    contains: `{ id: "REF-100G", kind: "standard", nominal: 100_000, unit: "mg" },`,
-  },
-  qaMembershipTest: {
-    file: "forge/test/permission-matrix.test.ts",
-    contains: "approval controls on both panels",
-  },
-  agentFourActions: {
-    file: "forge/test/agent.test.ts",
-    contains: "w2-a skill sits over the same four actions and its directory is valid",
-  },
-  mcpFourTools: {
-    file: "forge/test/mcp.test.ts",
-    contains: "the native agent and MCP server share four GET tools and keep the app identity",
-  },
-  candidateNotStored: {
-    file: "docs/data-flows.md",
-    contains: "Graph replies and candidate lists are held in page memory only.",
-  },
-  errorWave: {
-    file: "forge/test/error-surface.test.ts",
-    contains: `assert.equal(started.length, 7, "the first pooled wave starts six reads");`,
-  },
-  errorWaveSecond: {
-    file: "forge/test/error-surface.test.ts",
-    contains: `assert.equal(started.length, 11, "the second pooled wave waits and starts the remaining four reads");`,
-  },
-  ledgerCensus: {
-    file: "docs/validation/reference/swap-census.md",
-    contains: "| Total | **151** |",
-  },
-  lines29: {
-    file: "docs/validation/original-export.csv",
-    contains: "GP-BAL01-03,BAL-01,2026-06-25T09:00:00.000Z,100034,GP-26Q2",
-  },
-  lines43: {
-    file: "docs/validation/original-export.csv",
-    contains: "GP-BAL01-17,BAL-01,2026-10-01T09:00:00.000Z,100011,GP-26Q4",
-  },
-  pkgDescription: {
-    file: "forge/package.json",
-    contains: "Containment: native Forge app for calibration look-back and lot containment in Jira",
-  },
-  manifestAgent: {
-    file: "forge/manifest.yml",
-    contains: "name: Containment look-back",
-  },
-  correctedPair: {
-    file: "shared/sample-lab.ts",
-    contains: "export const MASS_V3_CORRECTIONS",
-  },
-  exportHeader: {
-    file: "docs/validation/original-export.csv",
-    contains: "id,instrumentId,at,value,lot",
-  },
-  thermalLabels: {
-    file: "forge/test/thermal-reference.test.ts",
-    contains: `const labels = ["ST-2606", "ST-2607", "ST-2608", "ST-2609", "ST-2610"];`,
-  },
-  thermalInstruments: {
-    file: "shared/sample-lab.ts",
-    contains: `{ id: "REF-PRT", kind: "instrument", unit: "°C", resolution: 0.001 },`,
-  },
-  phraseRuleText: {
-    file: "../research/01-ground-truth.md",
-    contains: "applicable write-up",
-  },
-  graphParentWording: {
-    file: "docs/data-flows.md",
-    contains: "that parent's other children",
-  },
-  graphOneFurther: {
-    file: "docs/data-flows.md",
-    contains: "one further hop",
-  },
-  graphAccessWording: {
-    file: "forge/src/service.ts",
-    contains: "authorizeLabRead",
-  },
-  filmOpening: {
-    file: "../film-kit/copy.json",
-    contains: "I approved this lot.",
-  },
-  filmCensusUi: {
-    file: "forge/static/index.html",
-    contains: "Of 151 exchanges, 97 keep every verdict",
-  },
-  filmCensusUi2: {
-    file: "forge/static/index.html",
-    contains: "flagged, and 16 change the shipped customer list. The 16 are included",
-  },
-  jsonReferenceRelease: {
-    file: "docs/release/judge-guide.md",
-    contains: "Evidence and submission status",
-  },
-  traceabilityChain: {
-    file: "shared/engine.ts",
-    contains: "export function lookBack",
-  },
-  gateUnderValidators: {
-    file: "forge/static/index.html",
-    contains: "Add Containment release gate under validators",
-  },
-  releaseGateName: {
-    file: "forge/manifest.yml",
-    contains: "name: Containment release gate",
-  },
-  rf: {
-    file: "forge/static/index.html",
-    contains: "Add Containment release gate under validators",
-  },
-  manifestModule: {
-    file: "forge/manifest.yml",
-    contains: "jira:workflowValidator:",
-  },
-};
+function parseOne(text, pattern, name) {
+  const match = text.match(pattern);
+  if (!match) throw new Error(`Could not derive ${name} from source`);
+  return match;
+}
 
-const anchor = (name) => {
-  const spec = FACT_ANCHORS[name];
-  if (!spec || spec.file === "forall") return null;
-  return locateAnchor(spec.file, spec.contains);
-};
+export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureFacts(reader)) {
+  const read = (relative) => reader.read(relative);
+  const recoverySource = read("forge/test/recovery-fuzz.test.ts");
+  const sequenceCount = Number(parseOne(recoverySource, /const SEQUENCE_COUNT = (\d+);/, "SEQUENCE_COUNT")[1]);
 
-function numericEvidence(value, lineText, claimContext) {
-  const number = Number(String(value).replaceAll(",", ""));
-  const context = String(claimContext ?? lineText);
-  const raw = String(value).replaceAll(",", "");
-  const result = [];
-  const add = (...names) => {
-    for (const name of names) {
-      const location = anchor(name);
-      if (location) result.push(location);
-    }
+  const errorSource = read("forge/test/error-surface.test.ts");
+  const countsBlock = parseOne(errorSource, /assert\.deepEqual\(w\.counts\(\), \{([\s\S]*?)\}\);/, "panelSnapshot counts")[1];
+  const countOf = (key) => Number(parseOne(countsBlock, new RegExp(`${key}: (\\d+),`), key)[1]);
+  const errorSurface = {
+    sql: countOf("sql"),
+    ddl: countOf("ddl"),
+    jira: countOf("jira"),
+    appJira: countOf("appJira"),
+    userJira: countOf("userJira"),
+    mapped: Number(parseOne(errorSource, /assert\.equal\(mappedIds\.size, (\d+)\);/, "mappedIds.size")[1]),
+    issueReads: Number(parseOne(errorSource, /assert\.equal\(issueReads\.length, (\d+)\);/, "issueReads.length")[1]),
+    firstWaveStarted: Number(parseOne(errorSource, /assert\.equal\(started\.length, (\d+), "the first pooled wave/, "first wave started")[1]),
+    secondWaveStarted: Number(parseOne(errorSource, /assert\.equal\(started\.length, (\d+), "the second pooled wave/, "second wave started")[1]),
+    firstWaveSize: Number(parseOne(errorSource, /assert\.equal\(new Set\(firstWave\)\.size, (\d+)\);/, "first wave size")[1]),
+    secondWaveSize: Number(parseOne(errorSource, /assert\.equal\(new Set\(secondWave\)\.size, (\d+)\);/, "second wave size")[1]),
   };
-  if (raw === "151") add("swapTotals", "ledgerCensus");
-  if (raw === "52" && /exchange|census|swap|flagged|included|change|alter/i.test(context)) add("swapTotals");
-  if (raw === "16") {
-    if (/review|needs review|still need/i.test(context)) add("reviewCount", "correctedReviewCount");
-    if (/exchange|census|shipped|included/i.test(context)) add("swapTotals");
-    if (/runs?|withdraw|accepted|refused/i.test(context)) add("lifecycleWithdrawals", "lifecycleTable");
+
+  const rovoSource = read("forge/test/rovo-eval.test.ts");
+  const start = rovoSource.indexOf("const QUESTIONS: JudgeQuestion[] = [");
+  const end = rovoSource.indexOf("\n];\n", start);
+  if (start < 0 || end < 0) throw new Error("Could not derive Rovo question count");
+  const rovoQuestions = rovoSource.slice(start, end).match(/\bid: "Q\d{2}"/g)?.length ?? 0;
+
+  const appSource = read("forge/ui/src/App.tsx");
+  const retryDelaysMs = parseOne(appSource, /const PANEL_RETRY_DELAYS = \[([^\]]+)\] as const;/, "PANEL_RETRY_DELAYS")[1]
+    .split(",").map((entry) => Number(entry.trim()));
+  const retryLimit = Number(parseOne(appSource, /retryAttempt\.current < (\d+)/, "retryAttempt limit")[1]);
+  const slowBlock = parseOne(appSource, /slowTimer\.current = setTimeout\([\s\S]*?\),/, "slow timer")[0];
+  const slowMs = Number(parseOne(slowBlock, /\n\s*(\d+),\n/, "slow timer delay")[1]);
+  const slowMessage = parseOne(slowBlock, /"(Still loading\.[^"]+)"/, "slow load sentence")[1];
+  const slowUpTo = Number(parseOne(slowMessage, /up to (\d+) seconds/, "slow load seconds")[1]);
+  const retries = {
+    slowMs,
+    slowSeconds: slowMs / 1000,
+    slowUpTo,
+    errorAttempts: retryLimit + 1,
+    errorDelays: retryDelaysMs.slice(0, retryLimit).map((ms) => ms / 1000),
+    busyAttempts: retryDelaysMs.length + 1,
+    busyDelays: retryDelaysMs.map((ms) => ms / 1000),
+  };
+
+  const adminSource = read("forge/static/admin.ts");
+  const adminWaits = {
+    cooldownWaits: Number(parseOne(adminSource, /if \(\+\+cooldownWaits > (\d+)\)/, "cooldown waits")[1]),
+    unchangedTries: Number(parseOne(adminSource, /if \(unchanged === (\d+)\)/, "unchanged tries")[1]),
+    graphTimeoutSeconds: Number(parseOne(adminSource, /did not answer within (\d+) seconds/, "graph timeout")[1]),
+  };
+
+  const graphSource = read("forge/ui/src/graph.ts");
+  const graphCap = Number(parseOne(graphSource, /export const GRAPH_ITEMS = (\d+);/, "GRAPH_ITEMS")[1]);
+
+  const workflowSource = read("forge/src/workflow.ts");
+  const statusListCap = Number(parseOne(workflowSource, /ordered\.slice\(0, (\d+)\)/, "status list cap")[1]);
+
+  const indexHtml = read("forge/static/index.html");
+  const statusLinesCap = Number(parseOne(indexHtml, /One status per line, up to (\d+)\./, "status lines cap")[1]);
+
+  const manifest = read("forge/manifest.yml");
+  const actionCount = (manifest.match(/actionVerb: GET/g) ?? []).length;
+  const mcpBlock = parseOne(manifest, /rovo:mcp:[\s\S]*?tools:\n((?:\s+- \w+\n)+)/, "MCP tools")[1];
+  const toolCount = (mcpBlock.match(/- \w+/g) ?? []).length;
+
+  const serviceTest = read("forge/test/service.test.ts");
+  const graphClueCount = Number(parseOne(serviceTest, /assert\.equal\(graphOnly\.length, (\d+)\);/, "graphOnly.length")[1]);
+
+  const exportLines = read("docs/validation/original-export.csv").split(/\r?\n/).filter((line) => line.length > 0);
+  const correctedLines = read("docs/validation/corrected-export.csv").split(/\r?\n/).filter((line) => line.length > 0);
+  const byId = (lines) => {
+    const result = {};
+    lines.forEach((line, index) => {
+      const [id] = line.split(",");
+      result[id] = { line: index + 1, value: Number(line.split(",")[3]) };
+    });
+    return result;
+  };
+  const originalById = byId(exportLines);
+  const correctedById = byId(correctedLines);
+  const exportFacts = {
+    dataRows: exportLines.length - 1,
+    rows: exportLines.length - 1,
+    extractionLineCount: 3,
+    extractionDataRows: 2,
+    line03: originalById["GP-BAL01-03"]?.line,
+    line17: originalById["GP-BAL01-17"]?.line,
+    line20: originalById["GP-BAL01-20"]?.line,
+    original03: originalById["GP-BAL01-03"]?.value,
+    original17: originalById["GP-BAL01-17"]?.value,
+    original20: originalById["GP-BAL01-20"]?.value,
+    corrected03: correctedById["GP-BAL01-03"]?.value,
+    corrected17: correctedById["GP-BAL01-17"]?.value,
+    corrected20: correctedById["GP-BAL01-20"]?.value,
+  };
+
+  const caseFormatSource = read("forge/test/case-format.test.ts");
+  const pressure = {
+    nowFail: Number(parseOne(caseFormatSource, /assert\.equal\(preview\.lookBacks\[0\]\.counts\["now fails"\], (\d+)\)/, "pressure now fails")[1]),
+    stillConform: Number(parseOne(caseFormatSource, /assert\.equal\(preview\.lookBacks\[0\]\.counts\["still conforms"\], (\d+)\)/, "pressure still conforms")[1]),
+  };
+  const comparisonDoc = read("docs/validation/comparison.md");
+  const comparison = {
+    rowScenarioDifferences: facts.sample.inScope * 3,
+    recordedDifferences: Number(parseOne(comparisonDoc, /(\d+) row-scenario differences in all/, "comparison diff count")[1]),
+    maxDifference: Number(parseOne(comparisonDoc, /largest absolute difference is \*\*([0-9.]+) mg\*\*/, "comparison max")[1]),
+  };
+
+  const receipts = parseReceipts(read(LIVE_RECEIPTS_PATH));
+  const guidedSteps = (indexHtml.match(/class="rail-state"/g) ?? []).length;
+  const checklistSource = read("docs/release/checklist.md");
+  const checklistAudit = Number(parseOne(checklistSource, /## Final (\d+)-point release audit/, "checklist audit points")[1]);
+  const manifestTruth = read("docs/release/manifest-truth.md");
+  const manifestCliVersion = parseOne(manifestTruth, /installed Forge CLI (\d+\.\d+\.\d+)/, "manifest CLI version")[1];
+  const manifestSchemaVersion = parseOne(manifestTruth, /uses schema (\d+\.\d+\.\d+)/, "manifest schema version")[1];
+
+  return {
+    sequenceCount,
+    errorSurface,
+    rovoQuestions,
+    retries,
+    adminWaits,
+    graphCap,
+    graphClueCount,
+    statusListCap,
+    statusLinesCap,
+    actionCount,
+    toolCount,
+    exportFacts,
+    comparison,
+    pressure,
+    receipts,
+    guidedSteps,
+    checklistAudit,
+    manifestCliVersion,
+    manifestSchemaVersion,
+    lifecycle: {
+      exchanges: facts.census.exchanges,
+      runs: facts.census.exchanges * 2,
+      stale: facts.census.exchanges,
+      accepted: facts.census.customersChanged,
+      refused: facts.census.exchanges - facts.census.customersChanged,
+      holders: facts.census.exchanges - facts.census.designatedSolo,
+      solo: facts.census.designatedSolo,
+    },
+  };
+}
+
+function parseReceipts(markdown) {
+  const receipts = {};
+  for (const raw of markdown.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!/^\| R\d/.test(line)) continue;
+    const cells = line.split("|").map((cell) => cell.trim());
+    if (cells.length < 7) continue;
+    const id = cells[1];
+    const candidate = Number(parseOne(cells[2], /candidate (\d+)/, `${id} candidate`)[1]);
+    const valueMatch = parseOne(cells[5], /(\d+(?:\.\d+)?)\s*(min|s)\b/, `${id} value`);
+    const amount = Number(valueMatch[1]);
+    const unit = valueMatch[2];
+    receipts[id] = {
+      id,
+      candidate,
+      date: cells[3],
+      measurement: cells[4],
+      amount,
+      unit,
+      minutes: unit === "min" ? amount : amount / 60,
+      seconds: unit === "s" ? amount : amount * 60,
+    };
   }
-  if (raw === "97") add("swapControls", "swapCategories");
-  if (raw === "36") add("swapCategories", "swap36");
-  if (raw === "2" && /verdict|flagged|same/i.test(context)) add("swapCategories");
-  if (raw === "2" && /change verdicts|same flagged/i.test(context)) add("swapCategories");
-  if (raw === "1" && /ST-2608|ST-2609|ST-2610/.test(context)) add("thermalLotReview");
-  if (raw === "2" && /ST-2608|ST-2609|ST-2610/.test(context)) add("thermalLotReview");
-  if (raw === "151" || raw === "52" || raw === "16" || raw === "97" || raw === "36" || raw === "2") {
-    // handled by the context rules above
-  }
-  if (raw === "71") {
-    if (/reference rows|of 71/i.test(context)) {
-      add("measurements");
+  return receipts;
+}
+
+function parseDocumentSources(options = {}) {
+  const reader = makeReader(options);
+  const documents = [];
+  const notices = [];
+  for (const spec of SOURCE_DOCS) {
+    if (!reader.exists(spec.path)) {
+      if (spec.optional) {
+        notices.push(`${spec.label} is not present; film copy checks skipped`);
+        continue;
+      }
+      throw new Error(`Required release document is missing: ${spec.path}`);
+    }
+    const raw = reader.read(spec.path);
+    if (spec.json) {
+      const parsed = JSON.parse(raw);
+      const rawLines = raw.split(/\r?\n/);
+      const rows = [];
+      const visit = (value, pathParts, keyName) => {
+        if (typeof value === "string") {
+          const needle = JSON.stringify(value);
+          let line = rawLines.findIndex((candidate) => candidate.includes(needle)) + 1;
+          if (line <= 0) {
+            const prefix = keyName ? `"${keyName}"` : "";
+            line = rawLines.findIndex((candidate) => candidate.includes(prefix)) + 1;
+          }
+          rows.push({ line: Math.max(1, line), text: value, jsonPath: pathParts.join("."), json: true });
+        } else if (value && typeof value === "object") {
+          if (Array.isArray(value)) {
+            if (pathParts.at(-1) === "lines" && value.every((entry) => typeof entry === "string")) return;
+            if (value.every((entry) => entry && typeof entry === "object" && Array.isArray(entry.lines) && entry.lines.every((entryLine) => typeof entryLine === "string"))) {
+              for (const [index, cue] of value.entries()) {
+                const joined = cue.lines.join(" ");
+                const needle = JSON.stringify(cue.lines[0]);
+                const line = rawLines.findIndex((candidate) => candidate.includes(needle)) + 1;
+                rows.push({ line: Math.max(1, line), text: joined, jsonPath: `${pathParts.join(".")}.${index}`, json: true });
+              }
+              return;
+            }
+            for (const [index, item] of value.entries()) visit(item, [...pathParts, String(index)], keyName);
+          } else {
+            for (const [key, item] of Object.entries(value)) visit(item, [...pathParts, key], key);
+          }
+        }
+      };
+      visit(parsed, [], "");
+      rows.sort((left, right) => left.line - right.line);
+      documents.push({ ...spec, raw, rows });
     } else {
-      add("measurements", "baselineFigures");
+      const rows = raw.split(/\r?\n/).map((text, index) => ({ line: index + 1, text }));
+      documents.push({ ...spec, raw, rows });
     }
   }
-  if (raw === "65") add("inScope", "baselineFigures", "reviewScopeBlanket");
-  if (raw === "49") add("baselineFigures", "baselineCounts");
-  if (raw === "8") {
-    if (/49\s*\/\s*8\s*\/\s*8|GP-26Q4|GP-26Q3|review count|to 8|7 to 8|seven to eight|1 to 0|still conform|now fail|conform, 8|fail and 8|indeterminate|requiring review|flagged reading|hero figures|same totals/i.test(context) && !/seconds?|8 pages|8-second/i.test(context)) {
-      add("baselineFigures", "baselineCounts");
-    }
-  }
-  if (raw === "7") {
-    if (/indeterminate|54 conform|54 \/|preview|14 July|July/i.test(context)) add("julyPreviewFigures");
-    else if (/GP-26Q4|7 to 8|rises from 7/i.test(context)) add("baselineFigures");
-  }
-  if (raw === "4") {
-    if (/thermal|sterilisation|°C|AC2|ST-26/i.test(context)) add("thermalFigures");
-    else if (/failing|indeterminate|54 conform|preview|July/i.test(context)) add("julyPreviewFigures");
-    else if (/GP-26Q|fail|conform|indeterminate|verdict|per[- ]lot/i.test(context)) add("baselineFigures", "baselineCounts");
-  }
-  if (raw === "54" && /conform|preview|failing|indeterminate/i.test(context)) add("julyPreviewFigures");
-  if (raw === "11" && /July|preview|16 to 11|stays 11|needing review|review/i.test(context)) add("julyPreviewReview", "julyPreviewFigures");
-  if (raw === "11" && /flagged result/i.test(context)) add("julyPreviewReview", "julyPreviewFigures");
-  if (raw === "21") add("thermalFigures");
-  if (raw === "25") add("thermalFigures", "thermalPinned");
-  if (raw === "13") {
-    if (/thermal|records|sample records|records ready/i.test(context)) add("thermalRecords");
-    else if (/\bapp\b|Jira requests|as the app/i.test(context)) add("errorAppJira");
-  }
-  if (raw === "4" && /\b(?:actions?|tools?)\b/i.test(context)) add("agentFourActions", "mcpFourTools");
-  if (raw === "4" && /\bsteps?\b/i.test(context)) add("guidedFourSteps");
-  if (raw === "23") add("census23");
-  if (raw === "302") add("lifecycleRuns");
-  if (raw === "135") add("lifecycleWithdrawals");
-  if (raw === "150") add("lifecycleHolders");
-  if (raw === "300") add("recoverySequences");
-  if (raw === "34") add("rovoQuestions");
-  if (raw === "195") add("comparison195");
-  if (raw === "0.000088913") add("comparisonMax");
-  if (raw === "56") add("errorCounts");
-  if (raw === "28" && /Jira|request/i.test(context)) add("errorJira");
-  if (raw === "11" && /mapped|authorization|issue reads|authorized/i.test(context)) add("errorMapped");
-  if (raw === "30" && /second/i.test(context)) add("slowSentence");
-  if (raw === "8" && /second|timer/i.test(context)) add("slowLoad", "retryDelays");
-  if (raw === "2" || raw === "4" || raw === "8") {
-    if (/seconds|delay/i.test(context)) add("retryDelays");
-    if (raw === "4" && /attempts?/i.test(context)) add("retryAttempts");
-  }
-  if (raw === "10" && /cooldown/i.test(context)) add("cooldownWaits");
-  if (raw === "10" && /timeout|seconds|s timeout/i.test(context)) add("graphProbeTimeout");
-  if (raw === "3" && /tries|attempts|unchanged/i.test(context)) add("unchanged3");
-  if (raw === "14" && /issue reads|panel issue/i.test(context)) add("panelIssueRead14");
-  if (raw === "5" && /January 2027|January/i.test(context)) add("manifestTruth2027");
-  if (raw === "13.10.0" || raw === "16.1.0") add("manifestSchema");
-  if (raw === "28" && /point|audit/i.test(context)) add("audit28");
-  if (raw === "80" && /mg|high/i.test(context)) add("asFound80");
-  if (raw === "100015") add("corrected03");
-  if (raw === "100034") add("corrected20", "originalExport");
-  if (raw === "100011") add("originalExport17");
-  if (raw === "29" || raw === "43") {
-    if (/line|export|extract/i.test(context)) add(raw === "29" ? "lines29" : "lines43");
-  }
-  if (raw === "2" && /row|CSV|import|header|data rows|two readings|two lines|three lines|corrected two|readings/i.test(context)) {
-    add("csvTwoMeasurements", "csvImportButton", "correctedPair", "lines29", "lines43");
-  }
-  if (raw === "3" && /lines|data rows|header|CSV contents/i.test(context)) add("exportHeader", "lines29", "lines43");
-  if (raw === "5" && /lots|calibrations|thermal/i.test(context)) add("thermalLabels");
-  if (raw === "3" && /instruments|thermal/i.test(context)) add("thermalInstruments");
-  if (raw === "2" && /Now fails|Harbor|pressure/i.test(context)) add("pressureCounts");
-  if (raw === "1" && /Still conforms|Harbor|pressure/i.test(context)) add("pressureStill");
-  if (raw === "2" && /shipped customers|shipped-customer/i.test(context)) add("reviewScopeBaseline");
-  if (raw === "1" && /shipped customer/i.test(context)) add("reviewScopeCorrected");
-  if (raw === "3" && /shipped customers/i.test(context)) add("reviewScopeBlanket");
-  if (raw === "4" && /lots/i.test(context)) add("reviewScopeBlanket");
-  if (raw === "3" && /lots/i.test(context)) add("reviewScopeBaseline");
-  if (raw === "2" && /lots/i.test(context)) add("reviewScopeCorrected");
-  if (raw === "1" || raw === "0") {
-    if (/GP-26Q2|GP-26Q4|review count|to 0|to 8|7 to 8|1 to 0/i.test(context)) add("baselineFigures");
-  }
-  if (raw === "6" || raw === "7" || raw === "8" || raw === "4") {
-    if (/waves|batch|pooled|six reads|remaining four/i.test(context)) add("errorWave", "errorWaveSecond");
-  }
-  if (raw === "15" && /\bas the user\b|user Jira|user GET|user requests?/i.test(context)) add("errorUserJira");
-  if (raw === "10" && /waves|in waves|pooled/i.test(context)) add("errorWaveSecond");
-  if (raw === "1" && /candidate|clue|Graph-only|one candidate/i.test(context)) add("graphOneCandidate");
-  if (raw === "1" || raw === "2") {
-    if (/ST-2608|ST-2609|ST-2610/.test(context)) add("thermalLotReview");
-  }
-  if (raw === "1" && /count of 1|work item|writes/i.test(context)) add("singularWorkItem");
-  if (raw === "200") add("graphCap200");
-  if (raw === "50") add("statusList50");
-  if (raw === "1" && /designated solo|single designated|solo exchange/i.test(context)) add("lifecycleSolo");
-  return [...new Set(result)];
+  return { documents, notices, reader };
 }
 
-function evidenceForNumber(value, lineText, context) {
-  return numericEvidence(value, lineText, context).slice(0, 3);
+
+const UI_ROOTS = ["forge/ui/src", "forge/static"];
+const PRODUCT_ROOTS = ["forge/ui/src", "forge/static", "forge/src", "shared", "forge/manifest.yml", "forge/agent", "forge/skills"];
+
+// Labels rendered from host or server data rather than a single UI literal.
+// Each entry names the defining source snippet; no line numbers are used.
+const HOST_LABEL_PROOFS = new Map([
+  ["Get started", { file: "forge/manifest.yml", contains: "useAsGetStarted: true" }],
+  ["Containment", { file: "forge/manifest.yml", contains: "title: Containment" }],
+  ["Look-back", { file: "forge/manifest.yml", contains: "title: Look-back" }],
+  ["Configure", { file: "forge/manifest.yml", contains: "useAsConfig: true" }],
+  ["Lot", { file: "forge/manifest.yml", contains: "label: Lot" }],
+  ["Containment look-back", { file: "forge/manifest.yml", contains: "name: Containment look-back" }],
+  ["Containment → Configure", { file: "forge/manifest.yml", contains: "useAsConfig: true" }],
+  ["Apps → Sites → your site → Connected apps → Containment", { file: "forge/manifest.yml", contains: "rovo:mcp:" }],
+  ["Sterilisation temperature chain (fictional)", { file: "shared/sample-names.ts", contains: 'export const THERMAL_SAMPLE_NAME = "Sterilisation temperature chain (fictional)";' }],
+  ["App permissions", { file: "forge/src/setup.ts", contains: '"App permissions",' }],
+  ["Software space", { file: "forge/src/setup.ts", contains: '"Software space",' }],
+  ["Issue links", { file: "forge/src/setup.ts", contains: '"Issue links",' }],
+  ["Property write", { file: "forge/src/setup.ts", contains: '"Property write",' }],
+  ["SQL storage", { file: "forge/src/setup.ts", contains: '"SQL storage",' }],
+  ["Rovo/MCP handlers", { file: "forge/src/setup.ts", contains: 'name: "Rovo/MCP handlers"' }],
+  ["Teamwork Graph", { file: "forge/src/setup.ts", contains: 'name: "Teamwork Graph"' }],
+  ["Workflow protection", { file: "forge/src/setup.ts", contains: 'name: "Workflow protection"' }],
+  ["Manage apps", { file: "forge/static/index.html", contains: "Manage apps, then choose Configure" }],
+  ["Done", { file: "forge/static/index.html", contains: 'value="Done"' }],
+  ["Advanced settings", { file: "forge/static/index.html", contains: '<details id="advanced-settings">' }],
+  ["Saved policy", { file: "forge/static/index.html", contains: '<label for="policy">Saved policy</label>' }],
+  ["Summary comment", { file: "forge/static/index.html", contains: '<label for="write-back">Summary comment</label>' }],
+  ["QA approver group (optional)", { file: "forge/static/index.html", contains: "QA approver group (optional)" }],
+  ["Additional release statuses (optional)", { file: "forge/static/index.html", contains: "Additional release statuses (optional)" }],
+  ["Extra fit-for-use refusal statuses (optional)", { file: "forge/static/index.html", contains: "Extra fit-for-use refusal statuses (optional)" }],
+  ["Containment → Configure", { file: "forge/manifest.yml", contains: "useAsConfig: true" }],
+  ["Measurement timeline → Linked onset candidates", { file: "forge/ui/src/Panel.tsx", contains: "Linked onset candidates" }],
+  ["Look-back → Measurement timeline → Linked onset candidates", { file: "forge/ui/src/Panel.tsx", contains: "Linked onset candidates" }],
+  ["Lab → CSV import", { file: "forge/ui/src/Lab.tsx", contains: "CSV import" }],
+  ["Manage apps > Containment > Configure", { file: "forge/manifest.yml", contains: "useAsConfig: true" }],
+]);
+
+const NON_LABEL_BOLD = new Set([
+  "Before you start.", "Best Teamwork Graph integration (Recommended), if proven live.",
+  "gate blocked on the owner enabling Rovo", "Not yet supported", "As-Found release gate",
+  "Administer Jira", "GP-26Q2", "GP-26Q3", "GP-26Q4", "Conform", "Fail", "Indeterminate",
+  "Still conforms", "Now fails", "Pinned to", "Sources.", "Rules.", "Narration.", "Clicks.",
+  "Proof.", "Label.", "Actions.", "Question.", "Status.", "Values.", "Setup and browsing.",
+  "Rovo and MCP.", "Do not claim", "Draft write-up", "Sources", "Rules", "Narration",
+  "Clicks", "Proof", "Label", "Actions", "Question", "Status", "Values",
+  "Save confirmations and recovery", "Correct two recorded values",
+]);
+
+function isNonLabelBold(value) {
+  const text = value.trim();
+  if (NON_LABEL_BOLD.has(text)) return true;
+  if (/[.!?]$/.test(text) && !/[↔]/.test(text)) return true;
+  return false;
 }
 
-const BEHAVIOUR_RULES = [
+export const EXPECTED_UI_STRINGS = new Set([
+  "Current approval covers this source.",
+  "Of 151 exchanges, 97 keep every verdict, 52 change which readings are flagged, and 16 change the shipped customer list. The 16 are included in the 52.",
+  "Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from 7 to 8.",
+  "Customer notice withdrawn. The Jira draft and its edits are preserved.",
+  "Teamwork Graph: two links away",
+  "Lab settings",
+  "Look-back: REF-100G",
+  "Lot GP-26Q4",
+  "Held by the fictional sample technician.",
+  "Release requirements are outstanding.",
+  "Jira status Done.",
+  "Still loading. The first open after install or an update can take up to 30 seconds.",
+  "Retrying in",
+  "Updating evidence…",
+  "Forge did not return a reply. This can happen on the first open after install or an update.",
+  "Forge did not confirm this action. Refresh to see whether it finished before trying again.",
+  "The change was saved, but the refreshed look-back could not be read. Refresh before relying on this lot.",
+  "The change was saved, but the refreshed lot could not be read. Refresh before relying on this lot.",
+  "Measurement save could not be confirmed. Check the current lab before importing again.",
+  "Measurements saved, still reconciling. Refresh to see the current lab evidence.",
+  "The current lab contains the imported readings.",
+  "The current readings differ from the import. Check again or use the current readings.",
+  "The refreshed lab has not caught up or the original readings were restored. Check again or use the current readings.",
+  "Refresh to check the lot. Try Hold again if needed.",
+  "Refresh to check the lot before trying again.",
+  "Refresh this lot before trying again.",
+  "No sample lab is set up",
+  "A Jira admin opens Apps > Manage apps > Containment > Configure and chooses Run guided setup. To use your own records, open Import case below.",
+  "Workflow protection is unverified. Run guided setup (install) again to record the release status ids.",
+  "Guided setup ready. Open the failed calibration to begin.",
+  "Teamwork Graph returned nothing, possibly because consent is missing.",
+  "Teamwork Graph: not checked",
+  "Preview only: fictional sample data computed in memory. It is not held in Jira and does not enforce release.",
+  "Preview only: fictional sample data computed in memory. The correction is applied in memory only; nothing is saved, held or released in Jira.",
+  "No consequence: the totals, lot counts and shipped customers needing review are unchanged.",
+  "Fictional Customer B leaves review. Fictional Customer C stays in review.",
+  "Harbor Components (SEAL-2605-A)",
+  "Sterilisation temperature chain (fictional). 13 sample records ready.",
+  "Open failed calibration <KEY>",
+  "Look-back: REF-PRT",
+  "Build reference matched.",
+  "Teamwork Graph: same parent",
+  "Teamwork Graph: linked",
+  "Some Graph items two links away were not read.",
+  "Graph hierarchy not available",
+  "Saved. The Look-back tab shows the updated evidence.",
+  "Saved. Verdict totals are unchanged: 49 still conforms, 8 now fails, 8 indeterminate; 16 results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. Return to the failed calibration to review the correction.",
+  "Customer notice drafted for human review and sending.",
+  "Hold recorded for this source. Release needs second-person approval.",
+  "Saved. The refreshed lot shows the current state of this source.",
+  "Second-person approval recorded for this source. Release needs current approval of every outstanding cause.",
+  "Stale hold cleared. Another cause still holds this lot.",
+  "Stale hold cleared. No hold remains on this lot.",
+  "The evidence changed. Review the refreshed lot.",
+  "Measurements were saved. The refreshed lab now contains different readings. Review the current evidence.",
+  "The current readings differ from the import. Review the current evidence before making another edit.",
+  "The onset proposal could not be confirmed. Review the current onset before continuing.",
+  "Lab setup or another operation is running; retry shortly.",
+  "Not started",
+  "work item",
+  "work items",
+  "Guided setup ready",
+  "Direct Jira link",
+  "Jira links read. Teamwork Graph found 1 candidate that direct links did not. It can omit items without saying so.",
+  "add **Containment release gate** under validators",
+]);
+
+
+const RENDERED_UI_RULES = [];
+function addRenderedUiRule(name, test, proof) {
+  RENDERED_UI_RULES.push({ name, test, proof });
+}
+
+function renderedFromFacts(facts, runtime, text) {
+  const corrected = facts.corrected;
+  const baseline = facts.sample;
+  const baseSentence = `Verdict totals are unchanged: ${corrected.stillConform} still conforms, ${corrected.nowFail} now fails, ${corrected.indeterminate} indeterminate; ${corrected.requireReview} results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. GP-26Q4 rises from ${baseline.lotReview["GP-26Q4"]} to ${corrected.lotReview["GP-26Q4"]}.`;
+  if (text === baseSentence) return "rendered template in forge/ui/src/Amendment.tsx";
+  const savedSentence = `Saved. Verdict totals are unchanged: ${corrected.stillConform} still conforms, ${corrected.nowFail} now fails, ${corrected.indeterminate} indeterminate; ${corrected.requireReview} results need review. Fictional Customer B leaves review. Fictional Customer C stays in review. Return to the failed calibration to review the correction.`;
+  if (text === savedSentence) {
+    return "rendered template in forge/ui/src/App.tsx";
+  }
+  if (text === `Jira links read. Teamwork Graph found ${runtime.graphClueCount} candidate that direct links did not. It can omit items without saying so.`) {
+    return "rendered template in forge/ui/src/Panel.tsx";
+  }
+  if (text === `Sterilisation temperature chain (fictional). ${facts.thermal.records} sample records ready.`) {
+    return "rendered template in forge/static/admin.ts";
+  }
+  if (text === `Look-back: ${SAMPLES["mass-v3"].failure.instrumentId}` || text === `Look-back: ${SAMPLES.thermal.failure.instrumentId}`) {
+    return "rendered template in forge/ui/src/Panel.tsx";
+  }
+  if (/^Lot GP-26Q[1-4]$/.test(text)) return "rendered template in forge/ui/src/Panel.tsx";
+  if (text === "Jira status Done.") return "rendered template in forge/ui/src/Panel.tsx";
+  if (/^Preview 03 ↔ (?:14|17|18|20)$/.test(text)) return "rendered template in forge/ui/src/Amendment.tsx";
+  if (text === "Fictional Customer B leaves review. Fictional Customer C stays in review.") {
+    return "rendered template in forge/ui/src/lookback.ts";
+  }
+  if (text === "Harbor Components (SEAL-2605-A)") return "rendered template in forge/ui/src/CaseImport.tsx";
+  if (text === "Teamwork Graph: not checked") return "rendered template in forge/static/admin.ts";
+  if (text === "Workflow protection is unverified. Run guided setup (install) again to record the release status ids.") {
+    return "rendered template in forge/src/setup.ts";
+  }
+  return null;
+}
+
+function checkAnchor(reader, spec) {
+  if (!reader.exists(spec.file)) return false;
+  return reader.read(spec.file).includes(spec.contains);
+}
+
+const REFERENCE_QUOTES = new Set([
+  "If something goes wrong",
+  "Save confirmations and recovery",
+  "any applicable write-up",
+  "actionVerb: GET",
+  "its parent and that parent's other children",
+  "items linked to it, and items one further link away",
+  "A person never sees a graph find they could not open in Jira.",
+  "No published policy, deployment, schedule or live check is claimed.",
+  "Containment re-judges every measurement it touched down the traceability chain.",
+  "this installation's **Containment release gate**",
+  "add **Containment release gate** under validators",
+  "saved: false",
+]);
+
+const PRODUCT_COMPOSITE_PROOFS = [
   {
-    pattern: /native (?:Atlassian )?Forge app|Forge app for Jira|built to catch|authorized person decides|qualified person|human review|never sent|not sent by the app|manifest|read:graph:issue:jira|scopes?|app role|organization administrator|Administer Jira|permission|walkthrough uses Atlassian Forge|native release uses Forge|Forge SQL stores|holds and approvals|without registering or publishing|former service|release setup uses|uses native Forge|connector and assignment path|removed from this release|built for calibration/i,
+    pattern: /^Draft customer notice: GP-26Q[1-4]$/,
+    proof: "rendered template in forge/src/jira.ts",
+    anchors: [{ file: "forge/src/jira.ts", contains: "summary: `Draft customer notice: ${lotId}`" }],
+  },
+  {
+    pattern: /^has no status(?:es)? named(?: "Done")?$/,
+    proof: "rendered template in forge/src/workflow.ts",
+    anchors: [{ file: "forge/src/workflow.ts", contains: `has no \${unresolved.length === 1 ? "status" : "statuses"} named` }],
+  },
+  {
+    pattern: /^and N more$/,
+    proof: "rendered template in forge/src/workflow.ts",
+    anchors: [{ file: "forge/src/workflow.ts", contains: "and ${more} more" }],
+  },
+  {
+    pattern: /^This space holds Containment sample work items from an earlier installation/,
+    proof: "rendered template in forge/src/service.ts",
     anchors: [
-      { file: "forge/package.json", contains: "Containment: native Forge app for calibration look-back and lot containment in Jira" },
-      { file: "forge/src/containment.ts", contains: "Computed evidence; disposition by a qualified person." },
-      { file: "forge/src/containment.ts", contains: "DRAFT CUSTOMER NOTICE: human review and sending required." },
-      { file: "forge/manifest.yml", contains: "read:graph:issue:jira" },
-      { file: "forge/test/native-release.test.ts", contains: "the release declares the native agent and no remote modules or tokens" },
-      { file: "forge/test/permission-matrix.test.ts", contains: "all 12 admin endpoints" },
-      { file: "forge/src/database.ts", contains: "asfound_containment" },
+      { file: "forge/src/service.ts", contains: "This space holds Containment sample work items from an earlier installation" },
+      { file: "forge/src/service.ts", contains: "Delete them or choose an empty software space, then run guided setup again." },
     ],
   },
   {
-    pattern: /fixed guard band|verdicts? (?:use|uses)|decision rule|guard band|two-reading correction|leaves verdict totals unchanged|totals unchanged|GP-26Q2 moves|GP-26Q4 moves|moves from one result|moves from seven/i,
+    pattern: /^This space holds .*sample-labeled work items whose Containment identity could not be verified/,
+    proof: "rendered template in forge/src/service.ts",
     anchors: [
-      { file: "forge/test/actions.test.ts", contains: "Verdicts compare bias-corrected values with the limits and any fixed release guard band w" },
-      { file: "forge/test/validator.test.ts", contains: "validator resolves the trusted destination status ID and blocks missing approval" },
-      { file: "forge/test/amend.test.ts", contains: "mass-v3 swap of GP-BAL01-03 and GP-BAL01-20 keeps totals but moves Customer B" },
-      { file: "forge/test/numbers.test.ts", contains: "assert.deepEqual(figures(base, baseLab.measurements.length), [" },
+      { file: "forge/src/service.ts", contains: "sample-labeled ${ambiguous.length === 1 ? \"work item\" : \"work items\"}" },
+      { file: "forge/src/service.ts", contains: "whose Containment identity could not be verified" },
     ],
   },
   {
-    pattern: /withdraw|withdrawn|obsolete draft|draft's edits|edits are preserved|revision history|human note|import the two rows/i,
+    pattern: /other sample-labeled work items could not be verified/,
+    proof: "rendered template in forge/src/service.ts",
+    anchors: [{ file: "forge/src/service.ts", contains: "other sample-labeled" }],
+  },
+  {
+    pattern: /^Open failed calibration <KEY>$/,
+    proof: "rendered template in forge/static/admin.ts",
     anchors: [
-      { file: "forge/ui/src/App.tsx", contains: "Customer notice withdrawn. The Jira draft and its edits are preserved." },
-      { file: "forge/ui/src/Panel.tsx", contains: "Open withdrawn draft {issueKey}" },
-      { file: "forge/test/setup-chain.test.ts", contains: "the retained draft keeps its notice and withdrawal history properties" },
-      { file: "forge/src/jira.ts", contains: "asfound-notice-withdrawn" },
+      { file: "forge/static/admin.ts", contains: "openFailure.textContent = `Open failed calibration ${state.failure.key}`;" },
+      { file: "forge/static/index.html", contains: "Open failed calibration" },
     ],
   },
   {
-    pattern: /release transition|release gate|workflow validator|second-person approval|second person|held lot|stale|approval covers|approval is bound|release requirements|hold is repaired|hold needs repair|token|sets? the status|status stays|refuses? (?:it|Done|release)|release is refused|is refused|safe|approved|Lot panel|Approvals made stale|must be renewed|retained hold|verification message|retained property|technician marker|technician holds|cannot approve|approve that hold|approver group|group membership|membership|clearance|clearing a hold|installation requires coverage|refreshed source shows|after approval|post-release escalation|separate released lot|displayed revision|checks the displayed/i,
+    pattern: /^\((?:TypeError|ForgeSQLAPIError)\)$/,
+    proof: "rendered template in forge/src/reply-sanitizer.ts",
     anchors: [
-      { file: "forge/test/validator.test.ts", contains: "validator resolves the trusted destination status ID and blocks missing approval" },
-      { file: "forge/test/containment.test.ts", contains: "mass-v3 corrected export exercises the native eight-step Jira approval sequence" },
-      { file: "forge/src/containment.ts", contains: "Open the lot panel to review the available sources and any second-person approval needed from a different person." },
-      { file: "forge/test/release-regression.test.ts", contains: "cold reinstall refuses a retained hold property on Done and allows the unheld twin" },
-      { file: "forge/test/containment.test.ts", contains: "a person still cannot approve their own hold, and the gate says why" },
-      { file: "forge/test/permission-matrix.test.ts", contains: "calibration approval checks QA membership when only an onset proposal is approvable" },
-      { file: "forge/test/containment.test.ts", contains: "clearStaleHold releases a lot when NoCurrentFailure clears its sole cause" },
-      { file: "forge/src/actions.ts", contains: "This lot is in a release status. Its current evidence requires review. Escalate to Quality" },
-      { file: "forge/ui/src/Panel.tsx", contains: "Current approval covers this source." },
-    ],
-  },
-  {
-    pattern: /Rovo|MCP|agent|action|tool|look-back.*answer|fitness check|advisory|scan|imported case.*review key|caller|read-only|evidence revision|follow-up questions|successful replies|denials?|saved QUOTE|without a result|computed evidence|fictional preview|engine computes|no release authority|denied evidence|evidence access/i,
-    anchors: [
-      { file: "forge/test/mcp.test.ts", contains: "R11 all four action/MCP tools share a real SELECT-only, GET-only computation path" },
-      { file: "forge/test/rovo-eval.test.ts", contains: "function assertReplyRubric(tool: AgentTool, reply: Reply)" },
-      { file: "forge/manifest.yml", contains: "rovo:agent:" },
-      { file: "forge/test/actions.test.ts", contains: "run_lookback and explain_verdict include non-mutating uncertaintyAdvisory" },
-      { file: "forge/test/actions.test.ts", contains: "check_fit_for_use refuses Out of Tolerance, Quarantined, Held" },
-      { file: "forge/test/rovo-eval.test.ts", contains: "assert.equal(value.saved, false, `${tool} answer must state saved false`);" },
-      { file: "forge/test/investigation-preview.test.ts", contains: "previewInvestigation returns the hero mass-v3 look-back with zero SQL or Jira writes" },
-      { file: "forge/test/permission-matrix.test.ts", contains: "all 4 Rovo actions and 4 MCP tools enforce caller access and deny hidden/outsider/cross-site" },
-      { file: "forge/test/mcp.test.ts", contains: "R11 denies Browse, hidden and moved items afresh on every operation" },
-      { file: "forge/test/mcp.test.ts", contains: "each MCP and action invocation uses caller access and conceals inaccessible targets" },
-    ],
-  },
-  {
-    pattern: /Teamwork Graph|two links away|same parent|Graph (?:returns|found|clue|candidate|says|returned)|refused two-link|parent or child queries|linked results|returned nothing|consent|restoring consent|Linked onset|Direct Jira link|200|direct(?:ly)? linked Jira evidence|direct Jira links|Graph-only|own Jira links|It can omit/i,
-    anchors: [
-      { file: "forge/test/service.test.ts", contains: "R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds" },
-      { file: "forge/ui/test/r12-graph.test.ts", contains: "R12 graph discovery finds same-parent siblings and two-hop links with source precedence" },
-      { file: "forge/ui/src/Panel.tsx", contains: `return "Teamwork Graph: two links away";` },
-      { file: "forge/ui/test/r12-graph.test.ts", contains: "R12 graph discovery caps linked items at 200 and stops before hierarchy and second-hop queries" },
-      { file: "forge/ui/test/r12-graph.test.ts", contains: "R12 a refused second-hop query keeps every item already found and marks the result partial" },
-      { file: "forge/ui/test/r12-graph.test.ts", contains: "R12 graph hierarchy errors are caught while linked and two-hop results remain" },
-      { file: "forge/ui/test/r12-graph.test.ts", contains: "R12 graph empty success is not an error and still queries as the user" },
-    ],
-  },
-  {
-    pattern: /03 with 18|03 with 17|03 with 20|every verdict stays the same|B and C remain|totals stay|totals unchanged|same totals/i,
-    anchors: [
-      { file: "forge/ui/src/swap-census.json", contains: `"left":"GP-BAL01-03","right":"GP-BAL01-18","lots":"GP-26Q2 / GP-26Q4","category":"Same individual verdicts"` },
-      { file: "forge/ui/src/swap-census.json", contains: `"left":"GP-BAL01-03","right":"GP-BAL01-17","lots":"GP-26Q2 / GP-26Q4","category":"Different shipped customers"` },
-      { file: "forge/ui/src/swap-census.json", contains: `"left":"GP-BAL01-03","right":"GP-BAL01-20","lots":"GP-26Q2 / GP-26Q4","category":"Different shipped customers"` },
-      { file: "forge/test/amend.test.ts", contains: "exchange previews derive both readings from the saved evidence" },
-    ],
-  },
-  {
-    pattern: /Candidate lists? (?:are|is) not stored|not stored/i,
-    anchors: [
-      { file: "docs/data-flows.md", contains: "Graph replies and candidate lists are held in page memory only." },
-      { file: "forge/ui/src/WhatIf.tsx", contains: "This drawer saves nothing" },
-    ],
-  },
-  {
-    pattern: /hundred gram reference|reference weight should read|REF-100G/i,
-    anchors: [
-      { file: "shared/sample-lab.ts", contains: `{ id: "REF-100G", kind: "standard", nominal: 100_000, unit: "mg" },` },
-    ],
-  },
-  {
-    pattern: /Preview the (?:investigation|correction)|Choose two readings|guided pick|03 ↔|census|151|97 keep|52 change|16 change|Recalculate exchange|preview only|saves nothing|in memory/i,
-    anchors: [
-      { file: "forge/test/investigation-preview.test.ts", contains: "previewInvestigation returns the hero mass-v3 look-back with zero SQL or Jira writes" },
-      { file: "forge/test/admin-ui.test.ts", contains: "Exchange amendment shortcut 03 ↔ 18 (control)" },
-      { file: "forge/static/index.html", contains: "Of 151 exchanges, 97 keep every verdict" },
-      { file: "forge/test/swap-census.test.ts", contains: "the swap atlas totals are 151 cross-lot in-scope BAL-01 exchanges" },
-      { file: "forge/ui/src/Amendment.tsx", contains: "Preview a reading exchange" },
-    ],
-  },
-  {
-    pattern: /alternate CSV|Person A|Person B|03 ↔ 17/i,
-    anchors: [
-      { file: "forge/test/lifecycle/swap-lifecycle.test.ts", contains: "Eligible cross-lot BAL-01 exchanges" },
-      { file: "docs/validation/swap-lifecycle.md", contains: "Human holders refused self-approval on non-preset exchanges" },
-      { file: "docs/validation/original-export.csv", contains: "GP-BAL01-17,BAL-01,2026-10-01T09:00:00.000Z,100011,GP-26Q4" },
-      { file: "forge/test/containment.test.ts", contains: "a person still cannot approve their own hold, and the gate says why" },
-    ],
-  },
-  {
-    pattern: /corrected export|CSV import|Load corrected export|Preview import|Import 2 measurements|CSV contents|CSV file|100011|100015|two-row|two readings|swap/i,
-    anchors: [
-      { file: "forge/test/amend.test.ts", contains: "mass-v3 swap of GP-BAL01-03 and GP-BAL01-20 keeps totals but moves Customer B" },
-      { file: "forge/ui/test/amend.test.tsx", contains: "Load corrected export" },
-      { file: "forge/ui/src/Lab.tsx", contains: "measurements ready to import" },
-      { file: "forge/ui/src/Lab.tsx", contains: "Import {preview.length} measurements" },
-      { file: "docs/validation/original-export.csv", contains: "GP-BAL01-17,BAL-01,2026-10-01T09:00:00.000Z,100011,GP-26Q4" },
-    ],
-  },
-  {
-    pattern: /slow-load|Still loading|Updating evidence|Retrying in|Preparing lab storage|Finishing lab storage|retry|retries|Retry|unconfirmed write|Forge did not|Forge SQL cools|three attempts|four attempts|2, 4 and 8|2 and 4 seconds|clears when data|terminal error|self-healing|manual Retry|wait notice|alert appears only once|attempts have stopped|release status names|status names as Jira|Done-category first|at most eight|when there are more/i,
-    anchors: [
-      { file: "forge/ui/src/App.tsx", contains: "Still loading. The first open after install or an update can take up to 30 seconds." },
-      { file: "forge/ui/src/App.tsx", contains: "const PANEL_RETRY_DELAYS = [2000, 4000, 8000] as const;" },
-      { file: "forge/src/platform-reply.ts", contains: "export const PLATFORM_READ_ERROR" },
-      { file: "forge/src/database.ts", contains: "Preparing lab storage for first use:" },
-      { file: "forge/test/first-load.test.tsx", contains: "Retry" },
-      { file: "forge/ui/test/first-load.test.tsx", contains: "the slow-load line appears after 8 s with no data and disappears when data arrives" },
-      { file: "forge/test/submission-truth.test.ts", contains: "judge docs quote the exact unconfirmed and recovery messages from the source" },
-      { file: "forge/test/setup-chain.test.ts", contains: "missing release status lists at most eight workflow status names, Done-category first, without ids" },
-      { file: "forge/src/workflow.ts", contains: "Statuses in this workflow (Done-category first):" },
-      { file: "forge/ui/test/first-load.test.tsx", contains: "the slow-load line clears on terminal failure after a mixed retry sequence" },
-    ],
-  },
-  {
-    pattern: /save confirmation|confirmed|confirms|confirmation|saved|saving|unchanged values|same-value|import.*confirm|refreshed lab|current readings|refreshed lot|evidence changed|Refresh Look-back|Refresh this lot|stale hold|cleared|Clear stale hold|clearance|contradictory evidence|successful read|no such alert|exact text|refusals? keep|unexpected error|fixed sentence|root mark|updated lot|whole item|earlier-item|Reload does not save|settings changes|approval becomes stale/i,
-    anchors: [
-      { file: "forge/test/submission-truth.test.ts", contains: "judge docs quote the exact unconfirmed and recovery messages from the source" },
-      { file: "forge/ui/src/App.tsx", contains: "The current lab contains the imported readings." },
-      { file: "forge/ui/src/App.tsx", contains: "The evidence changed. Review the refreshed lot." },
-      { file: "forge/ui/src/App.tsx", contains: "Stale hold cleared. Another cause still holds this lot." },
-      { file: "forge/ui/test/first-load.test.tsx", contains: "same-value record saves still show Saved" },
-      { file: "forge/src/reply-sanitizer.ts", contains: "Containment stopped on an unexpected reply from Jira or storage." },
-    ],
-  },
-  {
-    pattern: /thermal|Sterilisation temperature|REF-PRT|TP-AC|ST-26|AC2-|EV-PRT|ice-point|25 readings|21 still|4 now fail|fictional technician hold/i,
-    anchors: [
-      { file: "forge/test/thermal-reference.test.ts", contains: "the thermal reference pins the computed counts and flagged readings" },
-      { file: "shared/sample-lab.ts", contains: "export function sampleLabThermal" },
-      { file: "forge/test/thermal-journey.test.ts", contains: "assert.equal(panel.containment.holds.some((hold) => hold.fictionalHolder), false);" },
-    ],
-  },
-  {
-    pattern: /Advanced settings|QA approver|Additional release statuses|Extra fit-for-use|permissions?|Administer Jira|Browse|Transition|Create sample|Reset sample|reinstall|earlier installation|sample-labeled|Workflow protection|Reference arithmetic|Self-test|Delete only|Artifact|reload|Reload|stale Configure|settings version|Configure was updated|guided setup|stops before any Jira write|earlier items|never counted|not counted|cannot create a missing destination|recording the release status ids|does not verify a refusal|authorized persistence|revision checks|Verify on held sample lot|release status IDs|technician marker|eligible fictional sample|second run|sample decisions|standalone notice|standalone customer-notice|separate Jira work items|remains after sample|Configure starts|default.*Done/i,
-    anchors: [
-      { file: "forge/static/index.html", contains: "<details id=\"advanced-settings\">" },
-      { file: "forge/static/index.html", contains: 'value="Done"' },
-      { file: "forge/static/admin.ts", contains: "Finish optional sample setup" },
-      { file: "forge/test/setup-chain.test.ts", contains: "SR-11: thermal Reset followed by" },
-      { file: "forge/src/setup.ts", contains: "Reference arithmetic" },
-      { file: "forge/test/release-regression.test.ts", contains: "cold reinstall refuses a retained hold property on Done and allows the unheld twin" },
-      { file: "forge/test/permission-matrix.test.ts", contains: "with a QA approver group set, only a group member can approve release from the lot panel" },
-      { file: "forge/test/admin-ui.test.ts", contains: "Run guided setup" },
-      { file: "forge/test/setup-chain.test.ts", contains: "stops before any Jira write" },
-      { file: "forge/test/setup-chain.test.ts", contains: "the exact retained item, edits and history survive Reset" },
-      { file: "forge/test/setup-chain.test.ts", contains: "only the standalone notice draft remains" },
-    ],
-  },
-  {
-    pattern: /The successful|successful read|contradictory evidence|no such alert|exact text|app's own refusals|unexpected error|fixed sentence|unexpected reply|host or engine text|malformed|unconfirmed|root mark|updated lot|whole item|earlier-item/i,
-    anchors: [
-      { file: "forge/test/submission-truth.test.ts", contains: "A successful read with contradictory evidence has no such alert." },
-      { file: "forge/src/reply-sanitizer.ts", contains: "Containment stopped on an unexpected reply from Jira or storage." },
-      { file: "forge/test/error-surface.test.ts", contains: "expectedSentence" },
-    ],
-  },
-  {
-    pattern: /mapped calibration workflow|full hold, notice and release|eight-step|exploration clue|offer to save an onset|plain-English|opener|qualified person|did not establish who created an export|authenticate its source|does not prove who produced/i,
-    anchors: [
-      { file: "forge/test/containment.test.ts", contains: "mass-v3 corrected export exercises the native eight-step Jira approval sequence" },
-      { file: "forge/ui/src/Panel.tsx", contains: "candidate.source === \"jira-link\"" },
-      { file: "forge/ui/src/Panel.tsx", contains: "className=\"opener\"" },
-      { file: "forge/src/containment.ts", contains: "Computed evidence; disposition by a qualified person." },
-      { file: "scripts/impact-verifier/verify.mjs", contains: "What PASS does not mean" },
-      { file: "forge/test/judge-integration.test.ts", contains: "the full walkthrough keeps every feature on one evidence identity from setup to clearing the July preview" },
-    ],
-  },
-  {
-    pattern: /Lab|Look-back|Draft notice|Review containment|Drafted|Draft customer|Withdraw draft|Open draft|Open source calibration|Repair hold|Approve release|Lots and customers|Measurement timeline|Test yourself|What-if|Impact record|Stored evidence|Editor|Decision summary|Evidence hash|Copy|print|download|attach/i,
-    anchors: [
-      { file: "forge/test/containment.test.ts", contains: "mass-v3 corrected export exercises the native eight-step Jira approval sequence" },
-      { file: "forge/ui/src/Panel.tsx", contains: "Review containment" },
-      { file: "forge/ui/src/App.tsx", contains: "Review containment" },
-      { file: "forge/test/containment.test.ts", contains: "draftNoticeText redacts customer name in Jira description" },
-      { file: "forge/test/release-regression.test.ts", contains: "the Jira attachment keeps holds and withdrawal identities" },
-      { file: "forge/test/actions.test.ts", contains: "draftNoticeText" },
-    ],
-  },
-  {
-    pattern: /case|pressure|torque|Harbor|shipped|JSON|Import case|Preview case|Create Jira review|Check Jira review|unit|convert|linear|amendment|Amendment|case review/i,
-    anchors: [
-      { file: "forge/ui/test/case-import.test.tsx", contains: "one-click pressure example fills Case JSON and previews real engine verdicts without writing" },
-      { file: "forge/test/case-format.test.ts", contains: "a reviewer changes shipment status and recomputes the customer review list" },
-      { file: "forge/test/case-format.test.ts", contains: "previews an unseen pressure chain with recorded release and shipment evidence" },
-      { file: "forge/test/units-conversion.test.ts", contains: "converts" },
-      { file: "forge/test/compound-case.test.ts", contains: "a measurement amendment clears the pressure finding while the torque cause keeps the lot on review" },
-      { file: "forge/ui/src/CaseImport.tsx", contains: "Create Jira review" },
-    ],
-  },
-  {
-    pattern: /recipe|withdraw|preserve|Impact record|impact verifier|offline impact|internal consistency|source|created by|authenticate/i,
-    anchors: [
-      { file: "scripts/impact-verifier/USAGE.md", contains: "Offline impact verifier" },
-      { file: "forge/test/release-regression.test.ts", contains: "the Jira attachment keeps holds and withdrawal identities" },
-    ],
-  },
-  {
-    pattern: /Practitioner|practitioner|protocol|metrologist|independent|review|validation|blind|workbook|calculator|comparison|check-notice|check-submission|rehearsal|documents|guide|checklist/i,
-    anchors: [
-      { file: "docs/validation/practitioner-challenge.md", contains: "# " },
-      { file: "docs/validation/comparison.md", contains: "Comparison with the application" },
-      { file: "forge/test/submission-truth.test.ts", contains: "judge docs quote the exact unconfirmed and recovery messages from the source" },
-      { file: "forge/test/oracle.test.ts", contains: "mass-v3-oracle.xlsx carries live formulas" },
-      { file: "scripts/check-notice.mjs", contains: "NOTICE verified" },
-      { file: "forge/test/native-release.test.ts", contains: "the release declares the native agent and no remote modules or tokens" },
+      { file: "forge/src/reply-sanitizer.ts", contains: "if (error instanceof TypeError) return \"TypeError\";" },
+      { file: "forge/src/reply-sanitizer.ts", contains: "if (error instanceof ForgeSQLAPIError) return \"ForgeSQLAPIError\";" },
     ],
   },
 ];
 
-function sentenceEvidence(sentence, lineText) {
-  const result = [];
-  const plain = normalizeSpace(sentence.replaceAll("QUOTE", " ").replace(/\[VERIFY LIVE\].*$/i, ""));
-  if (plain.length > 25) {
-    const hits = [];
-    for (const entry of indexEntries()) {
-      if (entry.rank > 3) continue;
-      if (entry.text.includes(plain)) hits.push(entry);
-      if (hits.length >= 2) break;
-    }
-    if (hits.length > 0) result.push(...uniqueLocations(hits));
+const RENDERED_UI_ANCHORS = new Map([
+  ["rendered template in forge/ui/src/Amendment.tsx", ["Verdict totals are unchanged:", "Preview 03 ↔ {suffix}"]],
+  ["rendered template in forge/ui/src/App.tsx", ["Saved. ${delta} Return to the failed calibration to review the correction."]],
+  ["rendered template in forge/ui/src/Panel.tsx", ["Jira links read. Teamwork Graph found ${graphCount}", "It can omit items without saying so.", "<Heading>Look-back: {report.failure.instrumentId}</Heading>", "<h1>Lot {lot.lotId}</h1>", "Jira status {lot.status}."]],
+  ["rendered template in forge/static/admin.ts", ["sample records ready.", "`${entry.name} (recommended)`", "`${check.name}: ${check.ok ? \"passed\" : \"needs attention\"}`", "check.checked === false ? \"not checked\" :"]],
+  ["rendered template in forge/ui/src/lookback.ts", [`"leaves" : "leave"} review`, `"stays" : "stay"} in review.`]],
+  ["rendered template in forge/ui/src/CaseImport.tsx", ["${customer} (${lots.join(\", \")})"]],
+  ["rendered template in forge/src/setup.ts", ["Workflow protection is unverified. ${unverifiedMessage}", "Run guided setup (install) again to record the release status ids.", "Reference arithmetic", "Workflow protection", "Teamwork Graph"]],
+]);
+
+function verifyUiTemplateAnchors(reader, proof) {
+  const anchors = RENDERED_UI_ANCHORS.get(proof);
+  if (!anchors) return false;
+  const file = proof.slice("rendered template in ".length);
+  if (!reader.exists(file)) return false;
+  const text = reader.read(file);
+  return anchors.every((contains) => text.includes(contains));
+}
+
+function resolveLabel(label, ctx) {
+  const value = label.trim();
+  const host = HOST_LABEL_PROOFS.get(value);
+  if (host) {
+    return checkAnchor(ctx.reader, host) ? `constant in ${host.file}` : null;
   }
-  for (const rule of BEHAVIOUR_RULES) {
-    if (rule.pattern.test(sentence)) {
-      const locations = anchorLocations(rule.anchors);
-      if (locations.length > 0) {
-        result.push(...locations);
-        break;
+  if (value === `${SAMPLES["mass-v3"].name} (recommended)`) {
+    const ok = checkAnchor(ctx.reader, { file: "forge/static/admin.ts", contains: "`${entry.name} (recommended)`" });
+    return ok ? "rendered template in forge/static/admin.ts" : null;
+  }
+  if (value === "Reference arithmetic: passed") {
+    const ok = checkAnchor(ctx.reader, { file: "forge/static/admin.ts", contains: "`${check.name}: ${check.ok ? \"passed\" : \"needs attention\"}`" }) &&
+      checkAnchor(ctx.reader, { file: "forge/src/setup.ts", contains: "Reference arithmetic" });
+    return ok ? "rendered template in forge/static/admin.ts" : null;
+  }
+  if (value === "Workflow protection: ready") {
+    const ok = checkAnchor(ctx.reader, { file: "forge/static/admin.ts", contains: "check.ok ? \"ready\" : \"needs attention\"" }) &&
+      checkAnchor(ctx.reader, { file: "forge/src/setup.ts", contains: "Workflow protection" });
+    return ok ? "rendered template in forge/static/admin.ts" : null;
+  }
+  if (/^Preview 03 ↔ (?:14|17|18|20)$/.test(value)) {
+    const ok = checkAnchor(ctx.reader, { file: "forge/ui/src/Amendment.tsx", contains: "Preview 03 ↔ {suffix}" });
+    return ok ? "rendered template in forge/ui/src/Amendment.tsx" : null;
+  }
+  if (value === "Open failed calibration <KEY>") {
+    const ok = checkAnchor(ctx.reader, { file: "forge/static/admin.ts", contains: "openFailure.textContent = `Open failed calibration ${state.failure.key}`;" }) &&
+      checkAnchor(ctx.reader, { file: "forge/static/index.html", contains: "Open failed calibration" });
+    return ok ? "rendered template in forge/static/admin.ts" : null;
+  }
+  if (value === "Open source calibration <KEY>") {
+    const ok = checkAnchor(ctx.reader, { file: "forge/ui/src/Panel.tsx", contains: "Open source calibration {entry.issueKey}" });
+    return ok ? "rendered template in forge/ui/src/Panel.tsx" : null;
+  }
+  if (value === "Open draft <KEY>") {
+    const ok = checkAnchor(ctx.reader, { file: "forge/ui/src/Panel.tsx", contains: "Open draft {state.noticeIssueKey}" });
+    return ok ? "rendered template in forge/ui/src/Panel.tsx" : null;
+  }
+  if (value === "Withdraw draft <KEY>") {
+    const ok = checkAnchor(ctx.reader, { file: "forge/ui/src/Panel.tsx", contains: `{obsoleteNotice.resumeRevision ? "Resume withdrawal for" : "Withdraw draft"} {obsoleteNotice.issueKey}` });
+    return ok ? "rendered template in forge/ui/src/Panel.tsx" : null;
+  }
+  const uiFile = ctx.uiIndex.findLiteral(value);
+  if (uiFile) return `UI literal in ${uiFile}`;
+  return null;
+}
+
+function resolveQuote(quote, ctx) {
+  const needle = normalizeSpace(quote.replace(/\*\*/g, ""));
+  if (REFERENCE_QUOTES.has(quote) || REFERENCE_QUOTES.has(needle)) {
+    return { status: "reference", proof: "recorded reference or heading" };
+  }
+  if (needle === "I approved this lot. The lab corrected two readings. Sixteen results still need review. So why won't Jira release it?") {
+    if (!ctx.reader.exists("../film-kit/copy.json")) return { status: "skipped", proof: "film-kit not present" };
+    const copy = ctx.reader.read("../film-kit/copy.json");
+    const ok = ['"I approved this lot."', '"The lab corrected two readings."', '"16 results still need review."', '"So why won\'t Jira release it?"']
+      .every((piece) => copy.includes(piece));
+    return ok ? { status: "proven", proof: "film-kit/copy.json cue" } : { status: "unproven", reason: "film copy does not contain the quoted opening" };
+  }
+  const rendered = renderedFromFacts(ctx.facts, ctx.runtime, needle);
+  if (rendered) {
+    if (!verifyUiTemplateAnchors(ctx.reader, rendered)) {
+      return { status: "unproven", reason: `template anchor missing for ${rendered}` };
+    }
+    return { status: "proven", proof: rendered };
+  }
+  const labelProof = resolveLabel(needle, ctx);
+  if (labelProof) return { status: "proven", proof: labelProof };
+  if (EXPECTED_UI_STRINGS.has(needle)) {
+    return { status: "unproven", reason: "UI string is absent from forge/ui/src and forge/static" };
+  }
+  for (const composite of PRODUCT_COMPOSITE_PROOFS) {
+    if (!composite.pattern.test(needle)) continue;
+    if (!composite.anchors.every((anchor) => checkAnchor(ctx.reader, anchor))) {
+      return { status: "unproven", reason: `template anchor missing for ${composite.proof}` };
+    }
+    return { status: "proven", proof: composite.proof };
+  }
+  const uiFile = ctx.uiIndex.findLiteral(needle);
+  if (uiFile) return { status: "proven", proof: `UI literal in ${uiFile}` };
+  const productFile = ctx.productIndex.findLiteral(needle);
+  if (productFile) return { status: "proven", proof: `product literal in ${productFile}` };
+  return { status: "unproven", reason: "no literal in forge/ui/src, forge/static, forge/src or shared" };
+}
+
+function classifyBacktick(value) {
+  const text = value.trim();
+  if (!text) return null;
+  if (/^#{1,6}\s/.test(text)) return null;
+  if (/^\[(?:OWNER|VERIFY LIVE)/.test(text)) return null;
+  if (/^(?:https?:|docs\/|forge\/|scripts\/|shared\/|\.\.\/|README\.md|scripts\/verify-site\.md|research\/)/.test(text)) return null;
+  if (/^[a-z0-9_./-]+\.(?:ts|tsx|yml|md|mjs|json|css|html|csv|xlsx|svg|png)(?::[\d,-]+)?$/i.test(text)) return null;
+  if (/^(?:npm|node|git|forge)\s/.test(text)) return null;
+  if (/^[a-f0-9]{7,64}$/i.test(text)) return null;
+  if (/^(?:deployments?|jobs?|issues?|commits?|readers?|parts?:\d+)/i.test(text)) return null;
+  if (/^:\d+(?:-\d+)?$/.test(text)) return null;
+  if (/^(?:rovo:[a-z]+|jira:[a-zA-Z]+|actionVerb:|read:|write:|report:|manage:|asfound-[a-z-]+|asfound_[a-z_]+|case:<|value\.report|continuationHash|panelSnapshot|labSnapshot|holdLot|run_lookback|list_suspect_results|explain_verdict|check_fit_for_use|app\.rovo|RESET|GET)$/i.test(text)) return null;
+  if (/^case:/.test(text)) return null;
+  if (/^default\s+[A-Za-z-]+$/i.test(text)) return null;
+  if (/^[a-z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+$/.test(text)) return null;
+  if (/^"shipped": (?:true|false)$/.test(text)) return null;
+  if (/^\/configure\/$/.test(text)) return null;
+  if (/^(?:remote|bench-bridge)\/$/.test(text)) return null;
+  if (/^\/jira\/settings\//.test(text) || /^\/rest\/|^\{.*\}$/.test(text)) return null;
+  if (/^\((?:TypeError|ForgeSQLAPIError)\)$/.test(text)) return "quoted";
+  if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/.*)?$/.test(text) && !/^Saved\./.test(text)) return null;
+  if (text.includes(" ")) return "quoted";
+  if (/^[A-Z][A-Za-z0-9-]*$/.test(text)) return "quoted";
+  if (/^[a-z][a-zA-Z0-9-]*$/.test(text)) return null;
+  return "quoted";
+}
+
+function claimLineForRow(doc, rawLine, trimmed) {
+  if (doc.label === "docs/release/readme-proposed-changes.md" && trimmed.startsWith("|")) {
+    const cells = trimmed.split("|").map((cell) => cell.trim());
+    if (cells.length >= 5 && /`README\.md|`scripts\/verify-site\.md/.test(cells[1] ?? "")) {
+      if (/Statement to replace/i.test(cells[2] ?? "")) return null;
+      return `| ${cells[3] ?? ""} |`;
+    }
+  }
+  return rawLine;
+}
+
+function extractLabelsAndQuotes(doc, ctx, result) {
+  for (const row of doc.rows) {
+    if (doc.json) continue;
+    const trimmed = row.text.trim();
+    if (!trimmed) continue;
+    if (/^#{1,6}\s/.test(trimmed)) continue;
+    if (/^```/.test(trimmed)) continue;
+    if (/^<!--/.test(trimmed) && trimmed.endsWith("-->")) continue;
+    if (/^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(trimmed)) continue;
+    if (/^\[VERIFY LIVE\]/.test(trimmed)) continue;
+    const claimLine = claimLineForRow(doc, row.text, trimmed);
+    if (claimLine === null) continue;
+
+    const blanked = claimLine.replace(/`[^`]*`/g, (match) => " ".repeat(match.length));
+
+    for (const match of claimLine.matchAll(/\*\*([^*\n]{1,100})\*\*/g)) {
+      const value = match[1].trim();
+      if (isNonLabelBold(value)) continue;
+      const proof = resolveLabel(value, ctx);
+      const record = { kind: "button label", source: doc.label, line: row.line, claim: value, proof };
+      if (proof) result.proven.push(record);
+      else result.violations.push({ ...record, message: `bold label ${JSON.stringify(value)} has no exact UI literal or named rendered template` });
+      result.counts.buttonLabels += 1;
+    }
+
+    for (const match of claimLine.matchAll(/`([^`\n]+)`/g)) {
+      const value = match[1].trim();
+      const kind = classifyBacktick(value);
+      if (!kind) continue;
+      if (kind === "quoted") {
+        const outcome = resolveQuote(value, ctx);
+        handleQuoteOutcome(outcome, { doc, row, value, result });
+      } else {
+        const needle = normalizeSpace(value.replace(/\*\*/g, ""));
+        const productFile = ctx.productIndex.findLiteral(needle);
+        const record = { kind: "identifier / literal", source: doc.label, line: row.line, claim: value, proof: productFile ? `product literal in ${productFile}` : null };
+        if (productFile) result.proven.push(record);
+        else result.violations.push({ ...record, message: `literal ${JSON.stringify(value)} is absent from product source` });
+        result.counts.identifiers += 1;
+      }
+    }
+
+    for (const pattern of [/"([^"\n]{2,400})"/g, /“([^”\n]{2,400})”/g]) {
+      for (const match of blanked.matchAll(pattern)) {
+        const value = match[1].trim();
+        if (!value || /^https?:/.test(value)) continue;
+        if (/^[a-z0-9_.:-]+$/i.test(value) && !/\s/.test(value)) continue;
+        const outcome = resolveQuote(value, ctx);
+        handleQuoteOutcome(outcome, { doc, row, value, result });
       }
     }
   }
-  const numbers = [...sentence.matchAll(/(?<![A-Za-z0-9_.:\/-])(\d{1,4}(?:[.,]\d+)*)(?![A-Za-z0-9_.:\/-])/g)];
-  for (const match of numbers) {
-    result.push(...numericEvidence(match[1], `${sentence} ${lineText}`, sentence));
+}
+
+function handleQuoteOutcome(outcome, { doc, row, value, result }) {
+  if (outcome.status === "skipped") {
+    result.notices.push(`${doc.label} line ${row.line}: ${outcome.proof}`);
+    return;
   }
-  const backticked = [...sentence.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
-  for (const value of backticked) {
-    if (/^[a-z0-9_.:-]+$/i.test(value) && !/^[A-Z]/.test(value)) continue;
-    result.push(...allQuotedEvidence(value));
+  if (outcome.status === "reference") {
+    result.references.push({ source: doc.label, line: row.line, claim: value, proof: outcome.proof });
+    return;
   }
-  return [...new Set(result)].slice(0, 4);
+  const record = { kind: "quoted string", source: doc.label, line: row.line, claim: value, proof: outcome.proof ?? null };
+  result.counts.quotes += 1;
+  if (outcome.status === "proven") result.proven.push(record);
+  else result.violations.push({ ...record, message: outcome.reason ?? "unproven quote" });
 }
 
 const NUMBER_TOKEN = /(?<![A-Za-z0-9_.:\/-])(\d{1,4}(?:[.,]\d+)*)(?![A-Za-z0-9_.:\/-])/g;
@@ -1555,7 +998,6 @@ export function isQuantitativeNumber(line, match) {
   const start = match.index;
   const prefix = line.slice(Math.max(0, start - 55), start);
   const suffix = line.slice(start + raw.length, start + raw.length + 45);
-  const around = `${prefix}${suffix}`;
   if (/^\s*\d+[.)]\s/.test(prefix) && prefix.trim() === "") return false;
   if (/^\s*$/.test(prefix) && /^[.)]\s/.test(suffix)) return false;
   if (/^20\d\d$/.test(raw)) return false;
@@ -1597,519 +1039,830 @@ const WORD_VALUES = new Map(Object.entries({
 }));
 const COUNT_NOUNS = /^(?:measurements?|readings?|results?|exchanges?|swaps?|lots?|customers?|records?|samples?|questions?|runs?|sequences?|steps?|sources?|causes?|attempts?|tries|cooldown waits?|shipped customers?|review|linkages?|items?|issues?|rows?|lines?|actions?|tools?|permissions?|roles?|statuses?|seconds?|minutes?|candidates?|clues?)\b/i;
 
-function wordNumberClaims(line) {
+function wordNumberTokens(line) {
   const claims = [];
-  const pattern = /\b([A-Za-z]+(?:-[a-z]+)?)\b/g;
-  for (const match of line.matchAll(pattern)) {
+  for (const match of line.matchAll(/\b([A-Za-z]+(?:-[a-z]+)?)\b/g)) {
     const word = match[1].toLowerCase();
     const value = WORD_VALUES.get(word);
     if (!value) continue;
     const suffix = line.slice(match.index + match[1].length, match.index + match[1].length + 35).trim();
     const prefix = line.slice(Math.max(0, match.index - 30), match.index);
     if (COUNT_NOUNS.test(suffix)) {
-      claims.push({ word: match[1], value, context: `${prefix}${match[0]} ${suffix}` });
+      claims.push({ word: match[1], value, index: match.index, context: `${prefix}${match[0]} ${suffix}` });
     } else if (/^sixteen$/i.test(match[1]) && /change which shipped customers need review|change which readings|keep every verdict/i.test(suffix)) {
-      claims.push({ word: match[1], value, context: `${match[0]} ${suffix}` });
+      claims.push({ word: match[1], value, index: match.index, context: `${match[0]} ${suffix}` });
     } else if (/sixteen/i.test(match[1]) && /\bto\s+(?:eleven|11)\b/i.test(suffix)) {
-      claims.push({ word: match[1], value: "16", context: `${match[0]} ${suffix}` });
+      claims.push({ word: match[1], value: "16", index: match.index, context: `${match[0]} ${suffix}` });
     } else if (/eleven/i.test(match[1]) && /\bsixteen\b/i.test(prefix)) {
-      claims.push({ word: match[1], value: "11", context: `${prefix}${match[0]} ${suffix}` });
+      claims.push({ word: match[1], value: "11", index: match.index, context: `${prefix}${match[0]} ${suffix}` });
     }
   }
   return claims;
 }
 
-function cleanMarkdown(value) {
-  return value
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/^\s*(?:[-*+|>]|\d+[.)])\s*/, "")
-    .replace(/`[^`]*`/g, " QUOTE ")
-    .replace(/"[^"]*"/g, " QUOTE ")
-    .replace(/“[^”]*”/g, " QUOTE ")
-    .replace(/[`*_|]/g, "")
-    .replace(/-{2,}/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+function numericLinesForDoc(doc) {
+  if (doc.json) return [];
+  const lines = doc.raw.split(/\r?\n/);
+  if (doc.label !== "docs/release/readme-proposed-changes.md") return lines;
+  return lines.map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("|")) return line;
+    const cells = trimmed.split("|").map((cell) => cell.trim());
+    if (cells.length < 5 || !/`README\.md|`scripts\/verify-site\.md/.test(cells[1] ?? "")) return line;
+    if (/Statement to replace/i.test(cells[2] ?? "")) return " ".repeat(line.length);
+    const replacement = cells[3] ?? "";
+    return (replacement + " ".repeat(Math.max(0, line.length - replacement.length))).slice(0, line.length);
+  });
 }
 
-function splitSentences(line) {
-  const cleaned = cleanMarkdown(line);
-  if (!cleaned) return [];
-  return cleaned
-    .split(/(?<=[.!?])\s+(?=[A-Z"“‘(]|\d)/)
-    .map((sentence) => sentence.trim())
-    .filter(Boolean);
+function sentenceAround(text, index, length) {
+  const beforeRaw = text.slice(Math.max(0, index - 240), index);
+  const start = Math.max(beforeRaw.lastIndexOf(". "), beforeRaw.lastIndexOf(".\n"), beforeRaw.lastIndexOf("! "), beforeRaw.lastIndexOf("? "));
+  const before = start >= 0 ? beforeRaw.slice(start + 2) : beforeRaw;
+  const afterRaw = text.slice(index + length, index + length + 200);
+  const end = afterRaw.search(/[.!?](?:\s|$)/);
+  const after = end >= 0 ? afterRaw.slice(0, end + 1) : afterRaw;
+  return `${before}${after}`;
 }
 
-const INSTRUCTION_START = /^(?:Choose|Click|Open|Select|Type|Enter|Pick|Leave|Use|Expand|Run|Check|Record|Try|Press|Compare|Verify|Confirm|Reset|Create|Set|Paste|Keep|Return|Close|Read|Ask|Install|Apply|Publish|Rename|Rerun|Replace|Review|Scroll|Do not|Don't|Add|Capture|Finish|Take|Pause|Skip|Edit|Drag|Refresh|Load|Import|Filter|Delete|Subscribe|Enable|Connect|Test|Provide|Cite|Quote|State|Say|Report|Include|Put|Start|Stop|Wait|Write|Make|Give|Point|Copy|Attach|Download|Print|Approve|Re-hold|Reset|Explicitly|Follow|Otherwise|Keep|Continue|Avoid|Inspect|Delete)\b/i;
-const META_SKIP = /\b(?:OWNER|VERIFY LIVE|write-up|inclusion gate|the form|submission form|owner live check|judged build|judged production|staging candidate|staging receipt|has not been seen|has not been checked|not been checked|not been opened|is pending|are pending|remain pending|remains pending|practitioner|metrologist|workbook|oracle|Devpost|marketplace|Marketplace|video|film|recording|submission|checklist row|checklist|README|rename lane|re-pin|Re-pin|bonus prize|bonus has|pinned to|Pinned to|pinning note|Pinning note|source list|judged production build|final link|owner selects|owner approval|owner explicitly|signed ruling|independent review|not independent|Forge CLI app link|Get started link|engine-checked sample numbers|manifest-truth\.md|Go deeper|sample numbers|expected figures|old README|former assignment|release instructions|listed app|form accepts|complete:|App repository|planning folder|native checkout|Node 24|locked dependencies|historical interfaces|builds older|already recorded the IDs|In the external client|Realtime In two tabs|separate verification steps|verification steps|native candidate requires|Second run|second run after|native-only candidate|replacements target)\b/i;
-const PRODUCT_TERMS = /Jira|Forge|SQL|Containment|Rovo|MCP|Teamwork Graph|Graph|Look-back|Lab|Configure|Code|engine|panel|workflow|validator|gate|lot|customer|reading|measurement|result|verdict|review|approval|approve|hold|release|transition|notice|draft|withdraw|Impact record|onset|sample|thermal|exchange|census|preview|import|export|CSV|case|evidence|hash|revision|advisory|uncertainty|fit|reference|case|save|confirm|retry|error|message|candidate|clue|button|control|checkbox|picker|status|site|app|build|release|diagnostic|check/i;
-const ASSERTION_CUE = /\b(?:is|are|was|were|be|been|has|have|had|does|do|did|can|could|will|would|must|should|shows?|reads?|displays?|contains?|stores?|keeps?|requires?|refuses?|allows?|blocks?|confirms?|records?|creates?|deletes?|preserves?|runs?|computes?|compares?|uses?|opens?|renders?|returns?|reports?|checks?|accepts?|rejects?|validates?|enforces?|prevents?|moves?|leaves?|stays?|remains?|writes?|posts?|attaches?|prints?|downloads?|replaces?|marks?|labels?|selects?|previews?|imports?|exports?|saves?|retries?|stops?|clears?|repairs?|approves?|withdraws?|drafts?|holds?|releases?|flags?|explains?|answers?|quotes?|appears?|matches?|lists?|names?|tests?|probes?|measures?|includes?|excludes?)\b/i;
+function buildNumberRules(facts, runtime, reader) {
+  const f = facts;
+  const r = runtime;
+  const rules = [];
+  const add = (id, pattern, handler) => rules.push({ id, pattern, handler });
 
-function looksLikeBehaviourClaim(sentence) {
-  if (sentence.length < 18) return false;
-  if (sentence.endsWith("?")) return false;
-  if (/^\[(?:OWNER|VERIFY LIVE)/.test(sentence)) return false;
-  if (INSTRUCTION_START.test(sentence)) return false;
-  if (META_SKIP.test(sentence)) return false;
-  if (/^\s*(?:Step(?:\s+\d+|\s+Do this|\s+Expected)|If you see|Do this|Expected result|What it means|Role or action|Required permission|Feature|Setup and check|Fallback|Exchange|Qualifying|Source|Sources|File and lines|Gate|Topic|Question|Answer)\b/i.test(sentence)) return false;
-  if (!PRODUCT_TERMS.test(sentence)) return false;
-  if (!ASSERTION_CUE.test(sentence.replace(/\b(?:release|releases|draft|drafts|hold|holds|flag|flags|set|sets|sets?)\b/gi, ""))) return false;
-  if (/^\s*QUOTE\b/.test(sentence)) return false;
-  if (/^[A-Z][A-Za-z-]+(?:\s+[a-z-]+){0,2}\.$/.test(sentence)) return false;
-  return true;
-}
+  add("hero-figures", /Hero figures unchanged: (\d+), (\d+), (\d+) \/ (\d+) \/ (\d+), (\d+)/g, (m, c) => {
+    c.expect(1, f.sample.measurements, "facts.sample.measurements");
+    c.expect(2, f.sample.inScope, "facts.sample.inScope");
+    c.expect(3, f.sample.stillConform, "facts.sample.stillConform");
+    c.expect(4, f.sample.nowFail, "facts.sample.nowFail");
+    c.expect(5, f.sample.indeterminate, "facts.sample.indeterminate");
+    c.expect(6, f.sample.requireReview, "facts.sample.requireReview");
+  });
 
-const STATUS_LIKE = /(?:Forge|Containment|Release requirements|Current approval|You placed|Customer notice|Customer notice drafted|Hold recorded|Second-person approval|Saved\.|Stale hold|The evidence changed|The current|The refreshed|Measurements|This lot is in|Escalate to|It can omit|Jira links|No consequence|Fictional Customer|Harbor Components|Look-back:|Lot GP-|Jira status|Preview only|Still loading|Updating evidence|Preparing lab|Finishing lab|Retrying in|Sample lab reset|Guided setup ready|Reference arithmetic|Workflow protection|Containment stopped|This workflow is read-only|has no status|does not answer|did not return|did not confirm|Refresh to check|Refresh this lot|The release gate could not|Sample lab|Draft customer|Customer notice|The onset proposal|The evidence changed|No failed calibration|No sample lab|Rovo access is not checked|Graph access is not checked|Teamwork Graph returned nothing|Some Graph items|Graph hierarchy|No hold remains|Another cause still holds|The change was saved|Check again or use|Review the current evidence|Measurement save could not|The current readings|The refreshed lab|Measurements were saved|This source|A different person|The Jira draft|Needs|Please|MCP exposure)/i;
+  // UI import button and CSV extraction lines.
+  add("import-measurements", /\bImport (\d+) measurements\b/g, (m, c) => c.expect(1, MASS_V3_CORRECTIONS.length, "MASS_V3_CORRECTIONS.length"));
+  add("measurements-ready-import", /\b(\d+) measurements ready to import\b/g, (m, c) => c.expect(1, MASS_V3_CORRECTIONS.length, "MASS_V3_CORRECTIONS.length"));
+  add("csv-data-rows", /\b(\d+) data rows\b/g, (m, c) => c.expect(1, r.exportFacts.extractionDataRows, "original-export.csv extraction rows"));
+  add("csv-three-lines", /\b(three) lines\b/gi, (m, c) => c.expectWord(1, r.exportFacts.extractionLineCount, "original-export.csv extraction lines"));
 
-function quoteKind(value, resolved) {
-  if (findUiEvidence(value).length > 0) return "quoted UI string";
-  if (STATUS_LIKE.test(value) ||
-      resolved.some((location) => /^(?:forge\/src\/|forge\/static\/|forge\/ui\/|shared\/)/.test(location))) {
-    return "status text";
-  }
-  return "quoted narration or reference";
-}
+  // Per-lot review changes.
+  add("q2-review-change", /\bGP-26Q2[^.\n]{0,25}?(\d+) to (\d+)\b/g, (m, c) => {
+    c.expect(1, f.sample.lotReview["GP-26Q2"], "facts.sample.lotReview.GP-26Q2");
+    c.expect(2, f.corrected.lotReview["GP-26Q2"], "facts.corrected.lotReview.GP-26Q2");
+  });
+  add("q4-review-change", /\bGP-26Q4[^.\n]{0,25}?(\d+) to (\d+)\b/g, (m, c) => {
+    c.expect(1, f.sample.lotReview["GP-26Q4"], "facts.sample.lotReview.GP-26Q4");
+    c.expect(2, f.corrected.lotReview["GP-26Q4"], "facts.corrected.lotReview.GP-26Q4");
+  });
+  add("q4-gains-failure", /\bGP-26Q4 gains a failure \((\d+) to (\d+) results needing review\)/g, (m, c) => {
+    c.expect(1, f.sample.lotReview["GP-26Q4"], "facts.sample.lotReview.GP-26Q4");
+    c.expect(2, f.corrected.lotReview["GP-26Q4"], "facts.corrected.lotReview.GP-26Q4");
+  });
+  add("q4-gains-goes", /\bGP-26Q4 gains a failure and goes from (\d+) to (\d+) results needing review\b/g, (m, c) => {
+    c.expect(1, f.sample.lotReview["GP-26Q4"], "facts.sample.lotReview.GP-26Q4");
+    c.expect(2, f.corrected.lotReview["GP-26Q4"], "facts.corrected.lotReview.GP-26Q4");
+  });
+  add("q2-review-count", /\breview count goes from (\d+) to (\d+)\b/g, (m, c) => {
+    c.expect(1, f.sample.lotReview["GP-26Q2"], "facts.sample.lotReview.GP-26Q2");
+    c.expect(2, f.corrected.lotReview["GP-26Q2"], "facts.corrected.lotReview.GP-26Q2");
+  });
+  add("q2-drops", /\*\*GP-26Q2\*\* drops from (\d+) result requiring review to (\d+)/g, (m, c) => {
+    c.expect(1, f.sample.lotReview["GP-26Q2"], "facts.sample.lotReview.GP-26Q2");
+    c.expect(2, f.corrected.lotReview["GP-26Q2"], "facts.corrected.lotReview.GP-26Q2");
+  });
+  add("q3-still", /\*\*GP-26Q3\*\*[^.\n]{0,40}?(\d+) results requiring review\b/g, (m, c) => c.expect(1, f.corrected.lotReview["GP-26Q3"], "facts.corrected.lotReview.GP-26Q3"));
 
-function classifyBacktick(value) {
-  const text = value.trim();
-  if (!text) return null;
-  if (/^#{1,6}\s/.test(text)) return null;
-  if (/^\[(?:OWNER|VERIFY LIVE)/.test(text)) return null;
-  if (/^(?:https?:|docs\/|forge\/|scripts\/|shared\/|\.\.\/|README\.md|scripts\/verify-site\.md|research\/)/.test(text)) return null;
-  if (/^[a-z0-9_./-]+\.(?:ts|tsx|yml|md|mjs|json|css|html|csv|xlsx|svg|png)(?::[\d,-]+)?$/i.test(text)) return null;
-  if (/^(?:npm|node|git|forge)\s/.test(text)) return null;
-  if (/^[a-f0-9]{7,64}$/i.test(text)) return null;
-  if (/^(?:deployments?|jobs?|issues?|commits?|readers?|parts?:\d+)/i.test(text)) return null;
-  if (/^:\d+(?:-\d+)?$/.test(text)) return null;
-  if (/^(?:rovo:[a-z]+|jira:[a-zA-Z]+|actionVerb:|read:|write:|report:|manage:|asfound-[a-z-]+|asfound_[a-z_]+|case:<|value\.report|continuationHash|panelSnapshot|labSnapshot|holdLot|run_lookback|list_suspect_results|explain_verdict|check_fit_for_use|app\.rovo|RESET|GET)$/i.test(text)) return null;
-  if (/^case:/.test(text)) return null;
-  if (/^default\s+[A-Za-z-]+$/i.test(text)) return null;
-  if (/^[a-z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+$/.test(text)) return null;
-  if (/^"shipped": (?:true|false)$/.test(text)) return "identifier";
-  if (/^\/jira\/settings\//.test(text) || /^\/rest\/|^\{.*\}$/.test(text)) return null;
-  if (/^\((?:TypeError|ForgeSQLAPIError)\)$/.test(text)) return "status";
-  if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/.*)?$/.test(text) && !/^Saved\./.test(text)) return null;
-  if (text.includes(" ")) return "quoted";
-  if (/^[A-Z][A-Za-z0-9-]*$/.test(text)) return "identifier";
-  return "identifier";
-}
-
-const BUTTON_CONTEXT = /\b(?:click|choose|select|open|expand|press|try|type|pick|toggle|check)\b/i;
-const KNOWN_HOST_OR_SERVER_LABELS = new Map([
-  ["Get started", { file: "forge/manifest.yml", contains: "useAsGetStarted: true" }],
-  ["Manage apps", { file: "forge/static/index.html", contains: "Manage apps, then choose Configure" }],
-  ["Containment", { file: "forge/manifest.yml", contains: "title: Containment" }],
-  ["Containment look-back", { file: "forge/manifest.yml", contains: "name: Containment look-back" }],
-  ["Configure", { file: "forge/manifest.yml", contains: "useAsConfig: true" }],
-  ["Look-back", { file: "forge/manifest.yml", contains: "title: Look-back" }],
-  ["Lot", { file: "forge/manifest.yml", contains: "label: Lot" }],
-  ["Instrument", { file: "forge/manifest.yml", contains: "label: Instrument" }],
-  ["Done", { file: "forge/static/index.html", contains: 'value="Done"' }],
-  ["Advanced settings", { file: "forge/static/index.html", contains: "<details id=\"advanced-settings\">" }],
-  ["Saved policy", { file: "forge/static/index.html", contains: "<label for=\"policy\">Saved policy</label>" }],
-  ["Summary comment", { file: "forge/static/index.html", contains: "<label for=\"write-back\">Summary comment</label>" }],
-  ["QA approver group (optional)", { file: "forge/static/index.html", contains: "QA approver group (optional)" }],
-  ["Additional release statuses (optional)", { file: "forge/static/index.html", contains: "Additional release statuses (optional)" }],
-  ["Extra fit-for-use refusal statuses (optional)", { file: "forge/static/index.html", contains: "Extra fit-for-use refusal statuses (optional)" }],
-  ["Mass chain v3 (recommended)", { file: "forge/static/admin.ts", contains: "entry.name" }],
-  ["Sterilisation temperature chain (fictional)", { file: "shared/sample-names.ts", contains: "Sterilisation temperature chain (fictional)" }],
-  ["App permissions", { file: "forge/src/setup.ts", contains: "\"App permissions\"" }],
-  ["Software space", { file: "forge/src/setup.ts", contains: "\"Software space\"" }],
-  ["Issue links", { file: "forge/src/setup.ts", contains: "\"Issue links\"" }],
-  ["Property write", { file: "forge/src/setup.ts", contains: "\"Property write\"" }],
-  ["SQL storage", { file: "forge/src/setup.ts", contains: "\"SQL storage\"" }],
-  ["Rovo/MCP handlers", { file: "forge/src/setup.ts", contains: "name: \"Rovo/MCP handlers\"" }],
-  ["Teamwork Graph", { file: "forge/src/setup.ts", contains: "name: \"Teamwork Graph\"" }],
-  ["Workflow protection", { file: "forge/src/setup.ts", contains: "name: \"Workflow protection\"" }],
-  ["Reference arithmetic: passed", { file: "forge/static/admin.ts", contains: "`${check.name}: ${check.ok ? \"passed\" : \"needs attention\"}`" }],
-  ["Workflow protection: ready", { file: "forge/static/admin.ts", contains: "check.ok ? \"ready\" : \"needs attention\"" }],
-  ["Containment → Configure", { file: "forge/manifest.yml", contains: "useAsConfig: true" }],
-  ["Measurement timeline → Linked onset candidates", { file: "forge/ui/src/Panel.tsx", contains: "Measurement timeline" }],
-  ["Look-back → Measurement timeline → Linked onset candidates", { file: "forge/ui/src/Panel.tsx", contains: "Measurement timeline" }],
-  ["Lab → CSV import", { file: "forge/ui/src/Lab.tsx", contains: "CSV import" }],
-  ["Manage apps > Containment > Configure", { file: "forge/manifest.yml", contains: "useAsConfig: true" }],
-  ["Apps → Sites → your site → Connected apps → Containment", { file: "forge/manifest.yml", contains: "rovo:mcp:" }],
-]);
-
-function boldClaimKind(text, line, index) {
-  const stripped = text.trim();
-  if (/^\[(?:OWNER|VERIFY LIVE)/.test(stripped)) return null;
-  if (KNOWN_HOST_OR_SERVER_LABELS.has(stripped)) return "button label";
-  if (/[.!?]$/.test(stripped) && !/[↔]/.test(stripped)) return null;
-  if (/^(?:Forge app for Jira|Forge SQL|Jira workflow validator|Post-release escalation|Separate two-person investigation|Withdraw, repair, approve, release)\./.test(stripped)) return null;
-  if (/^(?:Before you start|Pinning note|Best Agents|Best app with Atlassian MCP|Best Teamwork Graph integration|Best Marketplace published app|Not yet supported|gate blocked on the owner enabling Rovo|Do not claim|Draft write-up|Draft write-up if proven live|Sources|Rules|Narration|Clicks|Proof|Label|Actions|Question|Status|Sources\.|Values)\.?$/i.test(stripped)) return null;
-  if (/^\*\*/.test(text)) return null;
-  const before = line.slice(Math.max(0, index - 45), index);
-  const after = line.slice(index + text.length + 4, index + text.length + 50);
-  if (BUTTON_CONTEXT.test(`${before} ${after}`) || /^[A-Z][A-Za-z0-9 /()<>-]+$/.test(stripped)) return "button label";
-  return null;
-}
-
-export function readDocumentSources() {
-  const documents = [];
-  for (const spec of SOURCE_DOCS) {
-    const full = path.resolve(repositoryRoot, spec.path);
-    if (!existsSync(full)) continue;
-    const raw = readFileSync(full, "utf8");
-    if (spec.json) {
-      const parsed = JSON.parse(raw);
-      const rawLines = raw.split(/\r?\n/);
-      const rows = [];
-      const visit = (value, pathParts, keyName) => {
-        if (typeof value === "string") {
-          const needle = JSON.stringify(value);
-          let line = rawLines.findIndex((candidate) => candidate.includes(needle)) + 1;
-          if (line <= 0) {
-            const prefix = keyName ? `"${keyName}"` : "";
-            line = rawLines.findIndex((candidate) => candidate.includes(prefix)) + 1;
-          }
-          rows.push({ line: Math.max(1, line), text: value, jsonPath: pathParts.join("."), json: true });
-        } else if (value && typeof value === "object") {
-          if (Array.isArray(value)) {
-            if (pathParts.at(-1) === "lines" && value.every((entry) => typeof entry === "string")) {
-              return;
-            }
-            if (value.every((entry) => entry && typeof entry === "object" && Array.isArray(entry.lines) && entry.lines.every((entryLine) => typeof entryLine === "string"))) {
-              for (const [index, cue] of value.entries()) {
-                const joined = cue.lines.join(" ");
-                const needle = JSON.stringify(cue.lines[0]);
-                const line = rawLines.findIndex((candidate) => candidate.includes(needle)) + 1;
-                rows.push({ line: Math.max(1, line), text: joined, jsonPath: `${pathParts.join(".")}.${index}`, json: true });
-              }
-              return;
-            }
-            for (const [index, item] of value.entries()) visit(item, [...pathParts, String(index)], keyName);
-          } else {
-            for (const [key, item] of Object.entries(value)) visit(item, [...pathParts, key], key);
-          }
-        }
-      };
-      visit(parsed, [], "");
-      rows.sort((left, right) => left.line - right.line);
-      documents.push({ ...spec, label: spec.label, raw, rows });
+  // Thermal per-lot flagged counts and records.
+  add("thermal-lot-counts", /\b(ST-2608|ST-2609|ST-2610) has (\d+)\b/g, (m, c) => c.expect(2, f.thermal.flaggedByLot[m[1]], `facts.thermal.flaggedByLot.${m[1]}`));
+  add("thermal-records", /(?<!Test )(\d+)\s+records\b/g, (m, c) => c.expect(1, f.thermal.records, "facts.thermal.records"));
+  add("thermal-records-13", /\b(\d+)\s+sample records ready\b/g, (m, c) => c.expect(1, f.thermal.records, "facts.thermal.records"));
+  add("thermal-pinned-conform", /\b(\d+)\s+readings\s+conform\b/g, (m, c) => c.expect(1, f.thermal.pinnedStillConform, "facts.thermal.pinnedStillConform"));
+  add("thermal-readings", /(?<![A-Za-z0-9-])(\d+)\s+readings\b/g, (m, c) => {
+    const around = c.text.slice(Math.max(0, m.index - 60), m.index + m[0].length + 50);
+    if (/June adjustment|exchange census/i.test(around)) {
+      c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings");
     } else {
-      const rows = raw.split(/\r?\n/).map((text, index) => ({ line: index + 1, text }));
-      documents.push({ ...spec, label: spec.label, raw, rows });
+      c.expect(1, f.thermal.measurements, "facts.thermal.measurements");
+    }
+  });
+
+  // Live staging receipts.
+  add("live-warm", /\babout (\d+) seconds after Jira rendered\b/g, (m, c) => c.expect(1, r.receipts["R7-warm-panel-load"]?.seconds, "receipt R7-warm-panel-load"));
+  add("live-minutes", /\b(two) minutes\b/gi, (m, c) => {
+    const around = c.text.slice(Math.max(0, m.index - 120), m.index + m[0].length + 80);
+    const id = /step 4/i.test(around) ? "R2-walkthrough-step4" : "R1-first-open-retry";
+    c.expectWord(1, r.receipts[id]?.minutes, `receipt ${id}`);
+  });
+
+  // Retry, timer and timeout values.
+  add("slow-up-to", /\bup to (\d+) seconds\b/g, (m, c) => c.expect(1, r.retries.slowUpTo, "App.tsx slow-load sentence"));
+  add("slow-after", /\b(?:after|at|before) (\d+) seconds\b/g, (m, c) => c.expect(1, r.retries.slowSeconds, "App.tsx slow timer"));
+  add("slow-hyphen", /\b(\d+)-second slow-load\b/g, (m, c) => c.expect(1, r.retries.slowSeconds, "App.tsx slow timer"));
+  add("error-delays", /\bat (\d+) and (\d+) seconds\b/g, (m, c) => {
+    c.expect(1, r.retries.errorDelays[0], "PANEL_RETRY_DELAYS error delay 1");
+    c.expect(2, r.retries.errorDelays[1], "PANEL_RETRY_DELAYS error delay 2");
+  });
+  add("busy-delays", /\bat (\d+), (\d+) and (\d+) seconds\b/g, (m, c) => {
+    c.expect(1, r.retries.busyDelays[0], "PANEL_RETRY_DELAYS busy delay 1");
+    c.expect(2, r.retries.busyDelays[1], "PANEL_RETRY_DELAYS busy delay 2");
+    c.expect(3, r.retries.busyDelays[2], "PANEL_RETRY_DELAYS busy delay 3");
+  });
+  add("graph-timeout", /\b(\d+) s timeout\b/g, (m, c) => c.expect(1, r.adminWaits.graphTimeoutSeconds, "forge/static/admin.ts graph timeout"));
+  add("status-lines-cap", /\bper line, up to (\d+)\b/g, (m, c) => c.expect(1, r.statusLinesCap, "forge/static/index.html status line cap"));
+
+  // Lifecycle and recovery values.
+  add("lifecycle-runs", /\b(\d+) runs? across both orders\b/g, (m, c) => c.expect(1, r.lifecycle.runs, "facts.census.exchanges * 2"));
+  add("lifecycle-accepted", /\baccepted in (\d+) runs?\b/g, (m, c) => c.expect(1, r.lifecycle.accepted, "facts.census.customersChanged"));
+  add("lifecycle-refused", /\brefused in (\d+)\b/g, (m, c) => c.expect(1, r.lifecycle.refused, "facts.census.exchanges - customersChanged"));
+  add("lifecycle-holders", /\b(\d+) human holders\b/g, (m, c) => c.expect(1, r.lifecycle.holders, "facts.census.exchanges - designatedSolo"));
+  add("lifecycle-subsequent", /\ball (\d+) subsequent release attempts\b/g, (m, c) => c.expect(1, r.lifecycle.exchanges, "facts.census.exchanges"));
+  add("lifecycle-solo", /\b(\d+) designated solo exchange\b/g, (m, c) => c.expect(1, r.lifecycle.solo, "facts.census.designatedSolo"));
+  add("recovery-sequences", /\b(\d+) randomized local (?:recovery )?sequences\b/g, (m, c) => c.expect(1, r.sequenceCount, "SEQUENCE_COUNT"));
+
+  // Census families.
+  add("census-of", /\b(?:Of|of|All|all|those|Those)\s+(\d+)\s+exchanges?\b/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
+  add("census-exchanges-verb", /\b(\d+)\s+exchanges?\s+(?:preserve|keep|made)\b/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
+  add("census-hyphen", /\b(\d+)-exchange\b/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
+  add("census-cross-lot", /\ball (\d+)\s+cross-lot exchanges\b/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
+  add("census-of-those", /\bOf those (\d+),/g, (m, c) => c.expect(1, f.census.exchanges, "facts.census.exchanges"));
+  add("census-keep-verdict", /\b(\d+)\s+keep\s+every\s+(?:individual\s+)?verdict\b/g, (m, c) => c.expect(1, f.census.categories["Same individual verdicts"], "facts.census.categories"));
+  add("census-change-flagged", /\b(\d+)\s+change\s+which\s+readings?\s+are\s+flagged\b/g, (m, c) => {
+    const around = c.text.slice(m.index, m.index + 110);
+    const expected = /but keep the same shipped customers/i.test(around)
+      ? f.census.differentFlaggedIdsSameCustomers
+      : f.census.flaggedChanged;
+    c.expect(1, expected, /but keep the same shipped customers/i.test(around) ? "facts.census.differentFlaggedIdsSameCustomers" : "facts.census.flaggedChanged");
+  });
+  add("census-change-flagged-short", /\b(\d+)\s+change\s+flagged\s+readings\b/g, (m, c) => c.expect(1, f.census.flaggedChanged, "facts.census.flaggedChanged"));
+  add("census-change-shipped", /\b(\d+)\s+change\s+(?:which\s+shipped\s+customers(?:\s+need\s+review)?|the\s+shipped\s+customer\s+list)\b/g, (m, c) => c.expect(1, f.census.customersChanged, "facts.census.customersChanged"));
+  add("census-change-verdicts", /\b(\d+)\s+change\s+verdicts\s+with\s+the\s+same\s+flagged\s+identities\b/g, (m, c) => c.expect(1, f.census.categories["Same flagged IDs, different verdicts"], "facts.census.categories"));
+  add("census-included", /\b(\d+)\s+(?:are\s+)?included\s+in\s+the\s+(\d+)\b/g, (m, c) => {
+    c.expect(1, f.census.customersChanged, "facts.census.customersChanged");
+    c.expect(2, f.census.flaggedChanged, "facts.census.flaggedChanged");
+  });
+  add("census-that-change", /\b(\d+)\s+that\s+change\s+which\s+readings?\s+are\s+flagged\b/g, (m, c) => c.expect(1, f.census.flaggedChanged, "facts.census.flaggedChanged"));
+  add("census-balance-readings", /\b(\d+)\s+readings from the June adjustment\b/g, (m, c) => c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings"));
+
+  // Baseline, corrected and preview families.
+  add("figures-measurements", /\b(\d+)\s+measurements\b/g, (m, c) => {
+    const before = c.text.slice(Math.max(0, m.index - 25), m.index);
+    const after = c.text.slice(m.index, m.index + 55);
+    if (/\*{0,2}Import\s*$|ready to import/i.test(before) || /^\d+\s+measurements\s+(?:\*{0,2}ready|ready to import)/i.test(after)) return;
+    const expected = /^\d+\s+measurements\s+in scope\b/i.test(after) ? f.sample.inScope : f.sample.measurements;
+    c.expect(1, expected, /^\d+\s+measurements\s+in scope\b/i.test(after) ? "facts.sample.inScope" : "facts.sample.measurements");
+  });
+  add("figures-in-scope", /\b(\d+)\s+in scope\b/g, (m, c) => c.expect(1, f.sample.inScope, "facts.sample.inScope"));
+  add("figures-in-scope-readings", /\b(\d+)\s+in-scope (?:BAL-01 )?readings\b/g, (m, c) => c.expect(1, f.sample.reviewScope.blanket.measurements, "facts.sample.reviewScope.blanket.measurements"));
+  add("figures-reference-rows", /\b(\d+)\s+of\s+(\d+)\s+(?:engine\s+)?reference rows\b/g, (m, c) => {
+    c.expect(1, f.sample.measurements, "facts.sample.measurements");
+    c.expect(2, f.sample.measurements, "facts.sample.measurements");
+  });
+  add("figures-conform", /\b(\d+)\s+(?:still\s+)?conform(?:s|ing)?\b/g, (m, c) => {
+    const after = c.text.slice(m.index, m.index + 70);
+    const thermal = /4\s+(?:failing|now fail).*?(?:7\s+indeterminate|none indeterminate)/is.test(after);
+    const expected = thermal ? (/none indeterminate/i.test(after) ? f.thermal.stillConform : f.julyPreview.stillConform) : f.sample.stillConform;
+    const proof = thermal ? (/none indeterminate/i.test(after) ? "facts.thermal.stillConform" : "facts.julyPreview.stillConform") : "facts.sample.stillConform";
+    c.expect(1, expected, proof);
+  });
+  add("figures-fail", /\b(\d+)\s+(?:now\s+)?fail(?:s|ing)?\b/g, (m, c) => {
+    const after = c.text.slice(m.index, m.index + 70);
+    const before = c.text.slice(Math.max(0, m.index - 35), m.index);
+    let expected = f.sample.nowFail;
+    let proof = "facts.sample.nowFail";
+    if (/none indeterminate/i.test(after)) { expected = f.thermal.nowFail; proof = "facts.thermal.nowFail"; }
+    else if (/(?:54\s+conform|7\s+indeterminate)/i.test(after) || /54\s+conforming[^.]*$/i.test(before)) { expected = f.julyPreview.nowFail; proof = "facts.julyPreview.nowFail"; }
+    c.expect(1, expected, proof);
+  });
+  add("figures-indeterminate", /\b(\d+)\s+indeterminate\b/g, (m, c) => {
+    const around = c.text.slice(Math.max(0, m.index - 35), m.index + 55);
+    const july = /54\s+conform|4\s+(?:failing|now fail)/i.test(around);
+    c.expect(1, july ? f.julyPreview.indeterminate : f.sample.indeterminate, july ? "facts.julyPreview.indeterminate" : "facts.sample.indeterminate");
+  });
+  add("figures-require-review-that", /\b(\d+)\s+(?:results?|readings?)\s+that\s+(?:need|require)\s+review\b/g, (m, c) => c.expect(1, f.sample.requireReview, "facts.sample.requireReview"));
+  add("figures-require-review", /\b(\d+)\s+(?:results?\s+|measurements?\s+|readings?\s+)?(?:still\s+)?(?:need(?:s|ing)?|requir(?:e|es|ing))\s+review\b/gi, (m, c) => {
+    const beforeRaw = c.text.slice(Math.max(0, m.index - 160), m.index);
+    const sentenceStart = Math.max(beforeRaw.lastIndexOf(". "), beforeRaw.lastIndexOf(".\n"), beforeRaw.lastIndexOf("? "), beforeRaw.lastIndexOf("! "));
+    const before = sentenceStart >= 0 ? beforeRaw.slice(sentenceStart + 2) : beforeRaw;
+    const afterRaw = c.text.slice(m.index, m.index + m[0].length + 120);
+    const sentenceEnd = afterRaw.search(/[.!?]\s/);
+    const after = sentenceEnd >= 0 ? afterRaw.slice(0, sentenceEnd + 1) : afterRaw;
+    const around = before + after;
+    let expected = f.sample.requireReview;
+    let proof = "facts.sample.requireReview";
+    if (/21\s+still\s+conform|4\s+now\s+fail|REF-PRT|thermal/i.test(around)) { expected = f.thermal.requireReview; proof = "facts.thermal.requireReview"; }
+    else if (/14\s+July|July|54\s+conform|4\s+failing|7\s+indeterminate/i.test(around)) { expected = f.julyPreview.requireReview; proof = "facts.julyPreview.requireReview"; }
+    c.expect(1, expected, proof);
+  });
+  add("figures-results-across", /\b(\d+)\s+results across (?:three|two) lots\b/g, (m, c) => c.expect(1, f.sample.requireReview, "facts.sample.requireReview"));
+  add("figures-triple", /\b(\d+)\s*\/\s*(\d+)\s*\/\s*(\d+)\b/g, (m, c) => {
+    const around = c.text.slice(Math.max(0, m.index - 45), m.index + m[0].length + 45);
+    if (/Old sample values|README\.md:70-72/.test(around)) { c.cover(1); c.cover(2); c.cover(3); return; }
+    const figures = [Number(m[1]), Number(m[2]), Number(m[3])];
+    const allowed = [
+      { values: [f.sample.stillConform, f.sample.nowFail, f.sample.indeterminate], proof: "facts.sample counts" },
+      { values: [f.julyPreview.stillConform, f.julyPreview.nowFail, f.julyPreview.indeterminate], proof: "facts.julyPreview counts" },
+      { values: [f.census.exchanges, f.census.flaggedChanged, f.census.customersChanged], proof: "facts.census totals" },
+    ];
+    const match = allowed.find((entry) => entry.values.every((value, index) => value === figures[index]));
+    if (!match) {
+      c.expect(1, allowed[0].values[0], "facts fixture triple");
+      c.expect(2, allowed[0].values[1], "facts fixture triple");
+      c.expect(3, allowed[0].values[2], "facts fixture triple");
+      return;
+    }
+    c.expect(1, match.values[0], match.proof);
+    c.expect(2, match.values[1], match.proof);
+    c.expect(3, match.values[2], match.proof);
+  });
+
+  // Scope and word counts tied to fixture values.
+  add("scope-blanket-lots", /\b(four) lots\b/gi, (m, c) => c.expectWord(1, f.sample.reviewScope.blanket.lots, "facts.sample.reviewScope.blanket.lots"));
+  add("scope-evidence-lots", /\b(three) lots\b/gi, (m, c) => {
+    const around = sentenceAround(c.text, m.index, m[0].length);
+    if (/blanket|65 in-scope/i.test(around)) c.expectWord(1, f.sample.reviewScope.blanket.lots, "facts.sample.reviewScope.blanket.lots");
+    else c.expectWord(1, f.sample.reviewScope.evidenceDirected.lots, "facts.sample.reviewScope.evidenceDirected.lots");
+  });
+  add("scope-corrected-lots", /\b(two) lots\b/gi, (m, c) => {
+    const around = sentenceAround(c.text, m.index, m[0].length);
+    const corrected = /After correction|now across|corrected export/i.test(around);
+    const blanket = /blanket|65 in-scope/i.test(around);
+    if (corrected) c.expectWord(1, f.corrected.reviewScope.evidenceDirected.lots, "facts.corrected.reviewScope.evidenceDirected.lots");
+    else if (blanket) c.expectWord(1, f.sample.reviewScope.blanket.lots, "facts.sample.reviewScope.blanket.lots");
+    else c.expectWord(1, f.sample.reviewScope.evidenceDirected.lots, "facts.sample.reviewScope.evidenceDirected.lots");
+  });
+  add("scope-blanket-customers", /\b(three) shipped customers\b/gi, (m, c) => c.expectWord(1, f.sample.reviewScope.blanket.shippedCustomers, "facts.sample.reviewScope.blanket.shippedCustomers"));
+  add("scope-evidence-customers", /\b(two) shipped customers\b/gi, (m, c) => {
+    const around = sentenceAround(c.text, m.index, m[0].length);
+    const corrected = /After correction|now across|corrected export/i.test(around);
+    const blanket = /blanket|65 in-scope|four lots/i.test(around);
+    if (corrected) c.expectWord(1, f.corrected.reviewScope.evidenceDirected.shippedCustomers, "facts.corrected.reviewScope.evidenceDirected.shippedCustomers");
+    else if (blanket) c.expectWord(1, f.sample.reviewScope.blanket.shippedCustomers, "facts.sample.reviewScope.blanket.shippedCustomers");
+    else c.expectWord(1, f.sample.reviewScope.evidenceDirected.shippedCustomers, "facts.sample.reviewScope.evidenceDirected.shippedCustomers");
+  });
+  add("scope-corrected-customers", /\b(one) shipped customer\b/gi, (m, c) => c.expectWord(1, f.corrected.reviewScope.evidenceDirected.shippedCustomers, "facts.corrected.reviewScope.evidenceDirected.shippedCustomers"));
+  add("word-two-readings", /\b(two) readings\b/gi, (m, c) => c.expectWord(1, MASS_V3_CORRECTIONS.length, "MASS_V3_CORRECTIONS.length"));
+  add("word-two-rows", /\b(two) rows\b/gi, (m, c) => c.expectWord(1, r.exportFacts.extractionDataRows, "original-export.csv extraction rows"));
+  add("word-four-steps", /\b(four) steps\b/gi, (m, c) => c.expectWord(1, r.guidedSteps, "forge/static/index.html rail-state count"));
+  add("word-four-actions", /\b(four) actions\b/gi, (m, c) => c.expectWord(1, r.actionCount, "forge/manifest.yml action count"));
+  add("word-four-tools", /\b(four) (?:GET )?tools\b/gi, (m, c) => c.expectWord(1, r.toolCount, "forge/manifest.yml MCP tool count"));
+  add("word-three-tries", /\b(three) tries\b/gi, (m, c) => c.expectWord(1, r.adminWaits.unchangedTries, "forge/static/admin.ts unchanged === 3"));
+  add("word-ten-waits", /\b(ten) cooldown waits\b/gi, (m, c) => c.expectWord(1, r.adminWaits.cooldownWaits, "forge/static/admin.ts cooldownWaits > 10"));
+  add("word-three-attempts", /\b(three) attempts\b/gi, (m, c) => c.expectWord(1, r.retries.errorAttempts, "PANEL_RETRY_DELAYS error attempts"));
+  add("word-four-attempts", /\b(four) attempts\b/gi, (m, c) => c.expectWord(1, r.retries.busyAttempts, "PANEL_RETRY_DELAYS busy attempts"));
+  add("word-five-lots", /\b(five) lots\b/gi, (m, c) => c.expectWord(1, f.thermal.lots, "facts.thermal.lots"));
+  add("word-three-instruments", /\b(three) instruments\b/gi, (m, c) => c.expectWord(1, f.thermal.instruments, "facts.thermal.instruments"));
+  add("word-five-calibrations", /\b(five) calibrations\b/gi, (m, c) => c.expectWord(1, f.thermal.calibrations, "facts.thermal.calibrations"));
+  add("word-two-checks", /\b(two) ice-point checks\b/gi, (m, c) => c.expectWord(1, f.thermal.iceChecks, "facts.thermal.iceChecks"));
+  add("word-two-events", /\b(two) dated events\b/gi, (m, c) => c.expectWord(1, f.thermal.events, "facts.thermal.events"));
+  add("word-one-failure", /\b(one) failure\b/gi, (m, c) => c.expectWord(1, f.corrected.lotReview["GP-26Q4"] - f.sample.lotReview["GP-26Q4"], "corrected GP-26Q4 review delta"));
+  add("word-sixteen-review", /\b(Sixteen|sixteen)\s+(?:results?\s+)?(?:still\s+)?(?:need(?:s|ing)?|require|requiring)\s+review\b/g, (m, c) => c.expectWord(1, f.sample.requireReview, "facts.sample.requireReview"));
+  add("word-sixteen-to-eleven", /\bsixteen\s+to\s+eleven\b/gi, (m, c) => {
+    c.expectWord(1, f.sample.requireReview, "facts.sample.requireReview");
+    c.expectWord(2, f.julyPreview.requireReview, "facts.julyPreview.requireReview");
+  });
+  add("word-sixteen-change-shipped", /\b(sixteen)\s+change which shipped customers need review\b/gi, (m, c) => c.expectWord(1, f.census.customersChanged, "facts.census.customersChanged"));
+  add("word-at-most-eight", /\bat most (eight)\b/gi, (m, c) => c.expectWord(1, r.statusListCap, "forge/src/workflow.ts ordered.slice(0, 8)"));
+
+  // Error-surface and panel snapshot values.
+  add("error-sql", /\b(\d+)\s+SQL statements\b/g, (m, c) => c.expect(1, r.errorSurface.sql, "error-surface.test.ts sql"));
+  add("error-jira", /\b(\d+)\s+Jira requests\b/g, (m, c) => c.expect(1, r.errorSurface.jira, "error-surface.test.ts jira"));
+  add("error-app", /\b(\d+)\s+as the app\b/g, (m, c) => c.expect(1, r.errorSurface.appJira, "error-surface.test.ts appJira"));
+  add("error-user", /\b(\d+)\s+as the user\b/g, (m, c) => c.expect(1, r.errorSurface.userJira, "error-surface.test.ts userJira"));
+  add("error-mapped", /\b(\d+)\s+mapped authorization issue reads\b/g, (m, c) => c.expect(1, r.errorSurface.mapped, "error-surface.test.ts mappedIds"));
+  add("error-waves", /\bthen (\d+) in waves of (\d+) and (\d+)\b/g, (m, c) => {
+    c.expect(1, r.errorSurface.mapped - 1, "error-surface.test.ts mappedIds minus panel issue");
+    c.expect(2, r.errorSurface.firstWaveSize, "error-surface.test.ts firstWave");
+    c.expect(3, r.errorSurface.secondWaveSize, "error-surface.test.ts secondWave");
+  });
+  add("error-issue-reads", /\b(\d+)\s+panel issue reads\b/g, (m, c) => c.expect(1, r.errorSurface.issueReads, "error-surface.test.ts issueReads"));
+
+  // Mass fixture values.
+  add("mass-as-found", /\b(\d+)\s+mg high\b/g, (m, c) => c.expect(1, f.sample.asFound, "SAMPLES mass-v3 failure.asFound"));
+  add("corrected-03", /\bGP-BAL01-03 becomes (\d+) mg\b/g, (m, c) => c.expect(1, r.exportFacts.corrected03, "corrected-export.csv GP-BAL01-03"));
+  add("corrected-20", /\bGP-BAL01-20 becomes (\d+) mg\b/g, (m, c) => c.expect(1, r.exportFacts.corrected20, "corrected-export.csv GP-BAL01-20"));
+  add("alternate-03", /\bGP-BAL01-03 carries (\d+) mg\b/g, (m, c) => c.expect(1, r.exportFacts.original17, "original-export.csv GP-BAL01-17 value"));
+  add("alternate-17", /\bGP-BAL01-17 carries (\d+) mg\b/g, (m, c) => c.expect(1, r.exportFacts.original03, "original-export.csv GP-BAL01-03 value"));
+  add("export-rows", /\b(\d+)-row export\b/g, (m, c) => c.expect(1, r.exportFacts.rows, "original-export.csv row count"));
+  add("comparison-195", /\b(\d+)\s+row-scenario differences\b/g, (m, c) => {
+    if (r.comparison.recordedDifferences !== r.comparison.rowScenarioDifferences) {
+      c.violation("comparison.md recorded differences disagree with the fixture scope count");
+    }
+    c.expect(1, r.comparison.rowScenarioDifferences, "facts.sample.inScope * 3");
+  });
+  add("comparison-max", /\bmaximum absolute difference of ([0-9.]+) mg\b/g, (m, c) => c.expect(1, r.comparison.maxDifference, "comparison.md recorded maximum difference"));
+
+  // Preview, pressure fixture and remaining word/number phrases.
+  add("preview-falls", /\breview falls from (\d+) to (\d+)\b/g, (m, c) => {
+    c.expect(1, f.sample.requireReview, "facts.sample.requireReview");
+    c.expect(2, f.julyPreview.requireReview, "facts.julyPreview.requireReview");
+  });
+  add("preview-same-numbers", /\b(?:same |the same |previews? |takes? the review count from |count from )(\d+) to (\d+)(?: preview)?\b/g, (m, c) => {
+    c.expect(1, f.sample.requireReview, "facts.sample.requireReview");
+    c.expect(2, f.julyPreview.requireReview, "facts.julyPreview.requireReview");
+  });
+  add("preview-from-to", /\bfrom (\d+) to (\d+) preview\b/g, (m, c) => {
+    c.expect(1, f.sample.requireReview, "facts.sample.requireReview");
+    c.expect(2, f.julyPreview.requireReview, "facts.julyPreview.requireReview");
+  });
+  add("pressure-now-fails", /\b(\d+) under \*\*Now fails\*\*/g, (m, c) => c.expect(1, r.pressure.nowFail, "forge/test/case-format.test.ts pressure now fails"));
+  add("pressure-still-conforms", /\b(\d+) under \*\*Still conforms\*\*/g, (m, c) => c.expect(1, r.pressure.stillConform, "forge/test/case-format.test.ts pressure still conforms"));
+  add("census-change-need-review", /\b(\d+) change which readings? need review\b/g, (m, c) => c.expect(1, f.census.flaggedChanged, "facts.census.flaggedChanged"));
+  add("slow-for-seconds", /\bfor (\d+) seconds\b/g, (m, c) => c.expect(1, r.retries.slowSeconds, "App.tsx slow timer"));
+  add("count-of-one", /\bcount of (\d+)\b/g, (m, c) => c.expect(1, 1, "forge/src/service.ts singular count"));
+  add("word-one-shipped", /\b(one) shipped customer\b/gi, (m, c) => c.expectWord(1, f.corrected.reviewScope.evidenceDirected.shippedCustomers, "facts.corrected.reviewScope.evidenceDirected.shippedCustomers"));
+
+  add("graph-candidate-one", /\b(\d+)\s+candidate(?: that direct links did not)?\b/g, (m, c) => c.expect(1, r.graphClueCount, "forge/test/service.test.ts graphOnly.length"));
+  add("word-one-candidate", /\b(one) candidate\b/gi, (m, c) => c.expectWord(1, r.graphClueCount, "forge/test/service.test.ts graphOnly.length"));
+  add("word-one-clue", /\b(one) clue\b/gi, (m, c) => c.expectWord(1, r.graphClueCount, "forge/test/service.test.ts graphOnly.length"));
+  add("total-stays-eleven", /\btotal stays (\d+)\b/g, (m, c) => c.expect(1, f.julyPreview.requireReview, "facts.julyPreview.requireReview"));
+  add("word-one-q4-result", /\bGP-26Q4 gains (one) result requiring review\b/gi, (m, c) => c.expectWord(1, f.corrected.lotReview["GP-26Q4"] - f.sample.lotReview["GP-26Q4"], "corrected GP-26Q4 review delta"));
+  add("word-one-q2-baseline", /\bwhich has (one) result requiring review at baseline\b/gi, (m, c) => c.expectWord(1, f.sample.lotReview["GP-26Q2"], "facts.sample.lotReview.GP-26Q2"));
+  add("preview-any-to-preview", /\b(\d+) to (\d+) preview\b/g, (m, c) => {
+    c.expect(1, f.sample.requireReview, "facts.sample.requireReview");
+    c.expect(2, f.julyPreview.requireReview, "facts.julyPreview.requireReview");
+  });
+
+  // Rovo, Graph and reference-only planning figures.
+  add("rovo-questions", /\b(\d+) questions\b/g, (m, c) => c.expect(1, r.rovoQuestions, "rovo-eval.test.ts QUESTIONS count"));
+  add("graph-cap", /\b(\d+)-id cap\b/g, (m, c) => c.expect(1, r.graphCap, "GRAPH_ITEMS"));
+  add("checklist-audit", /\b(\d+)-point audit\b/g, (m, c) => c.expect(1, r.checklistAudit, "recorded reference: checklist.md audit heading", { reference: true }));
+  add("manifest-cli", /\b(\d+\.\d+\.\d+)\b/g, (m, c) => {
+    const value = m[1];
+    if (value === r.manifestCliVersion || value === r.manifestSchemaVersion) {
+      c.expect(1, value, value === r.manifestCliVersion ? "recorded reference: manifest-truth.md CLI version" : "recorded reference: manifest-truth.md schema version", { reference: true });
+    } else {
+      c.violation(`version ${value} is not the recorded CLI or schema version`);
+    }
+  });
+
+  return rules;
+}
+
+function runNumberRules(docs, facts, runtime, reader, result) {
+  const rules = buildNumberRules(facts, runtime, reader);
+  const covered = new Set();
+  const provenByKey = new Map();
+  let totalTokens = 0;
+
+  const processDoc = (doc) => {
+    if (doc.json) return;
+    const lines = numericLinesForDoc(doc);
+    const text = lines.join("\n");
+    const lineStarts = [];
+    let offset = 0;
+    for (const line of lines) { lineStarts.push(offset); offset += line.length + 1; }
+    const lineForIndex = (index) => {
+      let lo = 0, hi = lineStarts.length - 1, line = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (lineStarts[mid] <= index) { line = mid; lo = mid + 1; } else hi = mid - 1;
+      }
+      return line + 1;
+    };
+    for (const rule of rules) {
+      const flags = rule.pattern.flags.includes("g") ? rule.pattern.flags : `${rule.pattern.flags}g`;
+      const regex = new RegExp(rule.pattern.source, flags.includes("d") ? flags : `${flags}d`);
+      for (const match of text.matchAll(regex)) {
+        const ctx = {
+          text,
+          source: doc.label,
+          match,
+          violation(message) {
+            result.violations.push({ kind: "number/rule", source: doc.label, line: lineForIndex(match.index), claim: match[0].slice(0, 160), message });
+          },
+          cover(group) {
+            const indices = match.indices?.[group];
+            if (!indices) return false;
+            const key = `${doc.label}:${indices[0]}`;
+            covered.add(key);
+            return true;
+          },
+          isCovered(group) {
+            const indices = match.indices?.[group];
+            if (!indices) return true;
+            return covered.has(`${doc.label}:${indices[0]}`);
+          },
+          expect(group, expected, proof, options = {}) {
+            const indices = match.indices?.[group];
+            if (!indices) return;
+            const key = `${doc.label}:${indices[0]}`;
+            if (covered.has(key)) return;
+            covered.add(key);
+            const raw = match[group];
+            const value = Number(String(raw).replaceAll(",", ""));
+            totalTokens += 1;
+            const record = { kind: "number/count", source: doc.label, line: lineForIndex(indices[0]), claim: raw, proof };
+            const isText = typeof expected === "string";
+            if (expected === undefined || expected === null || (isText ? expected.length === 0 : !Number.isFinite(expected))) {
+              result.violations.push({ ...record, message: `no runtime value available for proof ${proof}` });
+              return;
+            }
+            if (isText ? raw !== expected : value !== expected) {
+              result.violations.push({ ...record, message: `document says ${raw}, runtime value is ${expected} (${proof})` });
+              return;
+            }
+            const dedupeKey = `${doc.label}:${indices[0]}:${raw}`;
+            if (!provenByKey.has(dedupeKey)) {
+              provenByKey.set(dedupeKey, record);
+              if (options.reference) result.references.push(record);
+              else result.proven.push(record);
+            }
+          },
+          expectWord(group, expected, proof, options = {}) {
+            const indices = match.indices?.[group];
+            if (!indices) return;
+            const key = `${doc.label}:${indices[0]}`;
+            if (covered.has(key)) return;
+            covered.add(key);
+            const raw = match[group];
+            const wordValue = WORD_VALUES.get(raw.toLowerCase()) ?? (raw.toLowerCase() === "one" ? "1" : undefined);
+            const value = Number(wordValue);
+            totalTokens += 1;
+            const record = { kind: "number/count", source: doc.label, line: lineForIndex(indices[0]), claim: raw, proof };
+            if (expected === undefined || expected === null || !Number.isFinite(expected)) {
+              result.violations.push({ ...record, message: `no runtime value available for proof ${proof}` });
+              return;
+            }
+            if (value !== expected) {
+              result.violations.push({ ...record, message: `document word ${raw} means ${value}, runtime value is ${expected} (${proof})` });
+              return;
+            }
+            const dedupeKey = `${doc.label}:${indices[0]}:${raw}`;
+            if (!provenByKey.has(dedupeKey)) {
+              provenByKey.set(dedupeKey, record);
+              if (options.reference) result.references.push(record);
+              else result.proven.push(record);
+            }
+          },
+        };
+        rule.handler(match, ctx);
+      }
+    }
+
+    for (const [lineIndex, line] of lines.entries()) {
+      const lineStart = lineStarts[lineIndex];
+      for (const match of line.matchAll(NUMBER_TOKEN)) {
+        if (!isQuantitativeNumber(line, match)) continue;
+        const key = `${doc.label}:${lineStart + match.index}`;
+        if (covered.has(key)) continue;
+        result.violations.push({
+          kind: "number/count",
+          source: doc.label,
+          line: lineIndex + 1,
+          claim: match[1],
+          message: `number ${match[1]} has no value comparison rule`,
+        });
+      }
+      for (const token of wordNumberTokens(line)) {
+        const key = `${doc.label}:${lineStart + token.index}`;
+        if (covered.has(key)) continue;
+        result.violations.push({
+          kind: "number/count",
+          source: doc.label,
+          line: lineIndex + 1,
+          claim: token.word,
+          message: `word number ${token.word} has no value comparison rule`,
+        });
+      }
+    }
+  };
+  for (const doc of docs) processDoc(doc);
+  result.counts.numbers = provenByKey.size;
+  result.counts.numberTokens = totalTokens;
+}
+
+function collectTestTitles(reader) {
+  const files = collectFiles(reader, ["forge/test", "forge/ui/test"], { extensions: /\.test\.tsx?$/i });
+  const titles = new Map();
+  for (const file of files) {
+    const text = reader.read(file);
+    for (const match of text.matchAll(/\btest\(\s*(?:"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`)/g)) {
+      const title = match[1] ?? match[2] ?? match[3];
+      if (!titles.has(title)) titles.set(title, file);
     }
   }
-  return documents;
+  return titles;
 }
 
-function addClaim(claims, claim) {
-  const key = `${claim.source}:${claim.line}:${claim.kind}:${normalizeSpace(claim.claim)}`;
-  if (claims.seen.has(key)) return;
-  claims.seen.add(key);
-  claims.items.push(claim);
+function extractClaimNumbers(text) {
+  const tokens = [];
+  for (const match of text.matchAll(NUMBER_TOKEN)) {
+    const raw = match[1];
+    const before = text.slice(Math.max(0, match.index - 20), match.index);
+    const after = text.slice(match.index + raw.length, match.index + raw.length + 20);
+    if (/^20\d\d$/.test(raw)) continue;
+    if (/(?:candidate|step)\s+$/i.test(before)) continue;
+    if (/^\s*(?:July|June|May|April|March|February|January|August|September|October|November|December|Dec|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov)\b/i.test(after)) continue;
+    if (/[↔]/.test(before.slice(-2) + after.slice(0, 2))) continue;
+    if (/^\s*(?:st|nd|rd|th)\b/i.test(after)) continue;
+    tokens.push({ index: match.index, value: Number(raw.replaceAll(",", "")), raw });
+  }
+  for (const token of wordNumberTokens(text)) {
+    tokens.push({ index: token.index, value: Number(token.value), raw: token.word });
+  }
+  tokens.sort((left, right) => left.index - right.index);
+  return tokens;
 }
 
-export function extractClaims() {
-  const documents = readDocumentSources();
-  const claims = { seen: new Set(), items: [] };
+function keyClaimExpectedNumbers(key, facts, runtime) {
+  const f = facts;
+  const r = runtime;
+  switch (key) {
+    case "baseline":
+      return [f.sample.measurements, f.sample.inScope, f.sample.stillConform, f.sample.nowFail, f.sample.indeterminate, f.sample.requireReview];
+    case "correction":
+      return [
+        f.corrected.stillConform, f.corrected.nowFail, f.corrected.indeterminate, f.corrected.requireReview,
+        f.sample.lotReview["GP-26Q2"], f.corrected.lotReview["GP-26Q2"],
+        f.sample.lotReview["GP-26Q4"], f.corrected.lotReview["GP-26Q4"],
+      ];
+    case "july-preview":
+      return [f.sample.requireReview, f.julyPreview.requireReview, f.julyPreview.stillConform, f.julyPreview.nowFail, f.julyPreview.indeterminate];
+    case "census-totals":
+      return [f.census.exchanges, f.census.categories["Same individual verdicts"], f.census.flaggedChanged, f.census.customersChanged];
+    case "census-categories":
+      return [f.census.flaggedChanged, f.census.differentFlaggedIdsSameCustomers, f.census.differentShippedCustomers, f.census.categories["Same flagged IDs, different verdicts"]];
+    case "lifecycle":
+      return [r.lifecycle.runs, r.lifecycle.runs, r.lifecycle.exchanges, r.lifecycle.accepted, r.lifecycle.refused, r.lifecycle.holders, r.lifecycle.solo];
+    case "recovery":
+      return [r.sequenceCount];
+    case "thermal":
+      return [
+        f.thermal.records, f.thermal.measurements, f.thermal.stillConform, f.thermal.nowFail, f.thermal.requireReview,
+        f.thermal.flaggedByLot["ST-2608"], f.thermal.flaggedByLot["ST-2609"], f.thermal.flaggedByLot["ST-2610"],
+      ];
+    case "thermal-pinned":
+      return [f.thermal.pinnedStillConform];
+    case "release-gate":
+    case "second-person":
+    case "fixture-hold":
+    case "qa-group":
+    case "reinstall":
+    case "walkthrough":
+    case "draft-notice":
+      return [];
+    case "panel-snapshot":
+      return [r.errorSurface.sql, r.errorSurface.jira, r.errorSurface.appJira, r.errorSurface.userJira, r.errorSurface.mapped, r.errorSurface.issueReads, r.errorSurface.firstWaveSize, r.errorSurface.secondWaveSize];
+    case "slow-load":
+      return [r.retries.slowSeconds, r.retries.slowUpTo];
+    case "retries":
+      return [r.retries.errorAttempts, r.retries.errorDelays[0], r.retries.errorDelays[1], r.retries.busyDelays[0], r.retries.busyDelays[1], r.retries.busyDelays[2], r.retries.busyAttempts];
+    case "graph-clue":
+      return [r.graphClueCount, r.graphCap];
+    case "rovo-tools":
+      return [r.actionCount, r.toolCount];
+    case "rovo-questions":
+      return [r.rovoQuestions];
+    case "live-warm-load":
+      return [r.receipts["R7-warm-panel-load"]?.seconds];
+    case "live-first-open":
+      return [r.receipts["R1-first-open-retry"]?.minutes];
+    case "live-step4":
+      return [r.receipts["R2-walkthrough-step4"]?.minutes];
+    default:
+      return null;
+  }
+}
+
+function verifyKeyClaims(reader, facts, runtime, result) {
+  if (!reader.exists(KEY_CLAIMS_PATH)) {
+    result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, message: "key claims table is missing" });
+    return;
+  }
+  const text = reader.read(KEY_CLAIMS_PATH);
+  const titles = collectTestTitles(reader);
+  const rows = [];
+  for (const [index, raw] of text.split(/\r?\n/).entries()) {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("|")) continue;
+    if (/^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(trimmed)) continue;
+    const cells = trimmed.split("|").map((cell) => cell.trim());
+    if (cells.length < 5) continue;
+    const [, key, claim, proof] = cells;
+    if (key === "Key" && claim === "Key claim") continue;
+    rows.push({ line: index + 1, key, claim, proof });
+  }
+  if (rows.length < 18 || rows.length > 30) {
+    result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, message: `expected about 20 rows, found ${rows.length}` });
+  }
+  const seenKeys = new Set();
+  for (const row of rows) {
+    if (seenKeys.has(row.key)) result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "duplicate key" });
+    seenKeys.add(row.key);
+    result.counts.keyClaims += 1;
+    const proofMatch = /^(test|receipt):\s*(.+)$/.exec(row.proof);
+    if (!proofMatch) {
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "proof must name a test title or a receipt id" });
+      continue;
+    }
+    const [, proofKind, proofName] = proofMatch;
+    if (proofKind === "test") {
+      if (!titles.has(proofName)) {
+        result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `named test title not found: ${proofName}` });
+      } else {
+        result.counts.tests += 1;
+      }
+    } else {
+      const receipt = runtime.receipts[proofName];
+      if (!receipt) {
+        result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `receipt id not found: ${proofName}` });
+      } else {
+        result.counts.receipts += 1;
+        if (!/^Measured on staging\b/.test(row.claim)) {
+          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "staging receipt claim must start with Measured on staging" });
+        }
+        if (!row.claim.includes(`candidate ${receipt.candidate}`)) {
+          result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: `staging receipt claim does not name candidate ${receipt.candidate}` });
+        }
+      }
+    }
+    const expected = keyClaimExpectedNumbers(row.key, facts, runtime);
+    if (expected === null) {
+      result.violations.push({ kind: "key-claims", source: KEY_CLAIMS_PATH, line: row.line, claim: row.key, message: "no runtime numeric check is defined for this key" });
+      continue;
+    }
+    const tokens = extractClaimNumbers(row.claim);
+    const values = tokens.map((token) => token.value);
+    if (values.length !== expected.length || values.some((value, index) => value !== expected[index])) {
+      result.violations.push({
+        kind: "key-claims",
+        source: KEY_CLAIMS_PATH,
+        line: row.line,
+        claim: row.key,
+        message: `claim numbers [${values.join(", ")}] do not match runtime values [${expected.join(", ")}]`,
+      });
+    }
+  }
+}
+
+function verifyFilmCopy(reader, facts, runtime, result) {
+  if (!reader.exists("../film-kit/copy.json")) return;
+  const copy = JSON.parse(reader.read("../film-kit/copy.json"));
+  const cues = copy.srt.cues.map((cue) => cue.lines.join(" "));
+  const values = new Map([
+    ["two", 2], ["four", 4], ["eight", 8], ["eleven", 11], ["sixteen", 16],
+    ["forty-nine", 49], ["fifty-two", 52], ["sixty-five", 65],
+  ]);
+  const wordPattern = ["two", "four", "eight", "eleven", "sixteen", "forty-nine", "fifty-two", "sixty-five"]
+    .sort((left, right) => right.length - left.length).join("|");
+  const boundary = String.fromCharCode(92) + "b";
+  const parseWordsOnly = (text) => [...text.matchAll(new RegExp(`${boundary}(?:${wordPattern})${boundary}`, "gi"))]
+    .map((match) => values.get(match[0].toLowerCase()));
+  const parseNumbers = (text) => [...text.matchAll(new RegExp(boundary + "(?:[0-9]+|" + wordPattern + ")" + boundary, "gi"))]
+    .map((match) => (/^\d+$/.test(match[0]) ? Number(match[0]) : values.get(match[0].toLowerCase())));
+  const checks = [];
+  const heroIndex = cues.findIndex((cue) => /measurements are in scope/i.test(cue));
+  if (heroIndex >= 0) checks.push({
+    name: "film hero measurement cue",
+    actual: parseWordsOnly([cues[heroIndex], cues[heroIndex + 1]].join(" ")),
+    expected: [facts.sample.inScope, facts.sample.stillConform, facts.sample.nowFail, facts.sample.indeterminate],
+  });
+  const totals = cues.find((cue) => /Same totals:/i.test(cue));
+  if (totals) checks.push({ name: "film same totals cue", actual: parseWordsOnly(totals), expected: [facts.sample.stillConform, facts.sample.nowFail, facts.sample.indeterminate] });
+  const preview = cues.find((cue) => /review drops from/i.test(cue));
+  if (preview) checks.push({ name: "film July preview cue", actual: parseWordsOnly(preview), expected: [facts.sample.requireReview, facts.julyPreview.requireReview] });
+  const census = cues.find((cue) => /change which shipped customers need review/i.test(cue));
+  if (census) checks.push({ name: "film census cue", actual: parseNumbers(census), expected: [facts.census.customersChanged, facts.census.exchanges] });
+  for (const check of checks) {
+    const ok = check.actual.length === check.expected.length && check.actual.every((value, index) => value === check.expected[index]);
+    if (!ok) {
+      result.violations.push({
+        kind: "film-copy",
+        source: "film-kit/copy.json",
+        claim: check.name,
+        message: `film cue values [${check.actual.join(", ")}] do not match fixtures [${check.expected.join(", ")}]`,
+      });
+    } else {
+      result.proven.push({ kind: "film-copy", source: "film-kit/copy.json", claim: check.name, proof: "facts fixture speech numbers" });
+    }
+  }
+}
+
+const REQUIRED_DISCLAIMERS = [
+  {
+    doc: "docs/release/devpost-draft.md",
+    sentence: "The fictional example makes no claim of measured time or cost savings and is not a regulatory certification.",
+    proof: "required disclaimer in devpost-draft.md",
+  },
+];
+
+const UNSUPPORTED_CLAIM_GUARDS = [
+  {
+    id: "no-automatic-customer-email",
+    pattern: /\bemails?\s+(?:the\s+)?drafted\s+customer\s+notice\b|\bautomatically\s+emails?\b[^.\n]*\bnotice\b|\bsends?\s+(?:the\s+)?(?:drafted\s+)?customer\s+notice\b[^.\n]*\bautomatically\b/i,
+    message: "the documents must not claim that a customer notice is emailed or sent automatically",
+  },
+  {
+    id: "no-any-user-release",
+    pattern: /\b(?:lets?|allows?)\s+any\s+Jira\s+user\s+(?:to\s+)?release\b|\brelease\b[^.\n]{0,60}\bwithout\s+a\s+second[- ]person\s+approval\b/i,
+    message: "the documents must not claim that any Jira user can release without second-person approval",
+  },
+];
+
+function verifyGuards(documents, reader, result) {
+  for (const rule of REQUIRED_DISCLAIMERS) {
+    const doc = documents.find((entry) => entry.label === rule.doc);
+    if (!doc) continue;
+    if (!doc.raw.includes(rule.sentence)) {
+      result.violations.push({ kind: "required-sentence", source: rule.doc, claim: rule.sentence, message: `required sentence is missing: ${rule.proof}` });
+    }
+  }
   for (const doc of documents) {
-    for (const row of doc.rows) {
-      const rawLine = row.text;
-      const line = row.line;
-      if (doc.json) {
-        const text = rawLine.trim();
-        if (!text) continue;
-        const jsonContext = /151 \/ 52 \/ 16/.test(text) ? "swap census" : "";
-        for (const match of text.matchAll(NUMBER_TOKEN)) {
-          if (!isQuantitativeNumber(text, match)) continue;
-          const value = match[1];
-          const evidence = evidenceForNumber(value, text, `${jsonContext} ${row.jsonPath} ${text}`);
-          addClaim(claims, {
-            source: doc.label,
-            line,
-            kind: "number/count",
-            claim: `${value} (${row.jsonPath})`,
-            evidence,
-            status: evidence.length > 0 ? "PROVEN" : "UNPROVEN",
-          });
-        }
-        for (const wordMatch of text.matchAll(/\b(sixteen|forty-nine|eight|eleven)\b/gi)) {
-          if (/\bpoint oh\s+$/i.test(text.slice(0, wordMatch.index))) continue;
-          const value = wordMatch[1].toLowerCase();
-          const numeric = { sixteen: "16", "forty-nine": "49", eight: "8", eleven: "11" }[value];
-          let evidence = [];
-          if (/sixteen to eleven/i.test(text)) {
-            evidence = [anchor("julyPreviewReview")].filter(Boolean);
-          } else if (numeric) {
-            evidence = evidenceForNumber(numeric, text, `${row.jsonPath} ${text}`);
-          }
-          addClaim(claims, {
-            source: doc.label,
-            line,
-            kind: "number/count",
-            claim: `${wordMatch[1]} (${row.jsonPath})`,
-            evidence,
-            status: evidence.length > 0 ? "PROVEN" : "UNPROVEN",
-          });
-        }
-        const sentences = splitSentences(text);
-        for (const sentence of sentences) {
-          if (!looksLikeBehaviourClaim(sentence)) continue;
-          const evidence = sentenceEvidence(sentence, doc.label);
-          addClaim(claims, {
-            source: doc.label,
-            line,
-            kind: "behaviour claim",
-            claim: sentence,
-            evidence,
-            status: evidence.length > 0 ? "PROVEN" : "UNPROVEN",
-          });
-        }
-        continue;
-      }
-      const trimmed = rawLine.trim();
-      if (!trimmed) continue;
-      if (/^#{1,6}\s/.test(trimmed)) continue;
-      if (/^```/.test(trimmed)) continue;
-      if (/^<!--/.test(trimmed) && trimmed.endsWith("-->")) continue;
-      if (/^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(trimmed)) continue;
-      if (/^\[VERIFY LIVE\]/.test(trimmed)) continue;
-      let claimLine = rawLine;
-
-      if (doc.path === "docs/release/readme-proposed-changes.md" && trimmed.startsWith("|")) {
-        const cells = trimmed.split("|").map((cell) => cell.trim());
-        if (cells.length >= 5 && /`README\.md|`scripts\/verify-site\.md/.test(cells[1] ?? "")) {
-          if (/Statement to replace/i.test(cells[2] ?? "")) continue;
-          claimLine = `| ${cells[3] ?? ""} |`;
-        }
-      }
-
-      const blanked = claimLine.replace(/`[^`]*`/g, (match) => " ".repeat(match.length));
-      const boldSpans = [];
-      for (const match of claimLine.matchAll(/\*\*([^*\n]{1,100})\*\*/g)) {
-        const value = match[1].trim();
-        const known = KNOWN_HOST_OR_SERVER_LABELS.get(value);
-        if (!known && /[.!?]$/.test(value)) continue;
-        if (!known && /^(?:Before you start|Pinning note|Best Agents|Best app with Atlassian MCP|Best Teamwork Graph integration|Best Marketplace published app|Not yet supported|gate blocked on the owner enabling Rovo|Do not claim|Draft write-up|Draft write-up if proven live|Sources|Rules|Narration|Clicks|Proof|Label|Actions|Question|Status|Values)\.?$/i.test(value)) continue;
-        const evidenceCandidate = known
-          ? anchorLocations([known])
-          : /^[A-Z]/.test(value) && value.includes("<")
-            ? compositeEvidence(value)
-            : findQuotedEvidence(value);
-        const before = claimLine.slice(Math.max(0, match.index - 45), match.index);
-        const after = claimLine.slice(match.index + value.length + 4, match.index + value.length + 50);
-        const labelLike = /^[A-Z][A-Za-z0-9 /()+<>↔-]{1,70}$/.test(value);
-        const contextLabel = BUTTON_CONTEXT.test(`${before} ${after}`) && labelLike && !/[.!?]$/.test(value);
-        const uiCandidate = findUiEvidence(value);
-        if (!known && uiCandidate.length === 0 && !contextLabel) continue;
-        const resolved = uiCandidate.length > 0
-          ? [...new Set([...uiCandidate, ...evidenceCandidate])].slice(0, 3)
-          : known
-            ? evidenceCandidate
-            : evidenceCandidate;
-        boldSpans.push({ value, kind: "button label", evidence: resolved });
-        addClaim(claims, {
+    if (doc.json) continue;
+    for (const guard of UNSUPPORTED_CLAIM_GUARDS) {
+      const regex = new RegExp(guard.pattern.source, guard.pattern.flags.includes("g") ? guard.pattern.flags : `${guard.pattern.flags}g`);
+      for (const match of doc.raw.matchAll(regex)) {
+        result.violations.push({
+          kind: "unsupported-claim",
           source: doc.label,
-          line,
-          kind: "button label",
-          claim: value,
-          evidence: resolved,
-          status: resolved.length > 0 ? "PROVEN" : "UNPROVEN",
-        });
-      }
-
-      for (const match of claimLine.matchAll(/`([^`\n]+)`/g)) {
-        const value = match[1].trim();
-        const kind = classifyBacktick(value);
-        if (!kind) continue;
-        const resolved = allQuotedEvidence(value);
-        const finalKind = kind === "quoted"
-          ? quoteKind(value, resolved)
-          : "identifier / literal";
-        addClaim(claims, {
-          source: doc.label,
-          line,
-          kind: finalKind,
-          claim: value,
-          evidence: resolved,
-          status: resolved.length > 0 ? "PROVEN" : "UNPROVEN",
-        });
-      }
-
-      for (const match of blanked.matchAll(/"([^"\n]{2,400})"/g)) {
-        const value = match[1].trim();
-        if (!value || /^https?:/.test(value)) continue;
-        if (/^[a-z0-9_.:-]+$/i.test(value) && !/\s/.test(value)) continue;
-        const resolved = allQuotedEvidence(value);
-        const kind = quoteKind(value, resolved);
-        addClaim(claims, {
-          source: doc.label,
-          line,
-          kind,
-          claim: value,
-          evidence: resolved,
-          status: resolved.length > 0 ? "PROVEN" : "UNPROVEN",
-        });
-      }
-      for (const match of blanked.matchAll(/“([^”\n]{2,400})”/g)) {
-        const value = match[1].trim();
-        if (!value) continue;
-        const resolved = allQuotedEvidence(value);
-        const kind = quoteKind(value, resolved);
-        addClaim(claims, {
-          source: doc.label,
-          line,
-          kind,
-          claim: value,
-          evidence: resolved,
-          status: resolved.length > 0 ? "PROVEN" : "UNPROVEN",
-        });
-      }
-
-      for (const match of claimLine.matchAll(NUMBER_TOKEN)) {
-        if (!isQuantitativeNumber(claimLine, match)) continue;
-        const value = match[1];
-        const start = Math.max(0, match.index - 42);
-        const end = Math.min(claimLine.length, match.index + value.length + 42);
-        const context = claimLine.slice(start, end).replace(/\s+/g, " ").trim();
-        const evidence = evidenceForNumber(value, claimLine, context);
-        addClaim(claims, {
-          source: doc.label,
-          line,
-          kind: "number/count",
-          claim: `${value} - ${normalizeSpace(context)}`,
-          evidence,
-          status: evidence.length > 0 ? "PROVEN" : "UNPROVEN",
-        });
-      }
-      for (const wordClaim of wordNumberClaims(claimLine)) {
-        const evidence = evidenceForNumber(wordClaim.value, claimLine, wordClaim.context);
-        addClaim(claims, {
-          source: doc.label,
-          line,
-          kind: "number/count",
-          claim: `${wordClaim.word} - ${normalizeSpace(wordClaim.context).slice(0, 120)}`,
-          evidence,
-          status: evidence.length > 0 ? "PROVEN" : "UNPROVEN",
-        });
-      }
-
-      const sentences = splitSentences(claimLine);
-      for (const sentence of sentences) {
-        if (!looksLikeBehaviourClaim(sentence)) continue;
-        const evidence = sentenceEvidence(sentence, claimLine);
-        addClaim(claims, {
-          source: doc.label,
-          line,
-          kind: "behaviour claim",
-          claim: sentence,
-          evidence,
-          status: evidence.length > 0 ? "PROVEN" : "UNPROVEN",
+          line: doc.raw.slice(0, match.index).split(/\r?\n/).length,
+          claim: match[0].slice(0, 160),
+          message: guard.message,
         });
       }
     }
   }
-  return claims.items;
 }
 
-function mdCell(value) {
-  return String(value).replaceAll("|", "\\|").replace(/\r?\n/g, " ").trim();
+export function findUiEvidence(label, options = {}) {
+  const reader = makeReader(options);
+  const uiIndex = makeSourceIndex(reader, UI_ROOTS);
+  const facts = deriveFixtureFacts(reader);
+  const runtime = deriveRuntimeFacts(reader, facts);
+  const value = normalizeSpace(label.replace(/\*\*/g, ""));
+  const rendered = renderedFromFacts(facts, runtime, value);
+  if (rendered && verifyUiTemplateAnchors(reader, rendered)) return [rendered];
+  const proof = resolveLabel(label, { reader, uiIndex });
+  return proof ? [proof] : [];
 }
 
-export function renderLedger(claims = extractClaims()) {
-  const facts = deriveFixtureFacts();
-  const proven = claims.filter((claim) => claim.status === "PROVEN");
-  const unproven = claims.filter((claim) => claim.status === "UNPROVEN");
-  const counts = {};
-  for (const claim of claims) counts[claim.kind] = (counts[claim.kind] ?? 0) + 1;
-  const lines = [
-    "# Claims to evidence ledger",
-    "",
-    "Generated offline by `node scripts/check-claims.mjs --write` from the five release documents and `../film-kit/copy.json`. Every row was verified against the tree at generation time. Evidence locations are `file:line` in the code, tests, fixtures or recorded validation references.",
-    "",
-    `Claims extracted: ${claims.length} (${Object.entries(counts).map(([kind, count]) => `${count} ${kind}`).join(", ")}). Proven: ${proven.length}. Unproven: ${unproven.length}.`,
-    "",
-    "Fixture-derived figures on this head:",
-    "",
-    `- Mass chain v3: ${facts.sample.measurements} measurements, ${facts.sample.inScope} in scope, ${facts.sample.stillConform} still conforms, ${facts.sample.nowFail} now fails, ${facts.sample.indeterminate} indeterminate, ${facts.sample.requireReview} require review (${facts.sample.lotReview["GP-26Q2"]} in GP-26Q2, ${facts.sample.lotReview["GP-26Q3"]} in GP-26Q3, ${facts.sample.lotReview["GP-26Q4"]} in GP-26Q4).`,
-    `- Corrected export: ${facts.corrected.stillConform} / ${facts.corrected.nowFail} / ${facts.corrected.indeterminate}, ${facts.corrected.requireReview} require review; GP-26Q2 ${facts.corrected.lotReview["GP-26Q2"]}, GP-26Q4 ${facts.corrected.lotReview["GP-26Q4"]}; shipped customers ${facts.corrected.customers.map((name) => name.replace("Fictional Customer ", "")).join(", ")}.`,
-    `- 14 July preview: ${facts.julyPreview.stillConform} / ${facts.julyPreview.nowFail} / ${facts.julyPreview.indeterminate}, ${facts.julyPreview.requireReview} require review.`,
-    `- Swap census: ${facts.census.exchanges} exchanges, ${facts.census.flaggedChanged} change flagged readings, ${facts.census.customersChanged} change shipped customers; ${facts.census.differentFlaggedIdsSameCustomers} + ${facts.census.differentShippedCustomers} = ${facts.census.sum}.`,
-    `- Thermal sample: ${facts.thermal.records} records, ${facts.thermal.measurements} readings; ${facts.thermal.stillConform} still conform, ${facts.thermal.nowFail} now fail, none indeterminate, ${facts.thermal.requireReview} require review (${facts.thermal.flagged.join(", ")}); pinned ${facts.thermal.pinnedReview} require review.`,
-    "",
-    "## Evidence table",
-    "",
-    "| Source | Line | Kind | Claim <!-- submission-truth: quoted --> | Evidence |",
-    "| --- | ---: | --- | --- | --- |",
-  ];
-  for (const claim of proven) {
-    lines.push(
-      `| ${mdCell(claim.source)} | ${claim.line} | ${mdCell(claim.kind)} | ${mdCell(claim.claim)} | ${mdCell(claim.evidence.join("; "))} |`,
-    );
-  }
-  lines.push("", "## UNPROVEN", "");
-  if (unproven.length === 0) {
-    lines.push("No unproven claims.");
-  } else {
-    lines.push("| Source | Line | Kind | Claim <!-- submission-truth: quoted --> | Reason |", "| --- | ---: | --- | --- | --- |");
-    for (const claim of unproven) {
-      lines.push(
-        `| ${mdCell(claim.source)} | ${claim.line} | ${mdCell(claim.kind)} | ${mdCell(claim.claim)} | no code, test, fixture or recorded reference line on this head |`,
-      );
-    }
-  }
-  lines.push("");
-  return { markdown: lines.join("\n"), claims, proven, unproven };
-}
-
-export function verifyLedger(options = {}) {
-  const claims = extractClaims();
-  const rendered = renderLedger(claims);
-  let stale = false;
-  if (!options.checkFile) {
-    const current = existsSync(ledgerPath) ? readFileSync(ledgerPath, "utf8") : "";
-    stale = current !== rendered.markdown;
-  }
-  return { ...rendered, stale };
-}
-
-function main(argv) {
-  if (argv.includes("--help") || argv.includes("-h")) {
-    console.log("Usage: node scripts/check-claims.mjs [--write] [--json]");
-    console.log("Verifies every extracted claim against code, tests and fixtures. --write regenerates docs/release/claims-evidence.md.");
-    return 0;
-  }
-  const result = verifyLedger({ checkFile: argv.includes("--write") });
-  if (argv.includes("--write")) {
-    writeFileSync(ledgerPath, result.markdown);
-    console.log(`Wrote docs/release/claims-evidence.md: ${result.proven.length} proven, ${result.unproven.length} unproven.`);
-    return 0;
-  }
-  if (argv.includes("--json")) {
-    console.log(JSON.stringify({
-      total: result.claims.length,
-      proven: result.proven.length,
-      unproven: result.unproven.map((claim) => ({
-        source: claim.source,
-        line: claim.line,
-        kind: claim.kind,
-        claim: claim.claim,
-      })),
-      stale: result.stale,
-    }, null, 2));
-  } else {
-    for (const claim of result.unproven) {
-      console.log(`${claim.source}:${claim.line}: UNPROVEN [${claim.kind}] ${claim.claim}`);
-    }
-    console.log(`Claims: ${result.claims.length}; proven: ${result.proven.length}; unproven: ${result.unproven.length}; ledger ${result.stale ? "STALE" : "current"}.`);
-  }
-  if (result.unproven.length > 0) return 1;
-  if (result.stale) {
-    console.error("docs/release/claims-evidence.md is stale. Run node scripts/check-claims.mjs --write.");
-    return 1;
-  }
-  return 0;
-}
-
-if (import.meta.url === pathToFileURLSafe(process.argv[1])) {
-  process.exitCode = main(process.argv.slice(2));
+export function verifyAll(options = {}) {
+  const { documents, notices, reader } = parseDocumentSources(options);
+  const facts = deriveFixtureFacts(reader);
+  const runtime = deriveRuntimeFacts(reader, facts);
+  const uiIndex = makeSourceIndex(reader, UI_ROOTS);
+  const productIndex = makeSourceIndex(reader, PRODUCT_ROOTS);
+  const result = {
+    violations: [],
+    proven: [],
+    references: [],
+    notices: [...notices],
+    counts: { numbers: 0, numberTokens: 0, buttonLabels: 0, quotes: 0, identifiers: 0, keyClaims: 0, tests: 0, receipts: 0 },
+    facts,
+    runtime,
+  };
+  const ctx = { reader, uiIndex, productIndex, facts, runtime };
+  const proceduralDocs = documents.filter((doc) => !doc.json);
+  for (const doc of proceduralDocs) extractLabelsAndQuotes(doc, ctx, result);
+  runNumberRules(proceduralDocs, facts, runtime, reader, result);
+  verifyKeyClaims(reader, facts, runtime, result);
+  verifyFilmCopy(reader, facts, runtime, result);
+  verifyGuards(documents, reader, result);
+  result.ok = result.violations.length === 0;
+  return result;
 }
 
 function pathToFileURLSafe(value) {
   if (!value) return "";
   return new URL(`file:///${path.resolve(value).replaceAll("\\", "/")}`).href;
+}
+
+function main(argv) {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    console.log("Usage: node scripts/check-claims.mjs [--json]");
+    console.log("Compares release document numbers with runtime fixtures, checks UI labels and strings against exact literals, and verifies docs/release/key-claims.md. This checker never writes files.");
+    return 0;
+  }
+  if (argv.includes("--write")) {
+    console.error("--write was removed. The checker compares values at run time and never regenerates claims.");
+    return 2;
+  }
+  let result;
+  try {
+    result = verifyAll();
+  } catch (error) {
+    console.error(`Claims check could not run: ${error instanceof Error ? error.message : String(error)}`);
+    return 2;
+  }
+  if (argv.includes("--json")) {
+    console.log(JSON.stringify({
+      ok: result.ok,
+      counts: result.counts,
+      violations: result.violations,
+      notices: result.notices,
+      references: result.references.length,
+    }, null, 2));
+  } else {
+    for (const violation of result.violations) {
+      console.log(`${violation.source}${violation.line ? `:${violation.line}` : ""}: ${violation.kind}: ${violation.claim ?? ""} ${violation.message}`);
+    }
+    for (const notice of result.notices) console.log(`NOTICE: ${notice}`);
+    console.log(`Claims checked: numbers ${result.counts.numbers}/${result.counts.numberTokens}, labels ${result.counts.buttonLabels}, quotes ${result.counts.quotes}, identifiers ${result.counts.identifiers}, key claims ${result.counts.keyClaims} (${result.counts.tests} test titles, ${result.counts.receipts} receipts); violations: ${result.violations.length}.`);
+  }
+  return result.ok ? 0 : 1;
+}
+
+if (import.meta.url === pathToFileURLSafe(process.argv[1])) {
+  process.exitCode = main(process.argv.slice(2));
 }
