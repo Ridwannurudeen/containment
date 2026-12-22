@@ -50,10 +50,22 @@ App version 4.6.0 (commit `0046e49`) was observed on Jira Cloud test sites on 22
 - MCP Inspector, an outside test client, read the same totals and approval state `awaiting` through Atlassian MCP (seen live on the judged build, receipt `L8-mcp-read`).
 - Through Atlassian MCP the same client tried to move the held lot to Done, but Jira refused and the status stayed To Do (seen live on the judged build, receipt `L9-mcp-refusal`).
 
-Earlier versions, not repeated on the judged build:
+The correction story then ran on the same lot, with readings `GP-BAL01-03` and `GP-BAL01-17`, a different pair from the walkthrough:
 
-- App version 4.5.0, on a brand new Jira site with a different account: installed in under a minute, guided setup reached four of four steps Done in about two minutes, and Jira refused Done on the held lot (`S8-new-site-install`, `S9-guided-setup`).
-- App version 4.3.0: the whole correction story ran on 21 Dec 2026. Jira refused the outdated approval, and after a repaired hold and a new approval it accepted **Done**. This used one Jira account and the sample's fictional technician (`S7-stale-story`).
+- **Before approval.** Jira refused **Done** on the held lot with `No current approval covers this lot` (seen live on the judged build, receipt `L10-unapproved-refusal`).
+- **The correction.** After an approval, two corrected readings were imported: totals and the count needing review stayed the same, but Fictional Customer B left review (seen live on the judged build, receipt `L13-correction-import`).
+- **The stale approval.** The lot showed **Approval out of date**, and Jira refused **Done** on the stale approval (seen live on the judged build, receipt `L14-stale-refusal`).
+- **The same attempt through MCP.** Atlassian MCP got the same refusal on the stale approval (seen live on the judged build, receipt `L15-mcp-stale-refusal`).
+- **The two-account rule.** Account A repaired the hold, and the app then disabled its **Approve release** button (seen live on the judged build, receipt `L17-own-hold-block`). Account B approved, which completed the two-account release to **Done** (seen live on the judged build, receipt `L18-two-account-release`).
+- **Draft notice** created a draft and sent nothing (seen live on the judged build, receipt `L19-draft-notice`).
+- Edit lab opened the Lab page and the CSV import tab (seen live on the judged build, receipt `L4-edit-lab`).
+
+Both accounts belong to the developer. This proves the two-account rule, not a review by an independent person. The full guided walkthrough was not run on the judged build.
+
+Earlier versions:
+
+- App version 4.5.0, on a brand new Jira site with a different account: installed in under a minute, guided setup reached four of four steps Done in about two minutes, and Jira refused Done on the held lot (`S8-new-site-install`, `S9-guided-setup`). The install and guided setup have not been repeated on the judged build.
+- App version 4.3.0: on 21 Dec 2026 one Jira account completed the story with the sample's own correction file and its fictional technician (`S7-stale-story`). That one-account route has not been repeated on the judged build.
 
 On staging candidates 16 and 17, the full second-person approval story on the fictional sample (Approve release, after which the lot reads `Held · second-person approval recorded` and a Jira comment is posted), the corrected CSV import (Totals stay 49 / 8 / 8 unchanged; Customer B leaves review; GP-26Q2 flagged 1 to 0; GP-26Q4 7 to 8; the existing approval shows `Requires renewed review`), Jira Done on the stale-approved lot reverted to To Do (refused), and Repair hold, then Approve release, then Done with the status stuck after reload were observed. One Jira user was enough on the sample data. These are staging observations, not judged-build receipts, and are recorded in `docs/release/live-receipts.md`.
 
