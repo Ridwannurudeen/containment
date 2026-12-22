@@ -1266,6 +1266,7 @@ function testGraph(handlers: {
     async cloudId() {
       return "fictional-cloud";
     },
+    async wait() {},
     async query(query, variables = {}) {
       queries.push({ query, variables });
       const id = String(variables.id).split(":issue/")[1];
@@ -1472,6 +1473,7 @@ for (const failure of ["graph", "merged"] as const)
             async cloudId() {
               return "fictional-cloud";
             },
+            async wait() {},
             async query() {
               throw new Error("Fictional graph outage");
             },
@@ -1498,6 +1500,30 @@ for (const failure of ["graph", "merged"] as const)
       failure === "graph" ? 0 : 1,
     );
   });
+
+test("R12 direct Jira links show and can be pinned while a graph query is waiting to be retried", async () => {
+  const app = fixture();
+  let resume = () => {};
+  let attempts = 0;
+  const client = graphClient(app, {
+    async cloudId() {
+      return "fictional-cloud";
+    },
+    async query() {
+      attempts++;
+      throw new Error("Fictional graph outage");
+    },
+    wait: () => new Promise((resolve) => { resume = resolve; }),
+  });
+  const view = render(<App mode="panel" client={client} />);
+  const pin = await view.findByRole("button", { name: `Pin onset to ${app.tag.issueKey}` });
+  assert.equal(attempts, 1, "the retry has not started");
+  assert.equal(pin.hasAttribute("disabled"), false);
+  assert.ok(view.queryByText(/Teamwork Graph/) === null, "nothing is claimed before the graph settles");
+  resume();
+  await waitFor(() => assert.equal(attempts, 2));
+  view.unmount();
+});
 
 test("R12 without the graph capability the Jira links show alone and nothing mentions the graph", async () => {
   const app = fixture();
