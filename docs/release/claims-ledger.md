@@ -34,23 +34,23 @@ Source documents:
 | 36 different flagged IDs, same customers | `Different flagged IDs, same customers, docs/validation/reference/swap-census.md:13`; row count is 36 | Matches |
 | 16 different shipped customers | `Different shipped customers, docs/validation/reference/swap-census.md:14`; row count is 16 | Matches |
 | 52 changing which measurements require review (flagged identities) | 36 + 16 = 52; `151 pairs preserving the verdict totals, docs/validation/swap-experiment.md:3, 36-40`; `forge/test/swap-census.test.ts` test "the swap atlas totals are 151 cross-lot in-scope BAL-01 exchanges, 52 flagged-reading changes and 16 shipped-customer changes" | Matches |
-| 302 lifecycle runs | In tree at commit `a7bbe44`: `forge/test/lifecycle/swap-lifecycle.test.ts`, `docs/validation/swap-lifecycle.md`, `forge/package.json` `test:lifecycle`. Measured on 21 December 2026 with `cd forge && npm run test:lifecycle`: 302 of 302 runs completed, pass 1, fail 0. Totals: 151 preserve, 52 flagged changes, 16 customer changes | Matches |
-| 300 randomized recovery sequences | `SEQUENCE_COUNT, forge/test/recovery-fuzz-seed.ts:13`: `SEQUENCE_COUNT = 300` plus 5 directed variants, so the default run is 305 sequences. The recovery fuzz diagnostic re-measured on 21 December 2026 with `cd forge && npm test`: "recovery fuzz: 305 sequences (38 from empty setup, 262 from a prepared lab, 5 directed claim-insert) across 4 workers, 2248 operations, 510 injected faults". It replaces the earlier recorded 2244 operations. "300 randomized" is accurate; any wording that says 300 sequences in total would undercount the 5 directed sequences | Matches when stated as 300 randomized; total is 305 |
+| 302 lifecycle runs | In tree at commit `a7bbe44`: `forge/test/lifecycle/swap-lifecycle.test.ts`, `docs/validation/swap-lifecycle.md`, `forge/package.json` `test:lifecycle`. Measured on 22 December 2026 with `cd forge && npm run test:lifecycle`: 302 of 302 runs completed, pass 1, fail 0. Totals: 151 preserve, 52 flagged changes, 16 customer changes | Matches |
+| 300 randomized recovery sequences | `SEQUENCE_COUNT, forge/test/recovery-fuzz-seed.ts:13`: `SEQUENCE_COUNT = 300` plus 5 directed variants, so the default run is 305 sequences. The recovery fuzz diagnostic re-measured on 22 December 2026 with `cd forge && npm test`: "recovery fuzz: 305 sequences (38 from empty setup, 262 from a prepared lab, 5 directed claim-insert) across 4 workers, 2248 operations, 505 injected faults". "300 randomized" is accurate; any wording that says 300 sequences in total would undercount the 5 directed sequences | Matches when stated as 300 randomized; total is 305 |
 | 34 judge-style Rovo questions | `forge/test/rovo-eval.test.ts` has 34 `id: "Qnn"` entries; `forge/test/submission-truth.test.ts` test "decision summary, review scope and Rovo evaluation facts match the merged source" asserts 34 | Matches |
 | 195 row-scenario differences, max 0.000088913 mg | `195 row-scenario differences, docs/validation/comparison.md:7, 18-20`; 65 in-scope rows x 3 scenarios = 195; maximum on `GP-DOSE01-05` | Matches |
 | 16 to 11 (54 / 4 / 7) on the 14 July preview | `Preview onset (UTC), docs/numbers.md:26, 35-39`; `forge/test/numbers.test.ts` test "every figure in the table is recomputed from the engine"; `forge/test/submission-truth.test.ts` test "14 July preview and saved onset both lower review from 16 to 11" | Matches |
 | 71 measurements, 65 in scope, 49 / 8 / 8, 16 review | `Measurements | 71, docs/numbers.md:33-39`; `forge/test/numbers.test.ts` test "every figure in the table is recomputed from the engine" | Matches |
 | 22 work items in a fresh mass-v3 sample (18 records and 4 events) | `EV-0714-TAG, shared/sample-lab.ts:285`; `forge/test/service.test.ts` test "R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork Graph finds" | Matches |
 
-### Measured test counts at commit `0599d84`
+### Measured test counts at commit `8c2aeb9`
 
-Measured on 21 December 2026 at commit `0599d84` with the in-repo commands below. `README.md` and `docs/release/evidence.md` record these counts and the runs include the 302-run lifecycle matrix.
+Measured on 22 December 2026 at commit `8c2aeb9` with the in-repo commands below. `README.md` and `docs/release/evidence.md` record these counts and the runs include the 302-run lifecycle matrix.
 
 - `forge`: measured with `cd forge && npm test` after `npm run build`: 2,986 tests in 29 suites, 2,986 pass, 0 fail, 0 skipped. Recovery fuzz diagnostic measured in the same run: 305 sequences (38 from empty setup, 262 from a prepared lab, 5 directed claim-insert) across 4 workers, 2,248 operations, 505 injected faults.
 - `forge`: measured with `cd forge && npm run test:lifecycle`: 302 of 302 lifecycle runs, pass 1, fail 0.
 - `bench-bridge`: measured with `cd bench-bridge && npm test`: 20 tests in 4 suites, 20 pass, 0 fail.
-- `node --test scripts/judge-rehearsal/rehearsal.test.mjs`: measured at commit `0599d84`: 56 tests, 56 pass, 0 fail.
-- `node scripts/check-notice.mjs`: measured at commit `0599d84`: exit 0, 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages, 84 retained texts.
+- `node --test scripts/judge-rehearsal/rehearsal.test.mjs`: measured at commit `8c2aeb9`: 56 tests, 56 pass, 0 fail.
+- `node scripts/check-notice.mjs`: measured at commit `8c2aeb9`: exit 0, 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages, 84 retained texts.
 - `node scripts/check-submission.mjs --publish`: 0 errors and 0 warnings over every document in the repository.
 
 ## 1. docs/release/judge-guide-final.md

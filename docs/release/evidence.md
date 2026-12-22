@@ -35,17 +35,17 @@ Of the 23 BAL-01 readings from the June adjustment, there are 151 eligible cross
 
 ## Recovery fuzz
 
-`forge/test/recovery-fuzz.test.ts` exercises interrupted writes and recovery. The recorded run executed 305 sequences: 300 randomized recovery sequences plus 5 directed claim-insert variants (38 from empty setup, 262 from a prepared lab, 5 directed), across 4 workers, with 2,248 operations and 510 injected faults.
+`forge/test/recovery-fuzz.test.ts` exercises interrupted writes and recovery. The recorded run executed 305 sequences: 300 randomized recovery sequences plus 5 directed claim-insert variants (38 from empty setup, 262 from a prepared lab, 5 directed), across 4 workers, with 2,248 operations and 505 injected faults.
 
 ## Test counts and dates
 
 | Check | Result | Date and source |
 | --- | --- | --- |
-| `forge`: `npm test` | 2,986 tests in 29 suites; 2,986 pass, 0 fail, 0 skipped | Measured on 21 December 2026 with `cd forge && npm run build && npm test`; `docs/release/claims-ledger.md` |
-| `forge`: `npm run test:lifecycle` | 302 of 302 lifecycle runs; pass 1, fail 0 | Measured on 21 December 2026 with `cd forge && npm run test:lifecycle`; `docs/release/claims-ledger.md` |
-| `node --test scripts/judge-rehearsal/rehearsal.test.mjs` | 56 tests; 56 pass, 0 fail | Measured on 21 December 2026 with `node --test scripts/judge-rehearsal/rehearsal.test.mjs`; `docs/release/claims-ledger.md` |
-| `bench-bridge`: `npm test` | 20 tests in 4 suites; 20 pass, 0 fail | Measured on 21 December 2026 with `cd bench-bridge && npm test`; `docs/release/claims-ledger.md` |
-| `node scripts/check-notice.mjs` | exit 0; 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages; 84 retained texts | Measured on 21 December 2026 with `node scripts/check-notice.mjs`; `docs/release/claims-ledger.md` |
+| `forge`: `npm test` | 2,986 tests in 29 suites; 2,986 pass, 0 fail, 0 skipped | Measured on 22 December 2026 with `cd forge && npm run build && npm test`; `docs/release/claims-ledger.md` |
+| `forge`: `npm run test:lifecycle` | 302 of 302 lifecycle runs; pass 1, fail 0 | Measured on 22 December 2026 with `cd forge && npm run test:lifecycle`; `docs/release/claims-ledger.md` |
+| `node --test scripts/judge-rehearsal/rehearsal.test.mjs` | 56 tests; 56 pass, 0 fail | Measured on 22 December 2026 with `node --test scripts/judge-rehearsal/rehearsal.test.mjs`; `docs/release/claims-ledger.md` |
+| `bench-bridge`: `npm test` | 20 tests in 4 suites; 20 pass, 0 fail | Measured on 22 December 2026 with `cd bench-bridge && npm test`; `docs/release/claims-ledger.md` |
+| `node scripts/check-notice.mjs` | exit 0; 143 Forge + 9 bench-bridge runtime entries + 3 browser helper packages; 84 retained texts | Measured on 22 December 2026 with `node scripts/check-notice.mjs`; `docs/release/claims-ledger.md` |
 | `node scripts/check-claims.mjs` | 0 violations | Checks every number, label and quote in the release documents against the source |
 | `node scripts/check-submission.mjs` | 0 errors | Checks the submission documents in draft mode |
 | `node scripts/repin-ledger.mjs --check` | exit 0 | Checks that every claims ledger citation still points at the quoted source |
