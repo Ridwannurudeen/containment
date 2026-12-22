@@ -23,6 +23,8 @@ The following are open until recorded on the judged build and are not claimed as
 - There is no direct link to lab information systems. Data comes in by CSV or JSON.
 - Guided setup needs an editable workflow used only by that space.
 - Imported cases get a Jira review, not the lot release gate.
+- When corrected evidence no longer flags a lot, one person can clear its hold.
+- The review list does not prove that everything else is unaffected.
 - The reference calculator and spreadsheet oracle are my own work too, so agreement with the engine shows internal consistency, not independent validation. No independent review is claimed, and there have been no customer pilots.
 
 ## Reading the evidence
