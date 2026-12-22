@@ -1,6 +1,8 @@
 import { useId } from "react";
+import type { WorkflowProtection } from "../../src/containment.ts";
 import type { LotContext } from "../../src/service.ts";
 import { RELEASE_ESCALATION_LABEL, RELEASE_ESCALATION_SUMMARY, reviewGuidance } from "./escalation.ts";
+import { protectionText } from "./Impact.tsx";
 
 type Source = LotContext["sources"][number];
 
@@ -160,7 +162,12 @@ const STATUS_CLASS: Record<ReleaseStep["status"], string> = {
   "Not checked": "indeterminate",
 };
 
-export function ReleaseBlockers({ lot, released = false }: { lot: LotContext; released?: boolean }) {
+export function ReleaseBlockers({ lot, released = false, protection }: {
+  lot: LotContext;
+  released?: boolean;
+  /** The verified sample check loaded with this view, if there is one. */
+  protection?: WorkflowProtection;
+}) {
   const id = useId();
   const { readiness, steps } = releaseReadiness(lot, released);
   const escalate = released && readiness === "blocked" && lot.sources.some((source) =>
@@ -204,7 +211,9 @@ export function ReleaseBlockers({ lot, released = false }: { lot: LotContext; re
       )}
       <p className="muted">
         {!released && <>Meeting the evidence requirements is not a Jira release. Jira status {lot.status}. </>}
-        This summary does not check whether the Jira workflow enforces the release rule.
+        {protection
+          ? protectionText(protection)
+          : "This summary does not check whether the Jira workflow enforces the release rule."}
       </p>
     </section>
   );

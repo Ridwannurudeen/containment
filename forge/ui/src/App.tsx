@@ -1520,7 +1520,7 @@ export function App({
                 : panel}
               busy={busy}
               guide={guide}
-              readiness={lot && <ReleaseBlockers lot={lot} released={releasedLot} />}
+              readiness={lot && <ReleaseBlockers lot={lot} released={releasedLot} protection={panel?.protection} />}
               onReview={(event) => jumpToSection(event, "containment")}
               investigation={
                 panel.report

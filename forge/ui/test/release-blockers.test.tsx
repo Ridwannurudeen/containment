@@ -216,6 +216,16 @@ test("met evidence requirements are worded apart from a Jira release or verified
   assert.match(content, /Evidence requirements met\./);
   assert.match(content, /Meeting the evidence requirements is not a Jira release\. Jira status In Review\./);
   assert.match(content, /does not check whether the Jira workflow enforces the release rule/);
+  view.rerender(
+    <ReleaseBlockers
+      lot={lot([source("1", "current")], { status: "In Review" })}
+      protection={{ coverageId: "c", releaseStatus: "Done", transitionId: "31", transition: "Done", status: "To Do", checkedAt: "2026-12-22T10:00:00.000Z" }}
+    />,
+  );
+  const verified = view.container.textContent!;
+  assert.match(verified, /Workflow protection was verified in a sample check on 2026-12-22\. Jira refused “Done”/);
+  assert.doesNotMatch(verified, /does not check whether/);
+  assert.match(verified, /Meeting the evidence requirements is not a Jira release\./);
   assert.doesNotMatch(content, /\breleased\b|will allow|ready for release|can be released|[\u2013\u2014]/i);
   assert.ok(view.container.querySelector("[role=status], [aria-live]") === null);
   assert.ok(view.container.querySelector("button") === null);

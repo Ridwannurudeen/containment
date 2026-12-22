@@ -1966,7 +1966,7 @@ test("a shipped lot with no hold is asked about a customer notice, an unshipped 
     view.unmount();
     return { ...shown, gates };
   };
-  const shippedGate = "This flagged lot has already shipped. Decide whether customers need a notice. A hold is still available.";
+  const shippedGate = "Every flagged reading in this lot has already shipped. Decide whether customers need a notice. A hold is still available.";
   const unshippedGate = "This flagged lot has no hold. Release requires a hold and a different person's approval.";
   const shippedLine = "Already shipped: lots GP-26Q2 and GP-26Q3. Decide whether customers need a notice.";
   const unshippedLine = "No hold yet: lot GP-26Q4. Decide whether to hold it and whether customers need a notice.";
@@ -2016,6 +2016,12 @@ test("the shaded correction line says an approval was renewed only when every lo
   const done = await panelData(hero.f);
   assert.equal(done.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!.released, true);
   assert.equal(line(done), `${headline} That approval has since been renewed. ${link}`, "Done");
+
+  // The same approval counting again, because a save was undone exactly, is not a renewal.
+  const undone = structuredClone(done);
+  const { staleApprovals } = undone.containment!.corrections!.at(-1)!;
+  undone.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!.generation = staleApprovals[0].generation;
+  assert.equal(line(undone), `${headline} ${link}`, "the original approval was never renewed");
 
   // Not loaded: the records can be read without the holds.
   assert.equal(

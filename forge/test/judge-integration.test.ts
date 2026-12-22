@@ -117,7 +117,7 @@ const JULY_SCOPE: ReviewScope = {
 const GATE_TEXT: Record<string, string> = {
   // The first unheld lot shown is GP-26Q2, which has shipped.
   "no-hold":
-    "This flagged lot has already shipped. Decide whether customers need a notice. A hold is still available.",
+    "Every flagged reading in this lot has already shipped. Decide whether customers need a notice. A hold is still available.",
   "awaiting-approval": "A different person must approve the hold before release.",
   approved: "Approval applies to this evidence only.",
   stale: "The hold or approval is for older evidence. Renew the hold before release.",

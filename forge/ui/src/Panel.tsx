@@ -105,9 +105,9 @@ const GATE_TEXT: Record<GateStatus, string> = {
   repair: "Repair the hold before release.",
 };
 
-/** A flagged lot whose readings have all shipped: the customer decision comes first. */
+/** A flagged lot whose flagged readings have all shipped: the customer decision comes first. */
 const SHIPPED_GATE_TEXT =
-  "This flagged lot has already shipped. Decide whether customers need a notice. A hold is still available.";
+  "Every flagged reading in this lot has already shipped. Decide whether customers need a notice. A hold is still available.";
 
 /** What the saved evidence requires once the lot is already in a release status. */
 const RELEASED_GATE_TEXT: Record<GateStatus, string> = {
@@ -2052,8 +2052,9 @@ export function Panel({
   const lotDecisions = data.report.lots.map(({ lot }) => ({ lot, state: holdOf(lot), ...gateText(holdOf(lot), lot) }));
   // Every approval the correction left behind belongs to this calibration and is current again.
   const outdated = latestDecision && !latestDecision.renew ? latestCorrection!.staleApprovals : [];
-  const renewedNote = outdated.length > 0 && outdated.every(({ lotId, calibrationId }) =>
-    calibrationId === data.calibrationId && holdOf(lotId)?.gate === "approved")
+  const renewedNote = outdated.length > 0 && outdated.every(({ lotId, calibrationId, generation }) =>
+    calibrationId === data.calibrationId && holdOf(lotId)?.gate === "approved" &&
+      holdOf(lotId)?.generation !== generation)
     ? outdated.length === 1
       ? "That approval has since been renewed."
       : "Those approvals have since been renewed."
