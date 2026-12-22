@@ -105,6 +105,10 @@ const GATE_TEXT: Record<GateStatus, string> = {
   repair: "Repair the hold before release.",
 };
 
+/** A flagged lot whose readings have all shipped: the customer decision comes first. */
+const SHIPPED_GATE_TEXT =
+  "This flagged lot has already shipped. Decide whether customers need a notice. A hold is still available.";
+
 /** What the saved evidence requires once the lot is already in a release status. */
 const RELEASED_GATE_TEXT: Record<GateStatus, string> = {
   clear: GATE_TEXT.clear,
@@ -2026,6 +2030,10 @@ export function Panel({
     latestCorrection && latestCorrection.after.hash === data.report.hash
       ? decisionDelta(latestCorrection, currentEvidence)
       : undefined;
+  /** True when every flagged reading of the lot is recorded as shipped. */
+  const allShipped = (lotId: string) =>
+    data.report!.customers.some(({ lots }) => lots.includes(lotId)) &&
+    !data.report!.held.includes(lotId);
   /** What a lot's hold still needs, in the words its Disposition cell uses. */
   function gateText(state: LotContainmentView | undefined, lotId: string) {
     const released = state?.released === true;
@@ -2044,7 +2052,9 @@ export function Panel({
         ? RELEASE_ESCALATION
         : staleClear
           ? `This source no longer flags the lot. Clear its stale hold from lot ${lotId}.`
-          : (released ? RELEASED_GATE_TEXT : GATE_TEXT)[state.gate]
+          : state.gate === "no-hold" && !released && allShipped(lotId)
+            ? SHIPPED_GATE_TEXT
+            : (released ? RELEASED_GATE_TEXT : GATE_TEXT)[state.gate]
       : undefined;
     return { releasedStale, staleClear, text };
   }
@@ -2061,12 +2071,14 @@ export function Panel({
     : undefined;
   const escalatedLots = lotDecisions.filter(({ releasedStale }) => releasedStale);
   const heldLots = lotDecisions.filter(({ state, releasedStale }) => state?.held && !releasedStale);
-  const openLots = data.containment
+  const unheldLots = data.containment
     ? lotDecisions
         .filter(({ lot, state, releasedStale }) =>
           reportFlagsLot(data.report!, lot) && !state?.held && !releasedStale)
         .map(({ lot }) => lot)
     : [];
+  const openLots = unheldLots.filter((lot) => !allShipped(lot));
+  const shippedLots = unheldLots.filter(allShipped);
   return (
     <>
       <LookBack
@@ -2132,7 +2144,13 @@ export function Panel({
                 whether customers need a notice.
               </p>
             )}
-            {data.containment && !escalatedLots.length && !heldLots.length && !openLots.length && (
+            {shippedLots.length > 0 && (
+              <p>
+                <strong>Already shipped: {shippedLots.length === 1 ? "lot" : "lots"} {list(shippedLots)}.</strong>{" "}
+                Decide whether customers need a notice.
+              </p>
+            )}
+            {data.containment && !escalatedLots.length && !heldLots.length && !unheldLots.length && (
               <p>No lot needs a hold under the saved policy.</p>
             )}
             {onset?.proposal && !onset.pending && (

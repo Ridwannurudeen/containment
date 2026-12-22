@@ -1942,6 +1942,50 @@ async function heldFixture(lotId: string, approve = false) {
   return { f, initial };
 }
 
+test("a shipped lot with no hold is asked about a customer notice, an unshipped one about a hold", async () => {
+  const data = await panelData(heroFixture());
+  const report = data.report!;
+  const { customers, held } = report;
+  const only = (shipped: string[], unshipped: string[]): PanelData => ({
+    ...data,
+    report: {
+      ...report,
+      customers: customers.filter(({ lots }) => lots.some((lot) => shipped.includes(lot))),
+      held: held.filter((lot) => unshipped.includes(lot)),
+    },
+  });
+  const show = (value: PanelData) => {
+    const view = render(<Panel data={value} openIssue={() => {}} />);
+    const shown = {
+      lines: nextLines(view.container),
+      gate: (lotId: string) => gateLine(view.container, lotId),
+      buttons: [...view.container.querySelectorAll('tr[data-lot-id="GP-26Q2"] .actions button')].map((button) => button.textContent),
+    };
+    const gates = Object.fromEntries(["GP-26Q2", "GP-26Q3", "GP-26Q4"].map((lot) => [lot, shown.gate(lot)]));
+    view.unmount();
+    return { ...shown, gates };
+  };
+  const shippedGate = "This flagged lot has already shipped. Decide whether customers need a notice. A hold is still available.";
+  const unshippedGate = "This flagged lot has no hold. Release requires a hold and a different person's approval.";
+  const shippedLine = "Already shipped: lots GP-26Q2 and GP-26Q3. Decide whether customers need a notice.";
+  const unshippedLine = "No hold yet: lot GP-26Q4. Decide whether to hold it and whether customers need a notice.";
+
+  const both = show(data);
+  assert.deepEqual(both.lines, [unshippedLine, shippedLine]);
+  assert.deepEqual(both.gates, { "GP-26Q2": shippedGate, "GP-26Q3": shippedGate, "GP-26Q4": unshippedGate });
+  assert.deepEqual(both.buttons, ["Hold", "Draft notice"]);
+  assert.deepEqual(show(only(["GP-26Q2", "GP-26Q3"], [])).lines, [shippedLine]);
+  assert.deepEqual(show(only([], ["GP-26Q4"])).lines, [unshippedLine]);
+  assert.deepEqual(show(only(["GP-26Q3"], [])).lines, [
+    "Already shipped: lot GP-26Q3. Decide whether customers need a notice.",
+  ]);
+  // Part shipped, part not: the unshipped readings still need a hold decision.
+  assert.deepEqual(show(only(["GP-26Q3"], ["GP-26Q4"])).lines.length, 2);
+  const mixed = show({ ...data, report: { ...report, customers: customers.slice(0, 1), held: ["GP-26Q2"] } });
+  assert.deepEqual(mixed.lines, [unshippedLine.replace("GP-26Q4", "GP-26Q2")]);
+  assert.equal(mixed.gates["GP-26Q2"], unshippedGate);
+});
+
 test("the shaded correction line says an approval was renewed only when every lot it names has a current one", async () => {
   const headline =
     "16 readings still need review. But Fictional Customer B leaves review, Fictional Customer C remains in review and GP-26Q4's approval no longer covers the corrected evidence.";
@@ -2017,7 +2061,10 @@ test("What to do next: a flagged lot in a release status with no hold shows the 
   assert.equal(gateLine(view.container, "GP-26Q2"), RELEASE_ESCALATION);
   const lines = nextLines(view.container);
   assert.equal(lines[0], `No hold recorded: lot GP-26Q2. ${RELEASE_ESCALATION}`);
-  assert.ok(lines.some((line) => /^No hold yet: lots GP-26Q3 and GP-26Q4\./.test(line)), lines.join(" | "));
+  assert.deepEqual(lines.slice(1), [
+    "No hold yet: lot GP-26Q4. Decide whether to hold it and whether customers need a notice.",
+    "Already shipped: lot GP-26Q3. Decide whether customers need a notice.",
+  ]);
 });
 
 test("What to do next: a held lot that is no longer flagged offers clearing its stale hold", async () => {

@@ -14,7 +14,7 @@ import { CaseImport, Glossary, UncertaintyNotes } from "./CaseImport.tsx";
 import type { Client } from "./client.ts";
 import { correctedExport } from "./corrected-export.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
-import { LookBack, number } from "./Panel.tsx";
+import { Detail, LookBack, number } from "./Panel.tsx";
 
 type Kind = "instrument" | "calibration" | "measurement" | "lot";
 type Tab = "lookback" | "edit" | "csv";
@@ -126,7 +126,9 @@ export function Lab({
           which lots and customers need review, and lets you correct the
           records behind them.
         </p>
-        <Glossary />
+        <Detail about="terms used on this page">
+          <Glossary />
+        </Detail>
         {data && (
           <p className="muted">
             {data.lab.instruments.length} instruments ·{" "}

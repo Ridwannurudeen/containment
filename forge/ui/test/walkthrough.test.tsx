@@ -766,7 +766,7 @@ test("lot hero frames expose no Unknown and keep the repair route after withdraw
     assert.ok(rail.querySelector('[data-state="unknown"]') === null, `lot step ${entry.step}, ${entry.approval}`);
     const headline = within(rail).getByText(new RegExp(`^Step ${entry.step} of 7:`)).textContent!;
     if (entry.approval === "stale")
-      assert.ok(headline.endsWith("Then, under its source calibration, choose Repair hold, then Approve release."));
+      assert.ok(headline.endsWith("Then, in lot GP-26Q4's Containment panel, choose Repair hold, then Approve release."));
     assert.equal(states(rail)[4], "check", "Jira refusal never becomes Done");
     assert.deepEqual(app.requests, ["panelSnapshot"]);
     view.unmount();
@@ -781,7 +781,7 @@ test("stale calibration without a draft points onward to Repair hold without cla
   const view = render(<App mode="panel" client={app.client} />);
   const rail = await view.findByRole("region", { name: "Guided walkthrough" });
   const headline = within(rail).getByText(/^Step 5 of 7:/).textContent!;
-  assert.ok(headline.endsWith("Then, under its source calibration, choose Repair hold, then Approve release."));
+  assert.ok(headline.endsWith("Then, in lot GP-26Q4's Containment panel, choose Repair hold, then Approve release."));
   assert.equal(states(rail)[5], "next");
   assert.equal(states(rail)[6], "next");
 });

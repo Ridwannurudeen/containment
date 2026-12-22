@@ -162,10 +162,10 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const corrected: Fact = source?.readingsUnavailable || calibration?.savedOnset || report?.pinnedOnset ? undefined :
     pairCorrection ?? source?.heroCorrectionApplied;
   const approvalAction = held === false
-    ? "Under its source calibration, choose Hold. A second person then chooses Approve release."
+    ? "In lot GP-26Q4's Containment panel, choose Hold. A second person then chooses Approve release."
     : source?.approval === "repair" || gate === "repair" || stale
-      ? "Under its source calibration, choose Repair hold, then Approve release."
-      : "Choose Approve release under the held source calibration.";
+      ? "In lot GP-26Q4's Containment panel, choose Repair hold, then Approve release."
+      : "In lot GP-26Q4's Containment panel, choose Approve release.";
   const checkRelease = "Try the release transition on GP-26Q4 in Jira. Check whether Jira refuses it and whether the lot's status changes.";
   const checkJira = "Return to the failed calibration to check GP-26Q4's Jira status and review Customer B's notice.";
   // Evidence for recovery: readings, the saved onset and saved correction records already in this reply.
@@ -227,7 +227,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
   const noticeStepAction = checkReleaseOutcome
     ? reconcileNotice ? `${noticeReview} ${checkRelease}` :
       `${checkRelease} ${noticeReview}${noticeAction === "withdraw"
-        ? "" : " Then, under its source calibration, choose Repair hold, then Approve release."}`
+        ? "" : " Then, in lot GP-26Q4's Containment panel, choose Repair hold, then Approve release."}`
     : reconcileNotice ? noticeReview :
       released === undefined ? checkJira :
         released && noticeAction !== "withdraw" && approved !== true ? `${noticeReview} ${releasedApprovalAction}` : noticeReview;

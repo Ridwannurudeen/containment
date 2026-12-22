@@ -195,11 +195,11 @@ const IMPORT = "Use Edit lab, CSV import, Load corrected export, Preview import,
 const LAB_IMPORT = "Open CSV import, Load corrected export, Preview import, then Import 2 measurements.";
 const REFUSAL = "Try the release transition on GP-26Q4 in Jira. Check whether Jira refuses it and whether the lot's status changes.";
 const CHECK_JIRA = "Return to the failed calibration to check GP-26Q4's Jira status and review Customer B's notice.";
-const REVIEW_DRAFT = "Review B's draft and any withdrawal in the failed Calibration's Look-back. Then, under its source calibration, choose Repair hold, then Approve release.";
+const REVIEW_DRAFT = "Review B's draft and any withdrawal in the failed Calibration's Look-back. Then, in lot GP-26Q4's Containment panel, choose Repair hold, then Approve release.";
 const WITHDRAW = "In the failed Calibration's Look-back, open B's obsolete draft on GP-26Q2, then choose Withdraw draft.";
 const RELEASE = "Complete the actual Jira release transition, subject to Jira's other workflow rules. Then Preview 14 July: choose the 14 July marker in Linked onset candidates.";
-const APPROVE = "Choose Approve release under the held source calibration.";
-const REPAIR = "Under its source calibration, choose Repair hold, then Approve release.";
+const APPROVE = "In lot GP-26Q4's Containment panel, choose Approve release.";
+const REPAIR = "In lot GP-26Q4's Containment panel, choose Repair hold, then Approve release.";
 const REIMPORT = /Import 2 measurements|Load corrected export, Preview import/;
 
 function run(context: Context, frame: Frame | LabView): Result {
@@ -439,7 +439,7 @@ test("each deviation names what is still possible, the next action and what cann
       expected: ["corrected-before-approval"], action: APPROVE,
       check: ({ recoveries: [recovery] }) => {
         assert.match(recovery.possible, /Checking Jira's release response for GP-26Q4/);
-        assert.match(recovery.next, /^Try the release transition on GP-26Q4 in Jira\. Check whether Jira refuses it and whether the lot's status changes\. Choose Approve release/);
+        assert.match(recovery.next, /^Try the release transition on GP-26Q4 in Jira\. Check whether Jira refuses it and whether the lot's status changes\. In lot GP-26Q4's Containment panel, choose Approve release/);
         assert.match(recovery.next, /use a fresh sample and approve GP-26Q4 before you correct/);
         assert.match(recovery.unknown, /lists none for GP-26Q4/);
       } },
@@ -754,7 +754,7 @@ test("the rendered rail shows each recovery with its headline without new reques
   }[] = [
     { mode: "panel", stored: withRecords(withoutDraft(snapshot("awaiting-approval", true)), hero([])),
       deviations: ["corrected-before-approval", "skipped-notice"],
-      headline: /^Step 6 of 7: Re-hold, approve and release\. Next action: Choose Approve release under the held source calibration\.$/,
+      headline: /^Step 6 of 7: Re-hold, approve and release\. Next action: In lot GP-26Q4's Containment panel, choose Approve release\.$/,
       requests: ["panelSnapshot", "onsetCandidates"] },
     { mode: "panel", stored: lotView(snapshot("stale"), "stale", { onsetNeedsReapproval: true }),
       deviations: ["different-onset"],
@@ -764,7 +764,7 @@ test("the rendered rail shows each recovery with its headline without new reques
       deviations: ["newer-correction"], headline: /^Step 4 of 7: Correct two values\. Next action: Load corrected export is offered only while/,
       requests: ["labSnapshot", "onsetCandidates"] },
     { mode: "panel", stored: snapshot("awaiting-approval"), deviations: [],
-      headline: /^Step 3 of 7: Approve the original hold\. Next action: Choose Approve release under the held source calibration\.$/,
+      headline: /^Step 3 of 7: Approve the original hold\. Next action: In lot GP-26Q4's Containment panel, choose Approve release\.$/,
       requests: ["panelSnapshot", "onsetCandidates"] },
   ];
   for (const entry of cases) {
