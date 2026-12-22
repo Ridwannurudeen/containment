@@ -70,13 +70,13 @@ Observed on app version 4.6.0 (commit `0046e49`) on Jira Cloud test sites on 22 
 - An outside test client, MCP Inspector, read the same totals and approval state through Atlassian MCP (seen live on the judged build, receipt `L8-mcp-read`).
 - The same client then tried to move the held lot to **Done** through Atlassian MCP, and Jira refused with `No current approval covers this lot` (seen live on the judged build, receipt `L9-mcp-refusal`).
 
-The correction story then ran on the same lot, with readings `GP-BAL01-03` and `GP-BAL01-17`, a different pair from the example above:
+The correction story then ran on the same lot with two Jira accounts, A and B, and readings `GP-BAL01-03` and `GP-BAL01-17`, a different pair from the example above:
 
 - **Before approval.** Jira refused **Done** on the held lot with `No current approval covers this lot` (seen live on the judged build, receipt `L10-unapproved-refusal`).
 - **The correction.** After an approval, two corrected readings were imported: totals and the count needing review stayed the same, but Fictional Customer B left review (seen live on the judged build, receipt `L13-correction-import`).
 - **The stale approval.** The lot showed **Approval out of date**, and Jira refused **Done** on the stale approval (seen live on the judged build, receipt `L14-stale-refusal`).
 - **The same attempt through MCP.** Atlassian MCP got the same refusal on the stale approval (seen live on the judged build, receipt `L15-mcp-stale-refusal`).
-- **The two-account rule.** Account A repaired the hold, and the app then disabled its **Approve release** button (seen live on the judged build, receipt `L17-own-hold-block`). Account B approved, which completed the two-account release to **Done** (seen live on the judged build, receipt `L18-two-account-release`).
+- **The second account.** Account A repaired the hold, and the app then disabled its **Approve release** button (seen live on the judged build, receipt `L17-own-hold-block`). Account B approved, which completed the two-account release to **Done** (seen live on the judged build, receipt `L18-two-account-release`).
 - **Draft notice** created a draft and sent nothing (seen live on the judged build, receipt `L19-draft-notice`).
 
 Both accounts belong to me, the developer. This proves the two-account rule, not a review by an independent person.

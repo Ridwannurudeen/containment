@@ -33,13 +33,13 @@ App version 4.6.0 (commit `0046e49`) was observed on Jira Cloud test sites on 22
 - MCP Inspector, an outside test client, read the same totals and approval state `awaiting` through Atlassian MCP (seen live on the judged build, receipt `L8-mcp-read`).
 - Through Atlassian MCP the same client tried to move the held lot to Done, but Jira refused and the status stayed To Do (seen live on the judged build, receipt `L9-mcp-refusal`).
 
-The correction story then ran on the same lot, with readings `GP-BAL01-03` and `GP-BAL01-17`, a different pair from the walkthrough:
+The correction story then ran on the same lot with two Jira accounts, A and B, and readings `GP-BAL01-03` and `GP-BAL01-17`, a different pair from the walkthrough:
 
 - **Before approval.** Jira refused **Done** on the held lot with `No current approval covers this lot` (seen live on the judged build, receipt `L10-unapproved-refusal`).
 - **The correction.** After an approval, two corrected readings were imported: totals and the count needing review stayed the same, but Fictional Customer B left review (seen live on the judged build, receipt `L13-correction-import`).
 - **The stale approval.** The lot showed **Approval out of date**, and Jira refused **Done** on the stale approval (seen live on the judged build, receipt `L14-stale-refusal`).
 - **The same attempt through MCP.** Atlassian MCP got the same refusal on the stale approval (seen live on the judged build, receipt `L15-mcp-stale-refusal`).
-- **The two-account rule.** Account A repaired the hold, and the app then disabled its **Approve release** button (seen live on the judged build, receipt `L17-own-hold-block`). Account B approved, which completed the two-account release to **Done** (seen live on the judged build, receipt `L18-two-account-release`).
+- **The second account.** Account A repaired the hold, and the app then disabled its **Approve release** button (seen live on the judged build, receipt `L17-own-hold-block`). Account B approved, which completed the two-account release to **Done** (seen live on the judged build, receipt `L18-two-account-release`).
 - **Draft notice** created a draft and sent nothing (seen live on the judged build, receipt `L19-draft-notice`).
 - Edit lab opened the Lab page and the CSV import tab (seen live on the judged build, receipt `L4-edit-lab`).
 
