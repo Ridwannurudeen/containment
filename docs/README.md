@@ -12,7 +12,8 @@ For more depth:
 
 - [Detailed walkthrough and reference](release/judge-guide.md)
 - [Evidence in full](release/evidence.md), [key claims](release/key-claims.md) and the [claims ledger](release/claims-ledger.md)
-- [Release gate behavior and limits](release/release-gate-limits.md)
+- [Scope and limits](release/scope-and-limits.md) and [release gate behavior](release/release-gate-limits.md)
+- [Build and test commands](development.md)
 - [Permissions and scopes](release/permissions.md) and [manifest and platform notes](release/manifest-truth.md)
 - [Case file format](case-format.md) and [example cases](validation/industries.md)
 - [Recheck the arithmetic yourself](validation/README.md)

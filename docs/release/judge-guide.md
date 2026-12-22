@@ -62,10 +62,12 @@ The correction story then ran on the same lot with two Jira accounts, A and B, a
 
 Both accounts belong to the developer. This proves the two-account rule, not a review by an independent person. The full guided walkthrough was not run on the judged build.
 
+On a brand new site, one Jira account completed the one-account route with the sample's own correction file, readings `GP-BAL01-03` and `GP-BAL01-20`: Jira refused Done before approval and again after the correction, and accepted it after **Repair hold** and **Approve release** (seen live on the judged build, receipt `L21-one-account-release`). Guided setup had been run on that site earlier, on app version 4.5.0.
+
 Earlier versions:
 
 - App version 4.5.0, on a brand new Jira site with a different account: installed in under a minute, guided setup reached four of four steps Done in about two minutes, and Jira refused Done on the held lot (`S8-new-site-install`, `S9-guided-setup`). The install and guided setup have not been repeated on the judged build.
-- App version 4.3.0: on 21 Dec 2026 one Jira account completed the story with the sample's own correction file and its fictional technician (`S7-stale-story`). That one-account route has not been repeated on the judged build.
+- App version 4.3.0: on 21 Dec 2026 one Jira account completed the same one-account route (`S7-stale-story`).
 
 On staging candidates 16 and 17, the full second-person approval story on the fictional sample (Approve release, after which the lot reads `Held · second-person approval recorded` and a Jira comment is posted), the corrected CSV import (Totals stay 49 / 8 / 8 unchanged; Customer B leaves review; GP-26Q2 flagged 1 to 0; GP-26Q4 7 to 8; the existing approval shows `Requires renewed review`), Jira Done on the stale-approved lot reverted to To Do (refused), and Repair hold, then Approve release, then Done with the status stuck after reload were observed. One Jira user was enough on the sample data. These are staging observations, not judged-build receipts, and are recorded in `docs/release/live-receipts.md`.
 

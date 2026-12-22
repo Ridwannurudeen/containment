@@ -125,7 +125,7 @@ Per step the script records elapsed time, the visible counts (71 measurements fr
 
 During a release attempt the script reads only Jira's own page text: every frame is read in one in-page call that returns nothing for the app's own frames (the notebook, its loading shell and the Configure page) and for frames on another host. Only lines that were not on the page before the click count. Each new line is classified in this order, and a line matching an earlier class is that class:
 
-- `validator-error`: "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval." (`forge/src/index.ts:1411-1417`). The gate hit an internal error, timeout or permission failure. Jira did refuse, but not on the evidence, so it never passes a refusal check.
+- `validator-error`: "The release gate could not verify current evidence. Retry after checking lab setup, permissions and the second-person approval." (`forge/src/index.ts:1614-1618`). The gate hit an internal error, timeout or permission failure. Jira did refuse, but not on the evidence, so it never passes a refusal check.
 - `permission`: Jira permission wording, for example "You do not have permission...", "403 Forbidden", "Access denied".
 - `timeout`: timeout or network wording, for example "timed out", "Gateway Timeout", `net::ERR_...`.
 - `validator-setup-check`: the generic opening "Release requirements are not verified for this lot." followed by " Verification reference <ref>." (`forge/src/containment.ts`). This form comes from the Run guided setup probe on the sample lot, not from proof of the release gate, so it never passes a refusal check.

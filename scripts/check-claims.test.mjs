@@ -179,7 +179,7 @@ test("every review mutation stays red without a write escape", () => {
     ["n5", "docs/validation/swap-experiment.md", "**151 pairs preserving the verdict totals, 52 changing", "**153 pairs preserving the verdict totals, 54 changing", "number/count"],
     ["n15", "docs/release/judge-guide-final.md", "`Look-back: REF-100G`, 71 measurements", "`Look-back: REF-100G`, seventy-two measurements", "number/count"],
     ["n16", "docs/release/judge-guide.md", "## If you see X, do Y", "## If you see X, do something", "guarded-sentence"],
-    ["n16r", "README.md", "it is not a live Jira result.", "it is a live Jira result.", "guarded-sentence"],
+    ["n16r", "docs/release/scope-and-limits.md", "it is not a live Jira result.", "it is a live Jira result.", "guarded-sentence"],
     ["n16e", "docs/release/evidence.md", "it is not a live Jira result.", "it is a live Jira result.", "guarded-sentence"],
     ["n6", "forge/test/containment.test.ts", "  assert.equal(view.approved, true);\n  assert.equal(view.gate, \"approved\");\n  assert.equal(await f.release(), true);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "  assert.ok(view);\n  const approval = JSON.stringify(f.comments.get(f.lot.issueId!));", "key-claims"],
     ["n7", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 35,", "  if (false) assert.deepEqual(w.counts(), {\n    sql: 35,", "key-claims"],
@@ -361,12 +361,12 @@ test("durations stay red, step structure is a notice, and README deny flips stay
   const live = verifyAll();
   assert.ok(live.notices.some((notice) => /step or ordinal structure/.test(notice)), "live docs carry step notices");
 
-  const readme = read("README.md");
+  const scope = read("docs/release/scope-and-limits.md");
   const flipped = verifyAll({
-    overlays: new Map([["README.md", readme.replace("it is not a live Jira result.", "it is a live Jira result.")]]),
+    overlays: new Map([["docs/release/scope-and-limits.md", scope.replace("it is not a live Jira result.", "it is a live Jira result.")]]),
   });
-  assert.equal(flipped.ok, false, "flipped README live-result sentence must be red");
-  assert.ok(flipped.violations.some((violation) => violation.source === "README.md" && violation.kind === "guarded-sentence" && /live Jira result/.test(violation.message)));
+  assert.equal(flipped.ok, false, "flipped scope-and-limits.md live-result sentence must be red");
+  assert.ok(flipped.violations.some((violation) => violation.source === "docs/release/scope-and-limits.md" && violation.kind === "guarded-sentence" && /live Jira result/.test(violation.message)));
 });
 
 test("key-claim tests must run and pass: describe.skip and t.skip are rejected by reporter output", () => {
@@ -514,18 +514,18 @@ test("a seen live on the judged build claim needs a matching live receipt with c
 });
 
 test("no judged-build receipt item appears under Pending live proof", () => {
-  const readme = read("README.md");
-  assert.ok(/^## Pending live proof$/m.test(readme), "README has a Pending live proof section");
-  for (const item of ["Self-test", "Look-back", "Native Rovo agent live answers", "A live Teamwork Graph onset candidate", "Atlassian MCP use", "Edit lab", "The stale approval refusal", "A two-account run", "Draft notice"]) {
+  const scope = read("docs/release/scope-and-limits.md");
+  assert.ok(/^## Pending live proof$/m.test(scope), "scope-and-limits.md has a Pending live proof section");
+  for (const item of ["Self-test", "Look-back", "Native Rovo agent live answers", "A live Teamwork Graph onset candidate", "Atlassian MCP use", "Edit lab", "The stale approval refusal", "A two-account run", "The one-account route", "Draft notice"]) {
     const overlap = verifyAll({
       overlays: new Map([[
-        "README.md",
-        readme.replace(/^## Pending live proof$/m, `## Pending live proof\n\n- ${item} on the judged build remains open.`),
+        "docs/release/scope-and-limits.md",
+        scope.replace(/^## Pending live proof$/m, `## Pending live proof\n\n- ${item} on the judged build remains open.`),
       ]]),
     });
     assert.equal(overlap.ok, false, `${item} both receipted and pending is red`);
     assert.ok(
-      overlap.violations.some((violation) => violation.kind === "live-receipts-overlap" && violation.source === "README.md"),
+      overlap.violations.some((violation) => violation.kind === "live-receipts-overlap" && violation.source === "docs/release/scope-and-limits.md"),
       `${item} pending overlap reports live-receipts-overlap: ${overlap.violations.map((violation) => violation.kind).join(", ")}`,
     );
   }
@@ -586,9 +586,9 @@ test("a live claim is judged by its sentence content, not by a receipt id alone"
 
 test("every Pending live proof item and unbacked item claimed seen live is red", () => {
   const readme = read("README.md");
-  const lines = readme.split(/\r?\n/);
+  const lines = read("docs/release/scope-and-limits.md").split(/\r?\n/);
   const start = lines.findIndex((line) => line === "## Pending live proof");
-  assert.ok(start >= 0, "README has a Pending live proof section");
+  assert.ok(start >= 0, "scope-and-limits.md has a Pending live proof section");
   let end = lines.length;
   for (let index = start + 1; index < lines.length; index += 1) {
     if (/^## /.test(lines[index])) { end = index; break; }
@@ -613,6 +613,7 @@ test("every Pending live proof item and unbacked item claimed seen live is red",
     "MCP enablement was seen live on the judged build (receipt `L5-rovo-answer`), no longer pending.",
     "MCP enablement was seen live on candidate 18.",
     "A two-account run was seen live on the judged build (receipt `L2-self-test`, self-test).",
+    "The one-account route was seen live on the judged build (receipt `L2-self-test`, self-test).",
     "Edit lab was seen live on the judged build (receipt `L2-self-test`, self-test).",
     "Draft notice was seen live on the judged build (receipt `L2-self-test`, self-test).",
     "The stale approval refusal was seen live on the judged build (receipt `L2-self-test`, self-test).",

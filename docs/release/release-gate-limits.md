@@ -1,6 +1,6 @@
 # Release gate: how it works and where it stops
 
-The short version is in the [README](../../README.md). This page gives the full behavior and every known limit.
+The short version is in [Scope and limits](scope-and-limits.md). This page gives the full behavior and every known limit.
 
 ## How the gate decides
 

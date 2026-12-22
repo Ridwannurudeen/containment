@@ -2,7 +2,7 @@
 
 These receipts record what was observed on Jira Cloud test sites, each with the app version it was seen on. The judged build is app version 4.6.0, commit `0046e49`, production candidate 23. Production candidates are numbered in the order they were deployed. Times are West Africa Time. No site name, site ID or account ID is recorded here.
 
-A claim that something was seen live on the judged build must name one of the `L` receipt ids and match a row below that carries candidate, commit, version, environment, date and tester. An observation on an earlier version is not proof on the judged build. Items without a judged-build row stay under Pending live proof in `README.md`.
+A claim that something was seen live on the judged build must name one of the `L` receipt ids and match a row below that carries candidate, commit, version, environment, date and tester. An observation on an earlier version is not proof on the judged build. Items without a judged-build row stay under Pending live proof in `docs/release/scope-and-limits.md`.
 
 ## Judged build, version 4.6.0
 
@@ -26,6 +26,7 @@ A claim that something was seen live on the judged build must name one of the `L
 | L18-two-account-release | two-account-release | candidate 23 | 0046e49 | 4.6.0 | production | 22 Dec 2026 | project test, browser session | From 16:16 to 16:18, Account B, in another browser, approved the lot and moved it to Done. After a reload it was still Done and showed Approved and released. | not timed |
 | L19-draft-notice | draft-notice | candidate 23 | 0046e49 | 4.6.0 | production | 22 Dec 2026 | project test, browser session | At 16:20, Draft notice created a draft for GP-26Q3. Nothing was sent. | not timed |
 | L20-impact-record | impact-record | candidate 23 | 0046e49 | 4.6.0 | production | 22 Dec 2026 | project test, browser session | The Impact assessment record section opened with Print, Download and Attach record. None of the three was used. | not timed |
+| L21-one-account-release | one-account-release | candidate 23 | 0046e49 | 4.6.0 | production | 22 Dec 2026 | project test, browser session | From about 16:39 to 16:59, on the brand new site from S8, one Jira account followed the judge route with the sample's own correction file (readings GP-BAL01-03 and GP-BAL01-20). Jira refused Done with no approval. After Approve release and Import 2 measurements, Jira refused Done because the approval covered earlier evidence. After Repair hold and Approve release (the first click did not register, the second did), Done was accepted and was still Done after a reload. Guided setup had been run there earlier, on app version 4.5.0. | not timed |
 
 MCP Inspector is a test client. These rows do not show an agent acting on its own.
 
