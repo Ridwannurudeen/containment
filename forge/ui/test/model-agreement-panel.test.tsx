@@ -30,7 +30,7 @@ Object.defineProperties(globalThis, {
 const { cleanup, render } = await import("@testing-library/react");
 afterEach(cleanup);
 
-test("the hero Look-back states how the drift models read the results under the consequence headline", () => {
+test("the hero Look-back states how the drift models read the results in the header's detail", () => {
   const hero = SAMPLES["mass-v3"];
   const lab = hero.lab();
   const calibration = sampleRecords(hero).find(
@@ -57,8 +57,7 @@ test("the hero Look-back states how the drift models read the results under the 
       "All three models agree on 51 of 65 results. " +
       "Most onset-sensitive result: GP-BAL01-03 in lot GP-26Q2 (shipped to Fictional Customer B), which fails under Step change, conforms under Gradual and is indeterminate under Unknown timing.",
   );
-  assert.ok(
-    line.previousElementSibling?.classList.contains("consequence"),
-    "the line sits directly under the consequence headline",
-  );
+  const detail = line.closest("details")!;
+  assert.ok(detail.closest("header.failure-heading"), "the line stays in the header");
+  assert.equal(detail.open, false, "the line opens on request");
 });

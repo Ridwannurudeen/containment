@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { decimalSumText } from "../../../shared/decimal.ts";
@@ -33,7 +34,7 @@ import type {
 } from "../../src/containment.ts";
 import { ONSET_REAPPROVAL, isReleaseStatus, type OnsetCalibration } from "../../src/records.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
-import { UncertaintyNotes } from "./CaseImport.tsx";
+import { Glossary, UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
 import { Challenge, challengeApplies } from "./Challenge.tsx";
 import { CorrectionChanges } from "./Reversal.tsx";
@@ -43,7 +44,7 @@ import {
   type CurrentEvidence,
 } from "./DecisionDelta.tsx";
 import { RELEASE_ESCALATION, reportFlagsLot, reviewGuidance } from "./escalation.ts";
-import { consequence, date, modelAgreement, needsReview, number, ONSETS } from "./lookback.ts";
+import { consequence, date, list, modelAgreement, needsReview, number, onsetMeaning, ONSETS } from "./lookback.ts";
 import {
   WhatIf,
   useInvestigation,
@@ -157,6 +158,18 @@ export function correctedValue(
   return low === high ? low : `${low} to ${high}`;
 }
 
+/** Supporting detail for one area, closed until someone asks for it. */
+export function Detail({ about, children }: { about: string; children: ReactNode }) {
+  return (
+    <details className="detail">
+      <summary>
+        Show the detail<span className="muted">: {about}</span>
+      </summary>
+      {children}
+    </details>
+  );
+}
+
 function Chain({ report }: { report: LookBackReport }) {
   const headingId = useId();
   function branch(path: string[]) {
@@ -192,6 +205,7 @@ function Chain({ report }: { report: LookBackReport }) {
   return (
     <section className="chain" aria-labelledby={headingId}>
       <h2 id={headingId}>Traceability chain</h2>
+      <p className="muted">Every instrument that relies on {report.failure.instrumentId}, and how many readings depend on it.</p>
       <ul>{branch([report.failure.instrumentId])}</ul>
     </section>
   );
@@ -824,58 +838,6 @@ export function Arithmetic({
           </dd>
         </div>
       </dl>
-      <p className="formula">
-        Correction = −b; corrected = v − b; U′ = k √((U/k)² + uᵦ²).
-      </p>
-      <table className="model-table">
-        <caption>
-          Engine arithmetic in {row.unit}; expanded coverage uses k ={" "}
-          {format(row.k)}; U′ to 2 significant figures.
-        </caption>
-        <thead>
-          <tr>
-            {["Onset", "Correction −b", "Corrected v − b", "U′", "Coverage interval", "Model verdict"].map((label) => (
-              <th scope="col" key={label}>{label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {MODELS.map((entry) => {
-            const result = row.models[entry];
-            return (
-              <tr
-                key={entry}
-                className={entry === model ? "explored" : undefined}
-              >
-                <th scope="row">
-                  {ONSETS[entry]} ({entry})
-                </th>
-                <td data-label="Correction −b">
-                  {result.arithmetic === "approximate" ? "≈" : ""}
-                  {range([-result.bias[1], -result.bias[0]], String)}
-                </td>
-                <td data-label="Corrected v − b">
-                  {correctedRange(result)}
-                </td>
-                <td data-label="U′">{range(result.U, significant)}</td>
-                <td data-label="Coverage interval">
-                  {range(result.interval, format)}
-                </td>
-                <td data-label="Model verdict" className={result.verdict}>
-                  {result.verdict}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      <p className="muted">
-        Acceptance limits: {acceptanceLower.label} to{" "}
-        {acceptanceUpper.label} {row.unit}. Failure limits:{" "}
-        {failureLower.label} to {failureUpper.label} {row.unit}.
-        Overall verdict also considers the bounded correction and the original
-        release decision.
-      </p>
       <IntervalStrip
         row={row}
         model={model}
@@ -883,6 +845,60 @@ export function Arithmetic({
         format={format}
         correctedRange={correctedRange}
       />
+      <Detail about="the arithmetic behind each verdict">
+        <p className="formula">
+          Correction = −b; corrected = v − b; U′ = k √((U/k)² + uᵦ²).
+        </p>
+        <table className="model-table">
+          <caption>
+            Engine arithmetic in {row.unit}; expanded coverage uses k ={" "}
+            {format(row.k)}; U′ to 2 significant figures.
+          </caption>
+          <thead>
+            <tr>
+              {["Onset", "Correction −b", "Corrected v − b", "U′", "Coverage interval", "Model verdict"].map((label) => (
+                <th scope="col" key={label}>{label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {MODELS.map((entry) => {
+              const result = row.models[entry];
+              return (
+                <tr
+                  key={entry}
+                  className={entry === model ? "explored" : undefined}
+                >
+                  <th scope="row">
+                    {ONSETS[entry]} ({entry})
+                  </th>
+                  <td data-label="Correction −b">
+                    {result.arithmetic === "approximate" ? "≈" : ""}
+                    {range([-result.bias[1], -result.bias[0]], String)}
+                  </td>
+                  <td data-label="Corrected v − b">
+                    {correctedRange(result)}
+                  </td>
+                  <td data-label="U′">{range(result.U, significant)}</td>
+                  <td data-label="Coverage interval">
+                    {range(result.interval, format)}
+                  </td>
+                  <td data-label="Model verdict" className={result.verdict}>
+                    {result.verdict}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <p className="muted">
+          Acceptance limits: {acceptanceLower.label} to{" "}
+          {acceptanceUpper.label} {row.unit}. Failure limits:{" "}
+          {failureLower.label} to {failureUpper.label} {row.unit}.
+          Overall verdict also considers the bounded correction and the original
+          release decision.
+        </p>
+      </Detail>
     </section>
   );
 }
@@ -1066,7 +1082,7 @@ function OnsetProposal({ onset }: { onset: OnsetAction }) {
               : onset.proposal.proposedByYou
                 ? "you"
                 : "another person"}
-            . It is not saved: nothing below uses it until a different person
+            . It is not saved: nothing on this page uses it until a different person
             approves it.
           </p>}
           {onset.proposal.rationale && <p>Reason: {onset.proposal.rationale}</p>}
@@ -1132,7 +1148,11 @@ export function LookBack({
   imported = false,
   onset,
   decision,
-  intro,
+  notice,
+  detail,
+  next,
+  guide,
+  correction,
 }: {
   report: LookBackReport;
   calibrationId?: string;
@@ -1149,8 +1169,16 @@ export function LookBack({
   onset?: OnsetAction;
   /** Saved correction decision summary shown under the consequence line. */
   decision?: Pick<DecisionDeltaSummary, "headline" | "renew" | "escalation">;
-  /** Orientation shown under the consequence headline. */
-  intro?: ReactNode;
+  /** Anything that must be read before the evidence is relied on. */
+  notice?: ReactNode;
+  /** Supporting notes shown in the header's closed detail. */
+  detail?: ReactNode;
+  /** What to do next, beside the consequence headline. */
+  next?: ReactNode;
+  /** The sample's guided walkthrough, after the header. */
+  guide?: ReactNode;
+  /** The saved correction record, after the lots it changed. */
+  correction?: ReactNode;
 }) {
   const group = useId();
   const savedOnset = (
@@ -1195,153 +1223,80 @@ export function LookBack({
     );
     return row ? (row.customer ?? "Customer not recorded") : undefined;
   };
+  const [lead, rest] = consequence(report).split(/(?<=\.) (.*)/s);
   return (
     <>
       <header className="failure-heading">
         <Heading>Look-back: {report.failure.instrumentId}</Heading>
-        <p className="consequence">{consequence(report)}</p>
-        {decision && (
-          <>
-            <p className="decision-headline">
-              {decision.headline}
-              {decision.renew ? ` ${decision.renew}` : ""}{" "}
-              <a href="#correction-record">See what the correction changed</a>
+        <div className="summary">
+          <div>
+            <p className="opener">
+              {report.failure.instrumentId} failed calibration on{" "}
+              {date(report.failure.at)}: it was off by{" "}
+              {format(report.failure.asFound)} {instrument.unit}. Readings that
+              relied on it since its last good check may carry that error.
             </p>
-            {decision.escalation?.map((message) => (
-              <p
-                key={message}
-                className="decision-escalation advisory"
-                role="note"
-                data-state="released-stale"
-              >
-                {message}
-              </p>
-            ))}
-          </>
-        )}
-        <p className="model-agreement">{modelAgreement(report)}</p>
-        {intro}
-        <p>
-          Failed {date(report.failure.at)} · as-found{" "}
-          {format(report.failure.asFound)} ± {format(report.failure.asFoundU)}{" "}
-          {instrument.unit} · k = {report.failure.k ?? 2}
-        </p>
-        <p className="verdict-counts">
-          <span>
-            {lab.measurements.length} measurements, {report.results.length} in scope.
-          </span>
-          <span className="saved-policy">
-            Saved policy, {ONSETS[report.policy]}:
-          </span>
-          {VERDICTS.filter((verdict) => report.counts[verdict] > 0).map(
-            (verdict) => (
-              <span className={classes[verdict]} key={verdict}>
-                <i aria-hidden="true" className={`dot ${classes[verdict]}`} />
-                {report.counts[verdict]} {verdict}
-              </span>
-            ),
-          )}
-        </p>
-      </header>
-      <fieldset className="onset">
-        <legend>Explore onset</legend>
-        {MODELS.map((entry) => (
-          <label key={entry} className={entry === model ? "selected" : ""}>
-            <input
-              type="radio"
-              name={group}
-              value={entry}
-              checked={model === entry}
-              onChange={() => setModel(entry)}
-            />
-            {ONSETS[entry]}{" "}
-            {entry === report.policy && (
-              <span className="policy">Saved policy</span>
+            {notice}
+            <p className="consequence">
+              <strong>{lead}</strong>
+              {rest && ` ${rest}`}
+            </p>
+            {decision && (
+              <>
+                <p className="decision-headline">
+                  {decision.headline}
+                  {decision.renew ? ` ${decision.renew}` : ""}{" "}
+                  <a href="#correction-record">See what the correction changed</a>
+                </p>
+                {decision.escalation?.map((message) => (
+                  <p
+                    key={message}
+                    className="decision-escalation advisory"
+                    role="note"
+                    data-state="released-stale"
+                  >
+                    {message}
+                  </p>
+                ))}
+              </>
             )}
-          </label>
-        ))}
-      </fieldset>
-      <p className="explore-caption" aria-live="polite">
-        Under this assumption alone: {tally("conforms")} conform,{" "}
-        {tally("fails")} fail, {tally("indeterminate")} indeterminate
-      </p>
-      {investigationState.preview && (
-        <p className="preview-label" aria-live="polite">
-          Requiring review: {report.results.filter(needsReview).length}
-          {" to "}{investigationState.preview.report.results.filter(needsReview).length}.{" "}
-          Timeline and arithmetic: preview, not saved. Saved lot decisions
-          remain below.
-        </p>
-      )}
-      <p className="muted">
-        {imported
-          ? "The counts above use the saved policy. Exploring leaves the saved assessment unchanged."
-          : savedOnset
-            ? "Exploring is not saved; the counts above, holds and notices use the saved policy and the saved onset."
-            : "Exploring is not saved; the counts above, holds and notices use the saved policy."}
-      </p>
-      <div className="lookback-grid">
-        <Chain report={report} />
-        <Timeline
-          report={exploredReport}
-          model={model}
-          selectedId={selected?.measurementId ?? ""}
-          onSelect={setSelectedId}
-          candidates={investigationState.context?.onsetCandidates}
-          graph={
-            investigationState.graph === "unavailable" &&
-            (!investigationState.context ||
-              investigationState.refreshing ||
-              investigationState.contextError)
-              ? undefined
-              : investigationState.graph
-          }
-          graphHierarchyUnavailable={
-            investigationState.graphHierarchyUnavailable
-          }
-          graphTwoHopsPartial={investigationState.graphTwoHopsPartial}
-          graphSkipped={investigationState.context?.graphSkipped}
-          pinned={investigationState.preview?.citation}
-          saved={savedOnset}
-          proposed={onset?.proposal}
-          onPropose={
-            onset?.propose && !onset.busy && !onset.pending
-              ? (candidate, rationale) =>
-                  candidate.issueKey === savedOnset?.issueKey &&
-                  candidate.date === savedOnset.date
-                    ? undefined
-                    : onset.propose!(candidate, rationale)
-              : undefined
-          }
-          onPin={
-            investigation && !investigation.busy && !investigationState.refreshing
-              ? (candidate) =>
-                  void investigationState.run(
-                    { pinnedOnset: candidate.date },
-                    candidate,
-                  )
-              : undefined
-          }
-          proposeDisabled={investigationState.refreshing}
-          openIssue={openIssue}
-        />
-      </div>
-      {selected ? (
-        <Arithmetic row={selected} model={model} imported={imported} />
-      ) : (
-        <p>No measurements fall in this look-back window.</p>
-      )}
-      {investigation && (
-        <WhatIf
-          key={`${investigation.issueId}:${investigation.revision}`}
-          state={investigationState}
-          config={investigation}
-          report={report}
-          lab={lab}
-          openIssue={openIssue}
-        />
-      )}
-      <ControlCharts report={report} />
+            <p className="verdict-counts">
+              {VERDICTS.filter((verdict) => report.counts[verdict] > 0).map(
+                (verdict) => (
+                  <span className={classes[verdict]} key={verdict}>
+                    <i aria-hidden="true" className={`dot ${classes[verdict]}`} />
+                    {report.counts[verdict]} {verdict}
+                  </span>
+                ),
+              )}
+              <span className="scope">
+                {lab.measurements.length} measurements, {report.results.length} in scope.
+              </span>
+            </p>
+            <p className="terms">
+              {report.counts.indeterminate > 0 && (
+                <>
+                  <strong>Indeterminate:</strong> too close to the limit to
+                  call.{" "}
+                </>
+              )}
+              <strong>Saved policy, {ONSETS[report.policy]}:</strong> we assume{" "}
+              {onsetMeaning(report.policy, report.pinnedOnset)}.
+            </p>
+          </div>
+          {next}
+        </div>
+        <Detail about="how the drift models compare, uncertainty and terms">
+          <p>
+            Failed {date(report.failure.at)} · as-found{" "}
+            {format(report.failure.asFound)} ± {format(report.failure.asFoundU)}{" "}
+            {instrument.unit} · k = {report.failure.k ?? 2}
+          </p>
+          <p className="model-agreement">{modelAgreement(report)}</p>
+          {detail}
+        </Detail>
+      </header>
+      {guide}
       <section aria-labelledby={lotsHeadingId}>
         <h2 id={lotsHeadingId} tabIndex={disposition ? -1 : undefined}>
           Lots and customers
@@ -1410,7 +1365,7 @@ export function LookBack({
             Onset saved: <time dateTime={savedOnset.date}>{savedOnset.date}</time>, from {savedOnset.issueKey}.
             Proposed by {who(savedOnset.proposedBy)}; approved by{" "}
             {who(savedOnset.approvedBy, true)}. The counts, lots, holds, notices and
-            release gate below use it.
+            release gate on this page use it.
             {savedOnset.rationale && <> Reason: {savedOnset.rationale}</>}
           </p>
           {onset?.restore && !onset.busy && !onset.pending && !onset.proposal?.restore && (
@@ -1423,6 +1378,114 @@ export function LookBack({
         </>
       )}
       {onset?.proposal && <OnsetProposal onset={onset} />}
+      {correction}
+      <section className="explore" aria-labelledby={`${group}-explore`}>
+        <h2 id={`${group}-explore`}>When did the fault begin?</h2>
+        <p>
+          That moment is called the onset. The verdicts depend on it, so try
+          each assumption here.
+        </p>
+        <fieldset className="onset">
+          <legend>Explore onset (when the fault began)</legend>
+          {MODELS.map((entry) => (
+            <label key={entry} className={entry === model ? "selected" : ""}>
+              <input
+                type="radio"
+                name={group}
+                value={entry}
+                checked={model === entry}
+                onChange={() => setModel(entry)}
+              />
+              {ONSETS[entry]}{" "}
+              {entry === report.policy && (
+                <span className="policy">Saved policy</span>
+              )}
+            </label>
+          ))}
+        </fieldset>
+        <p className="explore-caption" aria-live="polite">
+          Under this assumption alone: {tally("conforms")} conform,{" "}
+          {tally("fails")} fail, {tally("indeterminate")} indeterminate
+        </p>
+        <p className="muted">{ONSETS[model]}: {onsetMeaning(model, exploredReport.pinnedOnset)}.</p>
+        {investigationState.preview && (
+          <p className="preview-label" aria-live="polite">
+            Requiring review: {report.results.filter(needsReview).length}
+            {" to "}{investigationState.preview.report.results.filter(needsReview).length}.{" "}
+            Timeline and arithmetic: preview, not saved. Saved lot decisions
+            remain above.
+          </p>
+        )}
+        <p className="muted">
+          {imported
+            ? "The counts above use the saved policy. Exploring leaves the saved assessment unchanged."
+            : savedOnset
+              ? "Exploring is not saved; the counts above, holds and notices use the saved policy and the saved onset."
+              : "Exploring is not saved; the counts above, holds and notices use the saved policy."}
+        </p>
+        <div className="lookback-grid">
+          <Chain report={report} />
+          <Timeline
+            report={exploredReport}
+            model={model}
+            selectedId={selected?.measurementId ?? ""}
+            onSelect={setSelectedId}
+            candidates={investigationState.context?.onsetCandidates}
+            graph={
+              investigationState.graph === "unavailable" &&
+              (!investigationState.context ||
+                investigationState.refreshing ||
+                investigationState.contextError)
+                ? undefined
+                : investigationState.graph
+            }
+            graphHierarchyUnavailable={
+              investigationState.graphHierarchyUnavailable
+            }
+            graphTwoHopsPartial={investigationState.graphTwoHopsPartial}
+            graphSkipped={investigationState.context?.graphSkipped}
+            pinned={investigationState.preview?.citation}
+            saved={savedOnset}
+            proposed={onset?.proposal}
+            onPropose={
+              onset?.propose && !onset.busy && !onset.pending
+                ? (candidate, rationale) =>
+                    candidate.issueKey === savedOnset?.issueKey &&
+                    candidate.date === savedOnset.date
+                      ? undefined
+                      : onset.propose!(candidate, rationale)
+                : undefined
+            }
+            onPin={
+              investigation && !investigation.busy && !investigationState.refreshing
+                ? (candidate) =>
+                    void investigationState.run(
+                      { pinnedOnset: candidate.date },
+                      candidate,
+                    )
+                : undefined
+            }
+            proposeDisabled={investigationState.refreshing}
+            openIssue={openIssue}
+          />
+        </div>
+        {selected ? (
+          <Arithmetic row={selected} model={model} imported={imported} />
+        ) : (
+          <p>No measurements fall in this look-back window.</p>
+        )}
+      </section>
+      {investigation && (
+        <WhatIf
+          key={`${investigation.issueId}:${investigation.revision}`}
+          state={investigationState}
+          config={investigation}
+          report={report}
+          lab={lab}
+          openIssue={openIssue}
+        />
+      )}
+      <ControlCharts report={report} />
       <details className="assumptions">
         <summary>Evidence and assumptions</summary>
         <ul>
@@ -1449,6 +1512,9 @@ export function Panel({
   attachRecord,
   impact,
   onLotAction: rawLotAction,
+  onReview,
+  guide,
+  readiness,
 }: {
   data: PanelData;
   openIssue(key: string): void;
@@ -1475,6 +1541,12 @@ export function Panel({
   };
   /** Hold, approve or clear one source calibration's hold from the lot's own panel. */
   onLotAction?(action: LotAction, calibrationIssueId: string): void;
+  /** Jumps to Lots and customers. */
+  onReview?(event: ReactMouseEvent<HTMLAnchorElement>): void;
+  /** The sample's guided walkthrough, shown after the first answer. */
+  guide?: ReactNode;
+  /** The lot's ordered release checklist, shown after its source actions. */
+  readiness?: ReactNode;
 }) {
   const historyTitle = useId();
   const reasonId = useId();
@@ -1583,6 +1655,7 @@ export function Panel({
   if (data.lotContext) {
     const lot = data.lotContext;
     const source = lot.sources.find((entry) => entry.heldSource);
+    const several = lot.sources.length > 1;
     // Observed from the lot issue's current Jira status, by name or by stored status id.
     const released = isReleaseStatus(data.settings, lot.status, lot.statusId);
     const restricted = lot.revision === undefined ||
@@ -1632,23 +1705,33 @@ export function Panel({
       <>
         <header className="failure-heading">
           <h1>Lot {lot.lotId}</h1>
-          <p className="opener">
-            A lot should be held when an instrument used to measure it later
-            fails calibration, because its readings may carry that error. A
-            person places each hold, and release needs a different person to
-            approve the current evidence for every cause below that still flags
-            the lot.
-          </p>
-          <p className="consequence">
-            Jira status {lot.status}.{" "}
-            {lot.held
-              ? "Hold recorded."
-              : lot.approval === "repair"
-                ? "Jira hold marker needs repair."
-              : lot.releaseBlocked
-                ? "Review required."
-                : "No hold is visible in this view."}
-          </p>
+          <div className="lot-facts">
+            <p className="consequence">
+              Jira status {lot.status}.{" "}
+              {lot.held
+                ? "Hold recorded."
+                : lot.approval === "repair"
+                  ? "Jira hold marker needs repair."
+                : lot.releaseBlocked
+                  ? "Review required."
+                  : "No hold is visible in this view."}
+            </p>
+            {lot.fictionalHolder && (
+              <p>Held by the fictional sample technician.</p>
+            )}
+            {approval && (lot.approval !== "none" || (!lot.releaseBlocked && !lot.held)) && <p>{approval}</p>}
+            {lot.releaseBlocked !== undefined && (
+              <p className="gate">
+                {released
+                  ? lot.releaseBlocked
+                    ? "The current evidence does not have valid approval for every source calibration."
+                    : "The current evidence has valid approval for every source calibration."
+                  : lot.releaseBlocked
+                    ? "Release requirements are outstanding."
+                    : "The current evidence satisfies the release requirements."}
+              </p>
+            )}
+          </div>
           {lot.blocked && (
             <section className="advisory" role="note" data-state="blocked">
               <p>{lot.blocked}</p>
@@ -1667,30 +1750,6 @@ export function Panel({
               </p>
             </section>
           )}
-          {lot.fictionalHolder && (
-            <p>Held by the fictional sample technician.</p>
-          )}
-          {approval && (lot.approval !== "none" || (!lot.releaseBlocked && !lot.held)) && <p>{approval}</p>}
-          {lot.releaseBlocked !== undefined && (
-            <p className="gate">
-              {released
-                ? lot.releaseBlocked
-                  ? "The current evidence does not have valid approval for every source calibration."
-                  : "The current evidence has valid approval for every source calibration."
-                : lot.releaseBlocked
-                  ? "Release requirements are outstanding."
-                  : "The current evidence satisfies the release requirements."}
-            </p>
-          )}
-          {lot.changes.length > 0 && (
-            <ul>
-              {lot.changes.map((change) => (
-                <li key={change}>{change}</li>
-              ))}
-            </ul>
-          )}
-          <p className="muted">{protectionText(data.protection)}</p>
-          {source && lot.sources.length === 1 && <p>Hold source {source.calibrationId}.</p>}
         </header>
         {lot.sources.length === 0 && !lot.releaseBlocked && (
           <p>
@@ -1708,6 +1767,17 @@ export function Panel({
             markerMismatch: entry.markerMismatch === true,
           });
           const sourceEscalates = released && sourceGuidance.escalate;
+          const nextStep = !actionable || lot.blocked || entry.clearable
+            ? undefined
+            : entry.maySign
+              ? "Next: check the readings below, then choose Approve release. You can approve this hold."
+              : entry.approval === "stale" || entry.approval === "repair"
+                ? "Next: someone who can edit this lot chooses Repair hold. A different person then approves."
+                : entry.approval === "current" && lot.releaseBlocked === false
+                  ? released
+                    ? `The lot is in ${lot.status}. This source needs no further action.`
+                    : `Next: move the lot to ${data.settings.releaseStatus} in Jira when it is ready.`
+                  : undefined;
           return (
           <section
             key={entry.issueId}
@@ -1715,36 +1785,95 @@ export function Panel({
             data-source-id={entry.issueId}
             aria-label={`Source calibration ${entry.calibrationId}`}
           >
-            <h2>{entry.calibrationId}</h2>
+            {several && <h2>{entry.calibrationId}</h2>}
+            <div className="source-now">
+              <div>
+                <p className="source-state">
+                  {entry.clearable
+                    ? lot.blocked
+                      ? "This source no longer flags the lot, but its stale hold cannot be cleared while Containment actions on this lot are blocked."
+                      : sourceEscalates
+                        ? "This source no longer flags the lot, but its Jira hold marker differs from the saved hold or the lot is otherwise in release review."
+                        : "This source no longer flags the lot. Clear its stale hold once every other cause that still flags the lot has current approval."
+                    : released && entry.approval === "stale"
+                    ? "Repair the hold on the current evidence, then a different person approves it."
+                    : entry.approval ? {
+                    none: "Place a hold and ask a different person to approve this source.",
+                    awaiting: "A different person needs to approve this source.",
+                    current: "Current approval covers this source.",
+                    stale: "Review this source again. Its hold or approval is for older evidence.",
+                    repair: lot.blocked ? "" : "Repair this source's hold before approval.",
+                    "resume-approval": actionable
+                      ? "Use Approve release to finish."
+                      : "Open this source and use Approve release to finish.",
+                    "approval-interrupted": "The person who started approving this source must finish.",
+                  }[entry.approval] : entry.approvedSource && lot.approval === "current"
+                    ? "Current approval covers this source."
+                    : entry.readings.length
+                      ? "This source requires current hold and approval review before release."
+                      : "No readings require review from this source. Review the recorded hold before release."}
+                </p>
+                {nextStep && <p>{nextStep}</p>}
+                {actionable && entry.signReason && (
+                  <p className="muted gate-reason" id={`${reasonId}-${entry.issueId}`}>
+                    {entry.signReason}
+                  </p>
+                )}
+              </div>
+              {actionable && !lot.blocked && (entry.clearable || entry.hash) && (
+                <div className="actions">
+                  {entry.clearable && !sourceEscalates ? (
+                    <button
+                      type="button"
+                      className="primary"
+                      aria-label={`Clear stale hold from ${entry.calibrationId} on lot ${lot.lotId}`}
+                      aria-disabled={busy}
+                      onClick={() => {
+                        if (!busy) onLotAction!("clearStaleHold", entry.issueId);
+                      }}
+                    >
+                      Clear stale hold
+                    </button>
+                  ) : (
+                    <>
+                      {(!entry.heldSource || entry.approval === "stale" || entry.approval === "repair") && (
+                        <button
+                          type="button"
+                          className="primary"
+                          aria-label={`${entry.heldSource ? "Repair hold" : "Hold"} for ${entry.calibrationId} on lot ${lot.lotId}`}
+                          aria-disabled={busy}
+                          onClick={() => {
+                            if (!busy) onLotAction!("holdLot", entry.issueId);
+                          }}
+                        >
+                          {entry.heldSource ? "Repair hold" : "Hold"}
+                        </button>
+                      )}
+                      {entry.maySign !== undefined && (
+                        <button
+                          type="button"
+                          aria-label={`Approve release for ${entry.calibrationId} on lot ${lot.lotId}`}
+                          className={entry.maySign ? "primary" : undefined}
+                          disabled={!entry.maySign}
+                          aria-disabled={busy || !entry.maySign}
+                          aria-describedby={entry.signReason ? `${reasonId}-${entry.issueId}` : undefined}
+                          onClick={() => {
+                            if (!busy && entry.maySign) onLotAction!("signRelease", entry.issueId);
+                          }}
+                        >
+                          Approve release
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
             {entry.onsetNeedsReapproval && <p role="status">{ONSET_REAPPROVAL}</p>}
+            {!several && <h2>{entry.calibrationId}</h2>}
             <p>{entry.readingsUnavailable
               ? "Saved readings are unavailable in this view."
               : `${entry.readings.length} readings require review under the saved policy, ${ONSETS[data.settings.policy]}.`}</p>
-            <p>
-              {entry.clearable
-                ? lot.blocked
-                  ? "This source no longer flags the lot, but its stale hold cannot be cleared while Containment actions on this lot are blocked."
-                  : sourceEscalates
-                    ? "This source no longer flags the lot, but its Jira hold marker differs from the saved hold or the lot is otherwise in release review."
-                    : "This source no longer flags the lot. Clear its stale hold once every other cause that still flags the lot has current approval."
-                : released && entry.approval === "stale"
-                ? "Repair the hold on the current evidence, then a different person approves it."
-                : entry.approval ? {
-                none: "Place a hold and ask a different person to approve this source.",
-                awaiting: "A different person needs to approve this source.",
-                current: "Current approval covers this source.",
-                stale: "Review this source again. Its hold or approval is for older evidence.",
-                repair: lot.blocked ? "" : "Repair this source's hold before approval.",
-                "resume-approval": actionable
-                  ? "Use Approve release to finish."
-                  : "Open this source and use Approve release to finish.",
-                "approval-interrupted": "The person who started approving this source must finish.",
-              }[entry.approval] : entry.approvedSource && lot.approval === "current"
-                ? "Current approval covers this source."
-                : entry.readings.length
-                  ? "This source requires current hold and approval review before release."
-                  : "No readings require review from this source. Review the recorded hold before release."}
-            </p>
             <button
               type="button"
               className="text-button"
@@ -1753,94 +1882,76 @@ export function Panel({
             >
               Open source calibration {entry.issueKey}
             </button>
-            {actionable && !lot.blocked && (entry.clearable || entry.hash) && (
-              <div className="actions">
-                {entry.clearable && !sourceEscalates ? (
-                  <button
-                    type="button"
-                    aria-label={`Clear stale hold from ${entry.calibrationId} on lot ${lot.lotId}`}
-                    aria-disabled={busy}
-                    onClick={() => {
-                      if (!busy) onLotAction!("clearStaleHold", entry.issueId);
-                    }}
-                  >
-                    Clear stale hold
-                  </button>
-                ) : (
-                  <>
-                    {(!entry.heldSource || entry.approval === "stale" || entry.approval === "repair") && (
-                      <button
-                        type="button"
-                        aria-label={`${entry.heldSource ? "Repair hold" : "Hold"} for ${entry.calibrationId} on lot ${lot.lotId}`}
-                        aria-disabled={busy}
-                        onClick={() => {
-                          if (!busy) onLotAction!("holdLot", entry.issueId);
-                        }}
-                      >
-                        {entry.heldSource ? "Repair hold" : "Hold"}
-                      </button>
-                    )}
-                    {entry.maySign !== undefined && (
-                      <button
-                        type="button"
-                        aria-label={`Approve release for ${entry.calibrationId} on lot ${lot.lotId}`}
-                        disabled={!entry.maySign}
-                        aria-disabled={busy || !entry.maySign}
-                        aria-describedby={entry.signReason ? `${reasonId}-${entry.issueId}` : undefined}
-                        onClick={() => {
-                          if (!busy && entry.maySign) onLotAction!("signRelease", entry.issueId);
-                        }}
-                      >
-                        Approve release
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
-            {actionable && entry.signReason && (
-              <p className="muted gate-reason" id={`${reasonId}-${entry.issueId}`}>
-                {entry.signReason}
-              </p>
-            )}
-            {entry.readings.length > 0 && (
+          </section>
+          );
+        })}
+        {lot.changes.length > 0 && (
+          <div className="lot-changes">
+            <p>What changed since the hold or approval:</p>
+            <ul>
+              {lot.changes.map((change) => (
+                <li key={change}>{change}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {guide}
+        {readiness}
+        {lot.sources.filter(({ readings }) => readings.length > 0).map((entry) => (
+          <section key={entry.issueId} aria-label={`Readings from ${entry.calibrationId}`}>
+            <h2>Readings that need review{several ? `: ${entry.calibrationId}` : ""}</h2>
+            <p className="muted">
+              <strong>Now fails:</strong> outside its limits once corrected.{" "}
+              <strong>Indeterminate:</strong> too close to the limit to call.
+            </p>
+            <table className="lots-table">
+              <thead>
+                <tr>
+                  {["Reading", "Timestamp", "Instrument", "Recorded value", "Saved verdict"].map((label) => (
+                    <th scope="col" key={label}>{label}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {entry.readings.map((row) => (
+                  <tr key={row.measurementId}>
+                    <th scope="row">{row.measurementId}</th>
+                    <td data-label="Timestamp">{date(row.at)}</td>
+                    <td data-label="Instrument">{row.instrumentId}</td>
+                    <td data-label="Recorded value">
+                      {number(row.value)} {row.unit}
+                    </td>
+                    <td
+                      data-label="Saved verdict"
+                      className={classes[row.overall]}
+                    >
+                      {row.overall}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <Detail about="uncertainty notes and terms">
               <UncertaintyNotes
                 report={{ results: entry.readings, policy: data.settings.policy }}
                 instruments={entry.instruments ?? []}
               />
-            )}
-            {entry.readings.length > 0 && (
-              <table className="lots-table">
-                <thead>
-                  <tr>
-                    {["Reading", "Timestamp", "Instrument", "Recorded value", "Saved verdict"].map((label) => (
-                      <th scope="col" key={label}>{label}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {entry.readings.map((row) => (
-                    <tr key={row.measurementId}>
-                      <th scope="row">{row.measurementId}</th>
-                      <td data-label="Timestamp">{date(row.at)}</td>
-                      <td data-label="Instrument">{row.instrumentId}</td>
-                      <td data-label="Recorded value">
-                        {number(row.value)} {row.unit}
-                      </td>
-                      <td
-                        data-label="Saved verdict"
-                        className={classes[row.overall]}
-                      >
-                        {row.overall}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+              <Glossary />
+            </Detail>
           </section>
-          );
-        })}
+        ))}
+        <section aria-label="How this lot is protected">
+          <h2>Why a lot is held</h2>
+          <p className="opener">
+            A lot should be held when an instrument used to measure it later
+            fails calibration, because its readings may carry that error. A
+            person places each hold, and release needs a different person to
+            approve the current evidence for every cause above that still flags
+            the lot.
+          </p>
+          <p className="muted">{protectionText(data.protection)}</p>
+          {source && lot.sources.length === 1 && <p>Hold source {source.calibrationId}.</p>}
+        </section>
         {lot.releaseBlocked !== undefined && (
           <p className="muted">
             {released
@@ -1853,6 +1964,8 @@ export function Panel({
   }
   if (data.onsetRecovery || data.unavailableOnsetIds?.length)
     return (
+      <>
+      {guide}
       <section className="empty">
         <h1>Saved assessment unavailable</h1>
         <p>Review the saved onset on its calibration panel before relying on this assessment.</p>
@@ -1862,10 +1975,12 @@ export function Panel({
             : !busy && <OnsetReason label="Propose restoration" submit={onset.restore} />
         )}
       </section>
+      </>
     );
   if (!data.report)
     return (
       <>
+        {guide}
         <div className="empty">
           <h1>No failed calibration on this item</h1>
           <p>Open a Calibration item marked failed in the configured lab.</p>
@@ -1900,6 +2015,35 @@ export function Panel({
     latestCorrection && latestCorrection.after.hash === data.report.hash
       ? decisionDelta(latestCorrection, currentEvidence)
       : undefined;
+  /** What a lot's hold still needs, in the words its Disposition cell uses. */
+  function gateText(state: LotContainmentView | undefined, lotId: string) {
+    const released = state?.released === true;
+    const guidance = state && reviewGuidance({
+      released,
+      flagged: reportFlagsLot(data.report!, lotId),
+      evidence: state.evidenceStale === true || state.gate === "stale" ? "stale" : "current",
+      signed: state.priorApproval === true,
+      approved: state.approved === true,
+      markerMismatch: state.markerMismatch === true,
+    });
+    const releasedStale = released && guidance?.escalate === true;
+    const staleClear = guidance?.clear === true;
+    const text = state?.gate
+      ? releasedStale
+        ? RELEASE_ESCALATION
+        : staleClear
+          ? `This source no longer flags the lot. Clear its stale hold from lot ${lotId}.`
+          : (released ? RELEASED_GATE_TEXT : GATE_TEXT)[state.gate]
+      : undefined;
+    return { releasedStale, staleClear, text };
+  }
+  const flaggedLots = data.report.lots.filter(({ lot }) => reportFlagsLot(data.report!, lot));
+  const holdOf = (lotId: string) =>
+    data.containment?.holds.find((entry) => entry.lotId === lotId);
+  const heldLots = flaggedLots.filter(({ lot }) => holdOf(lot)?.held);
+  const openLots = data.containment
+    ? flaggedLots.filter(({ lot }) => !holdOf(lot)?.held).map(({ lot }) => lot)
+    : [];
   return (
     <>
       <LookBack
@@ -1913,42 +2057,45 @@ export function Panel({
         investigation={investigation}
         onset={onset}
         decision={latestDecision}
-        intro={
+        notice={data.onsetNeedsReapproval && <p role="status">{ONSET_REAPPROVAL}</p>}
+        detail={
           <>
-            {data.onsetNeedsReapproval && <p role="status">{ONSET_REAPPROVAL}</p>}
-            <p className="opener">
-              This calibration found the instrument out of tolerance, so
-              readings made with it since its last passing calibration may
-              carry that error. Below, each of those readings is recalculated,
-              and every affected lot can be held until a different person
-              approves the current evidence.
-            </p>
             <UncertaintyNotes report={data.report} instruments={data.lab.instruments} />
+            <Glossary />
           </>
         }
+        next={
+          <div className="next-action">
+            <h2>What to do next</h2>
+            {heldLots.map(({ lot }) => (
+              <p key={lot}>
+                <strong>On hold: lot {lot}.</strong> {gateText(holdOf(lot), lot).text}
+              </p>
+            ))}
+            {openLots.length > 0 && (
+              <p>
+                <strong>No hold yet: {openLots.length === 1 ? "lot" : "lots"} {list(openLots)}.</strong>{" "}
+                Decide whether to hold {openLots.length === 1 ? "it" : "them"} and
+                whether customers need a notice.
+              </p>
+            )}
+            <a className="button primary" href="#containment" onClick={onReview}>
+              Review containment
+            </a>
+          </div>
+        }
+        guide={guide}
+        correction={data.containment?.corrections?.length ? (
+          <CorrectionChanges
+            corrections={data.containment.corrections}
+            truncated={data.containment.correctionsTruncated}
+            current={currentEvidence}
+          />
+        ) : null}
         disposition={(lotId) => {
-          const state = data.containment?.holds.find(
-            (entry) => entry.lotId === lotId,
-          );
-          const released = state?.released === true;
-          const guidance = state ? reviewGuidance({
-            released,
-            flagged: reportFlagsLot(data.report!, lotId),
-            evidence: state.evidenceStale === true || state.gate === "stale" ? "stale" : "current",
-            signed: state.priorApproval === true,
-            approved: state.approved === true,
-            markerMismatch: state.markerMismatch === true,
-          }) : undefined;
-          const releasedStale = released && guidance?.escalate === true;
-          const staleClear = guidance?.clear === true;
+          const state = holdOf(lotId);
+          const { releasedStale, staleClear, text } = gateText(state, lotId);
           const lotKey = staleClear && data.lots.find(({ id }) => id === lotId)?.issueKey;
-          const gateText = state?.gate
-            ? releasedStale
-              ? RELEASE_ESCALATION
-              : staleClear
-                ? `This source no longer flags the lot. Clear its stale hold from lot ${lotId}.`
-                : (released ? RELEASED_GATE_TEXT : GATE_TEXT)[state.gate]
-            : undefined;
           const clearedDraft = state?.obsoleteNotice?.mayWithdraw || state?.obsoleteNotice?.resumeRevision ||
             (!state?.noticeIssueId && state?.withdrawals?.length &&
               !data.report!.customers.some((group) => group.lots.includes(lotId)));
@@ -1960,7 +2107,7 @@ export function Panel({
                   data-gate={state.gate}
                   data-state={releasedStale ? "released-stale" : undefined}
                 >
-                  {gateText}
+                  {text}
                 </p>
               )}
               {(releasedStale || staleClear) && (
@@ -2105,13 +2252,6 @@ export function Panel({
           </p>
         }
       />
-      {data.containment?.corrections?.length ? (
-        <CorrectionChanges
-          corrections={data.containment.corrections}
-          truncated={data.containment.correctionsTruncated}
-          current={currentEvidence}
-        />
-      ) : null}
       {looseFeedback}
       {historicalNotices}
       <StoredEvidenceList

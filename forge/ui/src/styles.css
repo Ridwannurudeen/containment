@@ -109,17 +109,29 @@ button:hover {
 button:active {
   background: var(--selected);
 }
-button.primary {
+button.primary,
+a.primary {
   background: var(--ds-background-brand-bold, var(--fallback-link));
   color: var(--ds-text-inverse, var(--fallback-surface));
   border-color: var(--ds-background-brand-bold, var(--fallback-link));
   font-weight: 600;
 }
-button.primary:hover {
+a.button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  border: 1px solid var(--ds-background-brand-bold, var(--fallback-link));
+  border-radius: 3px;
+  padding: 6px 12px;
+  text-decoration: none;
+}
+button.primary:hover,
+a.primary:hover {
   background: var(--ds-background-brand-bold-hovered, var(--fallback-info));
   border-color: var(--ds-background-brand-bold-hovered, var(--fallback-info));
 }
-button.primary:active {
+button.primary:active,
+a.primary:active {
   background: var(--ds-background-brand-bold-pressed, var(--fallback-link));
   border-color: var(--ds-background-brand-bold-pressed, var(--fallback-link));
 }
@@ -212,21 +224,23 @@ footer {
   margin-bottom: 0;
 }
 .walkthrough {
-  margin-block: 0 24px;
-  padding-top: 0;
-  border-top: 0;
+  margin-block: 20px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
 }
 .walkthrough .toolbar {
-  margin-bottom: 12px;
+  margin-bottom: 4px;
 }
 .walkthrough .toolbar p {
   margin: 0;
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.4;
 }
-.walkthrough-action {
-  font-weight: 600;
+.walkthrough .walkthrough-action {
+  max-width: 120ch;
+  margin-bottom: 4px;
 }
 .walkthrough ol {
   display: grid;
@@ -290,23 +304,111 @@ footer {
 .failure-heading p {
   color: var(--muted);
 }
-/* The consequence headline: what the look-back means, before the arithmetic. */
+/* The first answer: what failed, what it means and what to do, side by side. */
+.summary {
+  display: grid;
+  grid-template-columns: minmax(0, 760px) minmax(280px, 380px);
+  gap: 20px 32px;
+  align-items: start;
+}
+.failure-heading .opener,
+.failure-heading .next-action p {
+  color: var(--ink);
+}
 .failure-heading p.consequence {
   color: var(--ink);
   font-size: 16px;
+  line-height: 1.5;
+  margin: 0 0 16px;
+}
+.summary p.consequence strong {
+  display: block;
+  font-size: 24px;
   font-weight: 600;
-  line-height: 1.4;
-  margin: 0 0 8px;
-  padding-inline-start: 12px;
-  border-inline-start: 3px solid var(--warning);
+  line-height: 1.3;
+  margin-bottom: 4px;
 }
 .failure-heading p.decision-headline {
   color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  margin: 0 0 16px;
+  padding: 12px;
+  background: var(--selected);
+  border-radius: 3px;
+}
+.failure-heading a:not(.button) {
+  color: var(--link);
+}
+.next-action {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--sunken);
+}
+.next-action h2 {
+  margin-bottom: 8px;
+}
+.next-action p {
+  margin-bottom: 12px;
+}
+.detail {
+  margin-block: 8px 16px;
+}
+.detail > summary {
+  color: var(--link);
+}
+/* A lot's first line: its state in plain words, with the action beside it. */
+.lot-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.lot-facts p,
+.failure-heading .lot-facts p.consequence {
+  font-size: 14px;
+  margin: 0;
+}
+.failure-heading .lot-facts p.consequence {
+  font-weight: 600;
+}
+.lot-changes {
+  margin-top: 16px;
+}
+.lot-changes p {
+  margin: 0;
+  font-weight: 600;
+}
+.lot-changes ul {
+  margin: 4px 0 0;
+  padding-inline-start: 20px;
+}
+.source-now {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
+  gap: 12px 32px;
+  justify-content: start;
+  align-items: center;
+  margin-bottom: 20px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--sunken);
+}
+.source-now p {
+  margin: 4px 0 0;
+}
+.source-now .source-state {
+  font-size: 18px;
   font-weight: 600;
   line-height: 1.4;
-  margin: 0 0 8px;
-  padding-inline-start: 12px;
-  border-inline-start: 3px solid var(--focus);
+  margin: 0;
+}
+.failure-heading + section:not(.walkthrough) {
+  margin-top: 16px;
+  padding-top: 0;
+  border-top: 0;
 }
 .problem:focus-visible {
   outline: 2px solid var(--focus);
@@ -509,7 +611,21 @@ section.tabpanel {
 .verdict-counts {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
+  align-items: center;
+  gap: 4px 20px;
+  font-size: 18px;
+  font-weight: 600;
+}
+.failure-heading p.verdict-counts {
+  margin-bottom: 8px;
+}
+.verdict-counts .scope {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 400;
+}
+.failure-heading .terms {
+  margin-bottom: 8px;
 }
 .verdict-counts > span {
   display: inline-flex;
@@ -560,6 +676,7 @@ td {
   vertical-align: top;
 }
 thead th {
+  overflow-wrap: normal;
   font-weight: 500;
   color: var(--muted);
   font-size: 13px;
@@ -912,6 +1029,9 @@ footer {
   background: var(--ds-background-brand-bold, var(--fallback-link));
 }
 @media (max-width: 820px) {
+  .summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .lookback-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
@@ -1041,6 +1161,9 @@ footer {
   }
 }
 @media (max-width: 480px) {
+  .source-now {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .whatif-drawer {
     padding: 12px;
   }
@@ -1052,6 +1175,7 @@ footer {
     align-items: flex-start;
   }
   .journey a,
+  a.button,
   button,
   .onset label,
   input,
@@ -1784,11 +1908,8 @@ footer {
 .advisory p {
   margin: 0 0 4px;
 }
-.advisory[data-readiness] > p:first-child {
-  margin: 0 0 12px;
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.4;
+.advisory[data-readiness] > h2 {
+  margin: 0 0 8px;
 }
 .readability-note {
   max-width: 760px;

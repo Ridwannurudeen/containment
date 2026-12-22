@@ -104,7 +104,7 @@ test("the built initial lookback chunk leaves Lab and Amendment code to a deferr
 test("the Suspense fallback shows a status with the existing loading copy before the Lab chunk loads", () => {
   const view = render(<App mode="lab" client={pendingClient()} />);
   const status = view.getByRole("status");
-  assert.equal(status.textContent, "Loading lab…");
+  assert.equal(status.textContent, "Reading the instruments, calibrations and measurements…");
   assert.ok(
     view.queryByRole("heading", { name: "Lab" }) === null,
     "the Lab route waits for its chunk instead of rendering synchronously",
@@ -114,7 +114,7 @@ test("the Suspense fallback shows a status with the existing loading copy before
 test("the Lab route renders after its chunk loads", async () => {
   const view = render(<App mode="lab" client={pendingClient()} />);
   assert.ok(await view.findByRole("heading", { name: "Lab", level: 1 }));
-  assert.equal(view.getByRole("status").textContent, "Loading lab…");
+  assert.equal(view.getByRole("status").textContent, "Reading the instruments, calibrations and measurements…");
 });
 
 test("the Lab chunk boundary shows an alert and asks for a rebuild on Retry", async () => {

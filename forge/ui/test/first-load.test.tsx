@@ -447,9 +447,9 @@ test("the slow-load line appears after 8 s with no data and disappears when data
   const view = render(<App mode="panel" client={client} />);
   try {
     await flush();
-    assert.equal(view.getByRole("status").textContent, "Loading Look-back…");
+    assert.equal(view.getByRole("status").textContent, "Reading the calibration, lots and approvals…");
     await advance(t, 7999);
-    assert.equal(view.getByRole("status").textContent, "Loading Look-back…");
+    assert.equal(view.getByRole("status").textContent, "Reading the calibration, lots and approvals…");
     await advance(t, 1);
     assert.equal(view.getByRole("status").textContent, SLOW_SENTENCE);
     assert.ok(view.queryByRole("alert") === null);

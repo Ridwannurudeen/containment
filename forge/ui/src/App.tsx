@@ -36,7 +36,6 @@ import { PlatformReplyError, PLATFORM_WRITE_ERROR } from "./platform-reply.ts";
 import { lotApprovalUnknown, ReleaseBlockers } from "./ReleaseBlockers.tsx";
 import { theme } from "./theme.ts";
 import { Walkthrough } from "./Walkthrough.tsx";
-import { walkthroughState } from "./walkthrough-state.ts";
 
 const OUTCOME_ORDER = [
   "still conforms",
@@ -288,11 +287,11 @@ export function App({
   const loadMessage =
     mode === "panel"
       ? data
-        ? "Refreshing Look-back…"
-        : "Loading Look-back…"
+        ? "Reading the latest calibration, lots and approvals…"
+        : "Reading the calibration, lots and approvals…"
       : data
         ? "Updating lab…"
-        : "Loading lab…";
+        : "Reading the instruments, calibrations and measurements…";
   const currentNavigation = lotNavigationRequest.current === undefined ||
     lotNavigationRequest.current === requestId.current;
   const navigationProblem = currentNavigation ? navigationError : undefined;
@@ -1347,11 +1346,16 @@ export function App({
       }
     : undefined;
 
+  const guide = (
+    <Walkthrough data={data} busy={busy} mode={mode} available={!busy && !error && !containment.unresolved &&
+      !unconfirmedOnset && !reconcilingMeasurements} />
+  );
+
   return (
     <main className="notebook" style={theme}>
       <header className="journey">
         <div className="toolbar">
-          <span>{mode === "panel" ? "Computed evidence" : "Lab notebook"}</span>
+          <span>{mode === "panel" ? "Containment" : "Lab notebook"}</span>
           <nav className="actions" aria-label="Investigation">
             {mode === "panel" && (
               <button
@@ -1364,12 +1368,6 @@ export function App({
             )}
             {panel?.report && (
               <>
-                <a
-                  href="#containment"
-                  onClick={(event) => jumpToSection(event, "containment")}
-                >
-                  Review containment
-                </a>
                 <a
                   href="#impact-record"
                   onClick={(event) => jumpToSection(event, "impact-record")}
@@ -1397,16 +1395,12 @@ export function App({
         ) && (
           <p>{THERMAL_SAMPLE_NAME}</p>
         )}
-        {data && (
+        {data && !lot && (!panel?.report || panel.containment?.corrections?.length) && (
           <p>
             {panel?.report
-              ? panel.containment?.corrections?.length
-                ? panel.containment.corrections.at(-1)?.after.hash === panel.report.hash
-                  ? "A correction is saved for this evidence. See What the correction changed below."
-                  : "A correction is saved for earlier evidence. See What the correction changed below."
-                : walkthroughState(panel, "panel")?.recoveries.some(({ deviation }) => deviation === "different-onset")
-                  ? "Holds, notices and approvals are in Lots and customers below. Follow the saved-onset guidance above."
-                  : "Holds, notices and approvals are in Lots and customers below. Follow the current step above."
+              ? panel.containment?.corrections?.at(-1)?.after.hash === panel.report.hash
+                ? "A correction is saved for this evidence. See What the correction changed below."
+                : "A correction is saved for earlier evidence. See What the correction changed below."
               : mode === "panel"
                 ? "Open Lab to find the failed calibration. On a fresh install, create the sample in Lab settings."
                 : data.lab.instruments.length === 0
@@ -1418,8 +1412,7 @@ export function App({
         )}
       </header>
       <Suspense fallback={<LabLoading message={loadMessage} />}>
-        <Walkthrough data={data} busy={busy} mode={mode} available={!busy && !error && !containment.unresolved &&
-          !unconfirmedOnset && !reconcilingMeasurements} />
+        {!panel && guide}
         <div
           className="notebook-feedback"
           data-floating={Boolean(opening || pendingAction || (loading && data))}
@@ -1520,13 +1513,15 @@ export function App({
           aria-busy={(busy && (mode === "panel" || Boolean(data))) || reconcilingMeasurements}
           onKeyDown={dismissDisclosure}
         >
-          {lot && <ReleaseBlockers lot={lot} released={releasedLot} />}
           {panel ? (
             <Panel
               data={releasedLot && lot && lotApprovalUnknown(lot)
                 ? { ...panel, lotContext: { ...lot, releaseBlocked: undefined } }
                 : panel}
               busy={busy}
+              guide={guide}
+              readiness={lot && <ReleaseBlockers lot={lot} released={releasedLot} />}
+              onReview={(event) => jumpToSection(event, "containment")}
               investigation={
                 panel.report
                   ? {
@@ -1619,7 +1614,7 @@ export function App({
           )}
         </div>
       </Suspense>
-      <footer>Computed evidence; disposition by a qualified person.</footer>
+      <footer>Calculated from the saved records. A qualified person decides what happens to each lot.</footer>
     </main>
   );
 }

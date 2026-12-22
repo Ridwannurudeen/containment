@@ -417,21 +417,19 @@ async function panelData(f: Fixture): Promise<PanelData> {
   return { ...panel, containment: view };
 }
 
-/** The App lot view: ReleaseBlockers beside the Panel, with App's unknown-approval masking. */
+/** The App lot view: ReleaseBlockers inside the Panel, with App's unknown-approval masking. */
 function AppLot({ data }: { data: PanelData }) {
   const lot = data.lotContext!;
   const released = isReleaseStatus(data.settings, lot.status, lot.statusId);
   return (
-    <>
-      <ReleaseBlockers lot={lot} released={released} />
-      <Panel
-        data={released && lotApprovalUnknown(lot)
-          ? { ...data, lotContext: { ...lot, releaseBlocked: undefined } }
-          : data}
-        openIssue={() => {}}
-        onLotAction={() => {}}
-      />
-    </>
+    <Panel
+      data={released && lotApprovalUnknown(lot)
+        ? { ...data, lotContext: { ...lot, releaseBlocked: undefined } }
+        : data}
+      openIssue={() => {}}
+      onLotAction={() => {}}
+      readiness={<ReleaseBlockers lot={lot} released={released} />}
+    />
   );
 }
 
@@ -764,6 +762,15 @@ test("the panel repeats the latest saved correction headline under the consequen
     decision.compareDocumentPosition(agreement) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
     "the model agreement line stays under the decision headline",
   );
+  // The outdated approval is stated beside the next action, never behind a disclosure.
+  const next = heading.querySelector(".next-action")!;
+  assert.match(
+    next.textContent!,
+    /On hold: lot GP-26Q4\. The hold or approval is for older evidence\. Renew the hold before release\./,
+  );
+  const safety = [decision, next, ...view.container.querySelectorAll(".gate, .gate-reason")];
+  assert.ok(view.container.querySelectorAll(".gate").length > 0);
+  for (const line of safety) assert.ok(line.closest("details") === null, line.textContent!);
   const link = decision.querySelector("a")!;
   assert.equal(link.getAttribute("href"), "#correction-record");
   assert.equal(link.textContent, "See what the correction changed");

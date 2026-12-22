@@ -107,7 +107,7 @@ export const selectors = {
     lotConsequence: { css: "header.failure-heading p.consequence" }, // Panel.tsx:1512-1521 ("Jira status X.")
     lotGate: { css: "header.failure-heading p.gate" }, // Panel.tsx:1526-1531
     lotSources: { css: "section[aria-label^='Source calibration ']" }, // Panel.tsx:1550-1555
-    sourceText: { css: "section[aria-label^='Source calibration '] > p" }, // Panel.tsx:1558-1579
+    sourceText: { css: "section[aria-label^='Source calibration '] p" }, // Panel.tsx:1558-1579
     sourceRepairHoldButton: { role: "button", name: /^Repair hold for .+ on lot GP-26Q4$/ }, // Panel.tsx:1606 (aria-label)
     sourceHoldButton: { role: "button", name: /^Hold for .+ on lot GP-26Q4$/ }, // Panel.tsx:1606 (aria-label)
     sourceApproveReleaseButton: { role: "button", name: /^Approve release for .+ on lot GP-26Q4$/ }, // Panel.tsx:1618 (aria-label)

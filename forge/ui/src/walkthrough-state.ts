@@ -269,7 +269,7 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
             : !readable
               ? "This view cannot see the readings. Open the failed calibration to check whether the two values are corrected before importing anything."
               : onsetSaved
-                ? "Load corrected export is not offered under the saved onset. To run the hero exchange, first restore the unpinned assessment in the failed calibration."
+                ? "Load corrected export is not offered under the saved onset. To run the sample correction, first restore the unpinned assessment in the failed calibration."
                 : `Load corrected export is offered only while ${reads(pair.map(({ before }) => [before.id, before.value]))}. ${editLabImport} to restore them first.`,
     },
     {
@@ -318,14 +318,14 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
           ? "The failed calibration shows the Jira status and approval."
           : `${holdAndApproval} on this evidence remain possible.`}`
         : exercise
-          ? "The saved-onset exercise, with 11 results needing review and Load corrected export offering GP-BAL03-03 and GP-BAL03-06. The hero exchange of GP-BAL01-03 and GP-BAL01-20 changes nothing under this onset."
-          : `${holdAndApproval} on the saved onset's evidence. The hero figures assume the unpinned assessment.`,
+          ? "The saved-onset exercise, with 11 results needing review and Load corrected export offering GP-BAL03-03 and GP-BAL03-06. The sample correction of GP-BAL01-03 and GP-BAL01-20 changes nothing under this onset."
+          : `${holdAndApproval} on the saved onset's evidence. The guide's figures assume the unpinned assessment.`,
       next: onsetApplied
         ? `The saved-onset exchange is applied. ${released === undefined
           ? "Return to the failed calibration to check GP-26Q4's Jira status and current approval."
-          : `${released ? "Hold and approve" : "Hold, approve and release"} on this evidence if you want to show it.`} To return to the hero run, ${restore}`
+          : `${released ? "Hold and approve" : "Hold, approve and release"} on this evidence if you want to show it.`} To return to the guided run, ${restore}`
         : exercise
-          ? `Continue the saved-onset exercise. ${editLabImport}, Load corrected export, then Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4. To return to the hero run instead, ${restore}`
+          ? `Continue the saved-onset exercise. ${editLabImport}, Load corrected export, then Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4. To return to the guided run instead, ${restore}`
           : `${restore[0].toUpperCase()}${restore.slice(1)}`,
       unknown: "Whether GP-26Q4 was approved or released on the unpinned evidence before the onset was saved, because this view shows the saved onset's evidence.",
     });
@@ -333,12 +333,12 @@ export function walkthroughState(data: LabView | PanelData, mode: "panel" | "lab
     const others = edited.length ? ` Also restore ${list(edited)} to the sample values.` : "";
     recoveries.push({
       deviation: "newer-correction",
-      title: "A correction beyond the hero exchange",
+      title: "A correction beyond the sample correction",
       possible: pairHero
-        ? `${holdAndApproval} on the current evidence. Approvals bind to the current evidence, so one made before the newer correction is stale. The guide's figures assume only the hero exchange.`
+        ? `${holdAndApproval} on the current evidence. Approvals bind to the current evidence, so one made before the newer correction is stale. The guide's figures assume only the sample correction.`
         : heroOffered
-          ? "The hero exchange, because both readings hold their original values and Load corrected export is offered again."
-          : `${holdAndApproval} on the current evidence. The hero exchange is not offered while GP-BAL01-03 and GP-BAL01-20 differ from their original values.`,
+          ? "The sample correction, because both readings hold their original values and Load corrected export is offered again."
+          : `${holdAndApproval} on the current evidence. The sample correction is not offered while GP-BAL01-03 and GP-BAL01-20 differ from their original values.`,
       next: pairHero
         ? edited.length
           ? `To match the guide's figures, ${importSteps} to restore ${list(edited)} to the sample values. Otherwise: ${resume}`

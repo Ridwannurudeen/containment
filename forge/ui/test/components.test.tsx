@@ -828,7 +828,7 @@ test("timeline lanes use the measured container width before ResizeObserver repo
   });
 });
 
-test("the panel verdict counts lead with the measurement and scope totals from the sample", () => {
+test("the panel verdict counts come first, then the measurement and scope totals from the sample", () => {
   const app = fixture("mass-v3");
   const data = app.snapshot();
   const view = render(<Panel data={data} openIssue={() => {}} />);
@@ -836,15 +836,14 @@ test("the panel verdict counts lead with the measurement and scope totals from t
   const text = counts.textContent!.replace(/\s+/g, " ").trim();
   assert.equal(data.lab.measurements.length, 71);
   assert.equal(data.report!.results.length, 65);
-  assert.match(text, /^71 measurements, 65 in scope\./);
-  assert.match(text, /Saved policy, Step change:/);
-  assert.match(text, /49 still conforms/);
-  assert.match(text, /8 now fails/);
-  assert.match(text, /8 indeterminate/);
+  assert.match(text, /71 measurements, 65 in scope\.$/);
   assert.deepEqual(
-    [...counts.querySelectorAll("span")].slice(0, 2).map((span) => span.textContent!.replace(/\s+/g, " ").trim()),
-    ["71 measurements, 65 in scope.", "Saved policy, Step change:"],
+    [...counts.querySelectorAll("span")].map((span) => span.textContent!.replace(/\s+/g, " ").trim()),
+    ["49 still conforms", "8 now fails", "8 indeterminate", "71 measurements, 65 in scope."],
   );
+  const terms = counts.nextElementSibling!.textContent!;
+  assert.match(terms, /Indeterminate: too close to the limit to call\./);
+  assert.match(terms, /Saved policy, Step change: we assume the fault appeared all at once, right after the last good check\./);
   view.unmount();
 
   const other = fixture();
@@ -853,7 +852,7 @@ test("the panel verdict counts lead with the measurement and scope totals from t
   const otherText = otherView.container.querySelector(".verdict-counts")!.textContent!.replace(/\s+/g, " ").trim();
   assert.match(
     otherText,
-    new RegExp(`^${otherData.lab.measurements.length} measurements, ${otherData.report!.results.length} in scope\.`),
+    new RegExp(` ?${otherData.lab.measurements.length} measurements, ${otherData.report!.results.length} in scope\\.$`),
     "the measurement and scope counts come from the loaded lab and report",
   );
 });
@@ -867,9 +866,68 @@ test("the consequence headline names the review count, shipped customers and uns
     headline.textContent,
     "16 results need review. Shipped to Fictional Customer B (lot GP-26Q2) and Fictional Customer C (lot GP-26Q3). Not shipped: lot GP-26Q4, 7 results.",
   );
-  assert.ok(heading.nextElementSibling === headline, "The headline sits directly under the look-back heading");
+  assert.equal(headline.querySelector("strong")!.textContent, "16 results need review.");
+  const following = dom.window.Node.DOCUMENT_POSITION_FOLLOWING;
+  assert.ok(heading.compareDocumentPosition(headline) & following, "the headline follows the look-back heading");
+  assert.ok(headline.compareDocumentPosition(view.container.querySelector(".verdict-counts")!) & following, "the counts follow the headline");
   const report = app.snapshot().report!;
   assert.equal(headline.textContent!.startsWith(`${report.results.filter((row) => row.overall === "now fails" || row.overall === "indeterminate").length} results`), true);
+});
+
+test("the first screen answers what failed, what it means and what to do next before the walkthrough, lots and analysis", async () => {
+  const app = fixture("mass-v3");
+  const view = render(<App mode="panel" client={app.client} />);
+  const heading = await view.findByRole("heading", { name: "Look-back: REF-100G", level: 1 });
+  const header = heading.closest("header")!;
+  assert.equal(
+    header.querySelector(".opener")!.textContent,
+    "REF-100G failed calibration on 18 Nov 2026: it was off by 80 mg. Readings that relied on it since its last good check may carry that error.",
+  );
+  const link = view.getByRole("link", { name: "Review containment" });
+  assert.ok(header.contains(link), "the next action sits in the first answer");
+  const order = [
+    heading,
+    header.querySelector(".opener")!,
+    header.querySelector(".consequence")!,
+    header.querySelector(".verdict-counts")!,
+    view.getByRole("heading", { name: "What to do next" }),
+    link,
+    view.getByRole("region", { name: "Guided walkthrough" }),
+    view.getByRole("heading", { name: "Lots and customers" }),
+    view.getByRole("heading", { name: "When did the fault begin?" }),
+    view.getByRole("heading", { name: "Traceability chain" }),
+    view.getByRole("heading", { name: "Measurement timeline" }),
+  ];
+  for (let index = 1; index < order.length; index++)
+    assert.ok(
+      order[index - 1].compareDocumentPosition(order[index]) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+      `${order[index].textContent} comes after ${order[index - 1].textContent}`,
+    );
+});
+
+test("Show the detail is a closed native disclosure per area and hides no safety line", async () => {
+  const app = fixture("mass-v3");
+  const view = render(<App mode="panel" client={app.client} />);
+  await view.findByRole("heading", { name: "Look-back: REF-100G" });
+  const details = [...view.container.querySelectorAll<HTMLDetailsElement>("details.detail")];
+  assert.equal(details.length, 2, "one for the summary and one for the selected measurement");
+  for (const entry of details) {
+    assert.equal(entry.open, false);
+    assert.match(entry.querySelector(":scope > summary")!.textContent!, /^Show the detail: /);
+  }
+  // Everything that left the first screen is still there.
+  assert.ok(details[0].querySelector(".model-agreement"));
+  assert.ok(details[0].querySelector(".glossary"));
+  assert.match(details[0].textContent!, /as-found 80 ± 0\.1 mg · k = 2/);
+  assert.ok(details[1].querySelector(".formula"));
+  assert.ok(details[1].querySelector(".model-table"));
+  // Refusals, outdated evidence, required people and actions stay in the open.
+  const closed = [...view.container.querySelectorAll("details")];
+  for (const line of view.container.querySelectorAll(
+    ".next-action, .gate, .gate-reason, .decision-headline, .decision-escalation, .fixture-note, .saved-onset, .onset-proposal, .lots-table button",
+  ))
+    assert.ok(!closed.some((entry) => entry.contains(line)), `${line.textContent} is not behind a disclosure`);
+  assert.ok(view.container.querySelector(".next-action"));
 });
 
 test("the panel's review rule is the engine's flagged rule for every sample result", () => {
@@ -2855,7 +2913,7 @@ test("loading state stays neutral until its resolver reply arrives", async () =>
       }),
   };
   const view = render(<App mode="panel" client={client} />);
-  assert.match(view.getByRole("status").textContent!, /Loading Look-back/);
+  assert.match(view.getByRole("status").textContent!, /Reading the calibration, lots and approvals/);
   assert.ok(view.queryByText("No failed calibration on this item") === null);
   await act(async () => finish!(app.snapshot()));
   assert(view.getByRole("heading", { name: "Look-back: REF-100G" }));
@@ -5099,7 +5157,7 @@ test("the original approver can resume a saved onset from the reopened panel", a
   const resume = await view.findByRole("button", { name: "Resume onset approval" });
   assert.match(view.container.querySelector(".saved-onset")!.textContent!, /Onset saved: 2026-07-14T09:00:00.000Z, from LAB-EVT1/);
   assert(view.getByText(/Updating the sample hold is still pending/));
-  assert(!view.queryByText(/It is not saved: nothing below uses it/));
+  assert(!view.queryByText(/It is not saved: nothing on this page uses it/));
   assert(!view.queryByText(/If approved, results needing review/));
   assert(view.getByRole("button", { name: "Print" }).hasAttribute("disabled"));
   fireEvent.click(resume);

@@ -94,7 +94,7 @@ test("approving one source does not clear another source on the same lot", () =>
   const before = lot([source("1", "current"), source("2", "awaiting")]);
   const view = render(<ReleaseBlockers lot={before} />);
   const region = view.getByRole("region", { name: "Release readiness for lot LOT-9" });
-  assert.equal(within(region).getByText("Release readiness for lot LOT-9").tagName, "P");
+  assert.equal(within(region).getByText("Release readiness for lot LOT-9").tagName, "H2");
   assert.match(region.textContent!, /Blocked\./);
   const items = within(region).getAllByRole("listitem").map((item) => item.textContent!);
   assert.equal(items.length, 2);
@@ -221,7 +221,7 @@ test("met evidence requirements are worded apart from a Jira release or verified
   assert.ok(view.container.querySelector("button") === null);
 });
 
-test("App mounts the release readiness summary above the lot panel", async () => {
+test("App mounts the release readiness summary under the lot heading and its source actions", async () => {
   const data = {
     lab: { instruments: [], calibrations: [], measurements: [] },
     records: [],
@@ -256,7 +256,9 @@ test("App mounts the release readiness summary above the lot panel", async () =>
   const view = render(<App mode="panel" client={client} />);
   const summary = await view.findByRole("region", { name: "Release readiness for lot LOT-9" });
   const heading = view.getByRole("heading", { level: 1, name: "Lot LOT-9" });
-  assert.ok(summary.compareDocumentPosition(heading) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.ok(heading.compareDocumentPosition(summary) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  const action = view.getByRole("region", { name: "Source calibration CAL-2" });
+  assert.ok(action.compareDocumentPosition(summary) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
   assert.match(summary.textContent!, /To do: Place a hold for CAL-2/);
 });
 

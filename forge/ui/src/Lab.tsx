@@ -535,12 +535,6 @@ function SampleLab({
                 </select>
               </label>
             )}
-            {"report" in lookBack && (
-              <UncertaintyNotes
-                report={lookBack.report}
-                instruments={data.lab.instruments}
-              />
-            )}
             {"report" in lookBack ? (
               <LookBack
                 key={lookBack.failureId}
@@ -563,6 +557,12 @@ function SampleLab({
                           acceptCheck(failure.issueId, proposal, stability),
                       }
                     : undefined
+                }
+                detail={
+                  <UncertaintyNotes
+                    report={lookBack.report}
+                    instruments={data.lab.instruments}
+                  />
                 }
                 lotsNote={
                   <p className="muted">

@@ -1957,7 +1957,7 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(amendment.includes(noConsequence));
     assert.ok(caseImport.includes("Load pressure example"));
     assert.ok(caseImport.includes("Preview case"));
-    assert.ok(readRepo("forge/ui/src/App.tsx").includes("Review containment"));
+    assert.ok(panel.includes("Review containment"));
     for (const file of [
       "docs/release/judge-guide-final.md",
       "docs/release/judge-guide.md",

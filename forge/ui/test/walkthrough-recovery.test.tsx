@@ -488,7 +488,7 @@ test("each deviation names what is still possible, the next action and what cann
         assert.equal(recovery.title, "The 14 July onset is saved");
         assert.match(recovery.possible, /saved-onset exercise, with 11 results needing review/);
         assert.match(recovery.next, /^Continue the saved-onset exercise\. Use Edit lab, CSV import, Load corrected export, then Preview import, and check that the total stays at 11/);
-        assert.match(recovery.next, /To return to the hero run instead, choose Propose restoration\. A different person then chooses Approve restoration/);
+        assert.match(recovery.next, /To return to the guided run instead, choose Propose restoration\. A different person then chooses Approve restoration/);
         assert.match(recovery.unknown, /before the onset was saved/);
         assert.equal(steps[3].action, IMPORT, "the saved-onset exchange is still on offer");
       } },
@@ -496,7 +496,7 @@ test("each deviation names what is still possible, the next action and what cann
       build: julyApplied, expected: ["different-onset"],
       check: ({ recoveries: [recovery], steps, headline }) => {
         assert.match(recovery.possible, /^The saved-onset exchange is applied, so GP-BAL03-03 reads 99964 mg and GP-BAL03-06 reads 100055 mg\./);
-        assert.match(recovery.next, /^The saved-onset exchange is applied\. Hold, approve and release on this evidence if you want to show it\. To return to the hero run, choose Propose restoration\. A different person then chooses Approve restoration/);
+        assert.match(recovery.next, /^The saved-onset exchange is applied\. Hold, approve and release on this evidence if you want to show it\. To return to the guided run, choose Propose restoration\. A different person then chooses Approve restoration/);
         assert.equal(headline, `Saved onset: The 14 July onset is saved. Next action: ${recovery.next}`);
         assert.match(steps[3].action, /^Applied under the saved onset: .* Do not import the corrected export again\.$/);
       } },
@@ -504,7 +504,7 @@ test("each deviation names what is still possible, the next action and what cann
       build: () => saveOnset(snapshot("stale"), SAMPLE_V3_EVENTS[0].at), expected: ["different-onset"],
       check: ({ recoveries: [recovery], steps }) => {
         assert.equal(recovery.title, "A different onset is saved");
-        assert.match(recovery.possible, /The hero figures assume the unpinned assessment/);
+        assert.match(recovery.possible, /The guide's figures assume the unpinned assessment/);
         assert.match(steps[3].action, /^Load corrected export is not offered under the saved onset/);
       } },
     { context: "lot", deviation: "different-onset", name: "onset needs re-approval",
@@ -524,7 +524,7 @@ test("each deviation names what is still possible, the next action and what cann
       build: () => saveOnset(labOnly(snapshot()), MASS_V3_JULY_ONSET), expected: ["different-onset"],
       check: ({ recoveries: [recovery] }) => {
         assert.match(recovery.next, /^Continue the saved-onset exercise\./);
-        assert.match(recovery.next, /To return to the hero run instead, open the failed calibration, then choose Propose restoration/);
+        assert.match(recovery.next, /To return to the guided run instead, open the failed calibration, then choose Propose restoration/);
       } },
     { context: "calibration", deviation: "newer-correction", name: "a later saved record",
       build: () => withRecords(snapshot("stale", true), hero(), correction([[other.id, other.value]])),
@@ -624,9 +624,9 @@ test("the saved-onset exercise continues instead of being sent back to the unpin
     if (step.next === "exercise") {
       assert.match(recovery.next, /^Continue the saved-onset exercise\. .*Preview import, and check that the total stays at 11 and one flagged result moves from GP-26Q3 to GP-26Q4\./, label);
       assert.doesNotMatch(recovery.next, /^(Open the failed calibration, then c|C)hoose Propose restoration/, `${label}: restoring is not the next step`);
-      assert.match(recovery.next, /To return to the hero run instead, (open the failed calibration, then )?choose Propose restoration\. A different person/, label);
+      assert.match(recovery.next, /To return to the guided run instead, (open the failed calibration, then )?choose Propose restoration\. A different person/, label);
     } else if (step.next === "applied") {
-      assert.match(recovery.next, /^The saved-onset exchange is applied\. Hold, approve and release on this evidence if you want to show it\. To return to the hero run, (open the failed calibration, then )?choose Propose restoration\. A different person then chooses Approve restoration/, label);
+      assert.match(recovery.next, /^The saved-onset exchange is applied\. Hold, approve and release on this evidence if you want to show it\. To return to the guided run, (open the failed calibration, then )?choose Propose restoration\. A different person then chooses Approve restoration/, label);
       assert.match(result.headline!, /^Saved onset: The 14 July onset is saved\. Next action: The saved-onset exchange is applied\./, label);
       assert.doesNotMatch(result.headline!, /Next action: (?:Open the failed calibration, then )?[Cc]hoose Propose restoration/, `${label}: the header does not lead with restoring`);
       assert.doesNotMatch(recovery.next, /saved-onset exercise/, label);
@@ -657,12 +657,12 @@ test("an applied saved-onset exchange keeps the header on hold, approve and rele
   );
   const app = harness(frame);
   const view = render(<App mode="panel" client={app.client} />);
-  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  const rail = await view.findByRole("region", { name: "Guided walkthrough" });
   const headline = rail.querySelector(".walkthrough-action")!.textContent!;
   assert.match(headline, /^Saved onset: The 14 July onset is saved\. Next action: The saved-onset exchange is applied\. Hold, approve and release on this evidence if you want to show it\./);
   const next = headline.slice(headline.indexOf("Next action: ") + "Next action: ".length);
   assert.doesNotMatch(next, /^(?:Open the failed calibration, then )?[Cc]hoose Propose restoration/);
-  assert.match(next, /To return to the hero run, choose Propose restoration\. A different person then chooses Approve restoration/);
+  assert.match(next, /To return to the guided run, choose Propose restoration\. A different person then chooses Approve restoration/);
   assert.match(rail.querySelector('[data-deviation="different-onset"]')!.textContent!, /A current hold, a second-person approval and the release on this evidence remain possible/);
   view.unmount();
 });
@@ -692,26 +692,21 @@ test("the initial early release points to the current step without saved-onset g
   frame.containment!.holds[1].released = true;
   const { client } = harness(frame);
   const view = render(<App mode="panel" client={client} />);
-  const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+  const rail = await view.findByRole("region", { name: "Guided walkthrough" });
   assert.match(rail.textContent!, /GP-26Q4 already reached its Jira release status/);
   assert.ok(rail.querySelector('[data-deviation="different-onset"]') === null);
-  assert.equal(
-    view.container.querySelector("header.journey > p")!.textContent,
-    "Holds, notices and approvals are in Lots and customers below. Follow the current step above.",
-  );
+  // What to do next names the lots, so the header no longer points around the page.
+  assert.ok(view.container.querySelector("header.journey > p") === null);
+  assert.ok(view.getByRole("heading", { name: "What to do next" }));
 });
 
 test("the panel header follows the rail and points to a saved correction", async () => {
   const before = harness(snapshot("awaiting-approval"));
   let view = render(<App mode="panel" client={before.client} />);
-  await view.findByRole("region", { name: "Hero walkthrough" });
+  await view.findByRole("region", { name: "Guided walkthrough" });
   const header = () =>
     view.container.querySelector("header.journey > p")!.textContent!;
-  assert.equal(
-    header(),
-    "Holds, notices and approvals are in Lots and customers below. Follow the current step above.",
-  );
-  assert.doesNotMatch(header(), /Use Edit lab to compare/);
+  assert.ok(view.container.querySelector("header.journey > p") === null);
   view.unmount();
 
   const frame = withRecords(snapshot("stale", true), hero());
@@ -719,7 +714,7 @@ test("the panel header follows the rail and points to a saved correction", async
   latest.after = { ...latest.after, hash: frame.report!.hash };
   const corrected = harness(frame);
   view = render(<App mode="panel" client={corrected.client} />);
-  await view.findByRole("region", { name: "Hero walkthrough" });
+  await view.findByRole("region", { name: "Guided walkthrough" });
   assert.equal(
     header(),
     "A correction is saved for this evidence. See What the correction changed below.",
@@ -735,7 +730,7 @@ test("the panel header follows the rail and points to a saved correction", async
   assert.notEqual(earlierCorrection.after.hash, earlierFrame.report!.hash);
   const earlier = harness(earlierFrame);
   view = render(<App mode="panel" client={earlier.client} />);
-  await view.findByRole("region", { name: "Hero walkthrough" });
+  await view.findByRole("region", { name: "Guided walkthrough" });
   assert.equal(
     header(),
     "A correction is saved for earlier evidence. See What the correction changed below.",
@@ -744,11 +739,8 @@ test("the panel header follows the rail and points to a saved correction", async
 
   const saved = harness(saveOnset(snapshot("stale"), MASS_V3_JULY_ONSET));
   view = render(<App mode="panel" client={saved.client} />);
-  await view.findByRole("region", { name: "Hero walkthrough" });
-  assert.equal(
-    header(),
-    "Holds, notices and approvals are in Lots and customers below. Follow the saved-onset guidance above.",
-  );
+  await view.findByRole("region", { name: "Guided walkthrough" });
+  assert.ok(view.container.querySelector("header.journey > p") === null);
   view.unmount();
 });
 
@@ -778,7 +770,7 @@ test("the rendered rail shows each recovery with its headline without new reques
   for (const entry of cases) {
     const app = harness(entry.stored);
     const view = render(<App mode={entry.mode} client={app.client} />);
-    const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+    const rail = await view.findByRole("region", { name: "Guided walkthrough" });
     assert.match(within(rail).getByText(/^(?:Step \d of 7:|Saved onset:)/).textContent!, entry.headline);
     const shown = [...rail.querySelectorAll("[data-deviation]")];
     assert.deepEqual(shown.map((node) => node.getAttribute("data-deviation")), entry.deviations);
@@ -819,7 +811,7 @@ test("the saved-onset header says the next action once and every other line stay
     const result = run(entry.mode === "lab" ? "lab" : "calibration", frame);
     const app = harness(frame);
     const view = render(<App mode={entry.mode} client={app.client} />);
-    const rail = await view.findByRole("region", { name: "Hero walkthrough" });
+    const rail = await view.findByRole("region", { name: "Guided walkthrough" });
     const headline = rail.querySelector(".walkthrough-action")!.textContent!;
     assert.ok(headline.startsWith("Saved onset: ") || headline.startsWith("Saved-onset exercise: "), entry.name);
     const marker = "Next action: ";

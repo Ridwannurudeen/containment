@@ -381,7 +381,7 @@ test("the lot panel opens in plain English and acts on each cause with that caus
   const view = render(
     <Panel data={snapshot} openIssue={() => {}} onLotAction={(action, id) => calls.push([action, id])} />,
   );
-  const opener = view.container.querySelector("header .opener")!;
+  const opener = view.container.querySelector(".opener")!;
   assert.match(opener.textContent!, /^A lot should be held when an instrument used to measure it later fails calibration/);
   assert.match(opener.textContent!, /A person places each hold/);
   assert.equal(opener.textContent!.split(". ").length, 2, "the opener is two sentences");
@@ -395,6 +395,35 @@ test("the lot panel opens in plain English and acts on each cause with that caus
     ["signRelease", snapshot.lotContext!.sources[0].issueId],
     ["holdLot", "19999"],
   ]);
+});
+
+test("a held lot opens on its state with the action beside it, then readiness and readings, and hides no safety line", () => {
+  const snapshot = actionable();
+  const lot = snapshot.lotContext!;
+  lot.sources.pop();
+  lot.changes = ["The saved-policy look-back changed."];
+  const view = render(
+    <Panel data={snapshot} openIssue={() => {}} onLotAction={() => {}} readiness={<h2>Readiness</h2>} />,
+  );
+  const now = view.container.querySelector<HTMLElement>(".source-now")!;
+  assert.equal(now.querySelector(".source-state")!.textContent, "A different person needs to approve this source.");
+  assert.match(now.textContent!, /Next: check the readings below, then choose Approve release\. You can approve this hold\./);
+  const approve = within(now).getByRole("button", { name: /^Approve release for / });
+  const order = [
+    view.getByRole("heading", { level: 1 }),
+    view.container.querySelector(".consequence")!,
+    now,
+    view.getByRole("heading", { name: "Readiness" }),
+    view.getByRole("heading", { name: "Readings that need review" }),
+    view.getByRole("table"),
+  ];
+  for (let index = 1; index < order.length; index++)
+    assert.ok(order[index - 1].compareDocumentPosition(order[index]) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  const closed = [...view.container.querySelectorAll("details")];
+  assert.equal(closed.length, 1);
+  assert.equal(closed[0].open, false);
+  for (const line of [approve, ...view.container.querySelectorAll(".consequence, .gate, .gate-reason, .lot-changes, table")])
+    assert.ok(!closed.some((entry) => entry.contains(line)));
 });
 
 test("the lot panel explains a refused approval, offers repair for older evidence and clears only a stale hold", () => {
@@ -490,7 +519,7 @@ test("the lot and calibration panels show the uncertainty advisory beside readin
   const calibration = calibrationData();
   const panel = render(<Panel data={calibration} openIssue={() => {}} />);
   const opener = panel.container.querySelector(".failure-heading .opener")!;
-  assert.match(opener.textContent!, /^This calibration found the instrument out of tolerance/);
+  assert.match(opener.textContent!, /^REF-100G failed calibration on 18 Nov 2026: it was off by /);
   assert.equal(opener.textContent!.split(". ").length, 2, "the opener is two sentences");
   assert.equal(
     Boolean(panel.queryByRole("note", { name: "Uncertainty advisory" })),

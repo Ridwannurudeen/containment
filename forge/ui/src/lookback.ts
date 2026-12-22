@@ -26,8 +26,20 @@ export const date = (value: string) => {
   return Number.isNaN(parsed.getTime()) ? "Date unavailable" : dateFormat.format(parsed);
 };
 
+/** What a drift model assumes about the fault, in everyday words. */
+export function onsetMeaning(model: Model, pinnedOnset?: string) {
+  const start = pinnedOnset
+    ? `the pinned onset, ${date(pinnedOnset)}`
+    : "the last good check";
+  return {
+    step: `the fault appeared all at once, right after ${start}`,
+    linear: `the fault built up steadily from ${start}`,
+    bounded: `the fault could have begun at any time after ${start}`,
+  }[model];
+}
+
 /** "A", "A and B", "A, B and C". */
-function list(items: string[]) {
+export function list(items: string[]) {
   return items.length < 2
     ? (items[0] ?? "")
     : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
