@@ -1149,6 +1149,7 @@ export function LookBack({
   imported = false,
   onset,
   decision,
+  renewedNote,
   notice,
   detail,
   next,
@@ -1170,6 +1171,8 @@ export function LookBack({
   onset?: OnsetAction;
   /** Saved correction decision summary shown under the consequence line. */
   decision?: Pick<DecisionDeltaSummary, "headline" | "renew" | "escalation">;
+  /** Says the approvals the decision summary calls outdated have since been renewed. */
+  renewedNote?: string;
   /** Anything that must be read before the evidence is relied on. */
   notice?: ReactNode;
   /** Supporting notes shown in the header's closed detail. */
@@ -1246,7 +1249,8 @@ export function LookBack({
               <>
                 <p className="decision-headline">
                   {decision.headline}
-                  {decision.renew ? ` ${decision.renew}` : ""}{" "}
+                  {decision.renew ? ` ${decision.renew}` : ""}
+                  {renewedNote ? ` ${renewedNote}` : ""}{" "}
                   <a href="#correction-record">See what the correction changed</a>
                 </p>
                 {decision.escalation?.map((message) => (
@@ -2047,6 +2051,14 @@ export function Panel({
   const holdOf = (lotId: string) =>
     data.containment?.holds.find((entry) => entry.lotId === lotId);
   const lotDecisions = data.report.lots.map(({ lot }) => ({ lot, state: holdOf(lot), ...gateText(holdOf(lot), lot) }));
+  // Every approval the correction left behind belongs to this calibration and is current again.
+  const outdated = latestDecision && !latestDecision.renew ? latestCorrection!.staleApprovals : [];
+  const renewedNote = outdated.length > 0 && outdated.every(({ lotId, calibrationId }) =>
+    calibrationId === data.calibrationId && holdOf(lotId)?.gate === "approved")
+    ? outdated.length === 1
+      ? "That approval has since been renewed."
+      : "Those approvals have since been renewed."
+    : undefined;
   const escalatedLots = lotDecisions.filter(({ releasedStale }) => releasedStale);
   const heldLots = lotDecisions.filter(({ state, releasedStale }) => state?.held && !releasedStale);
   const openLots = data.containment
@@ -2068,6 +2080,7 @@ export function Panel({
         investigation={investigation}
         onset={onset}
         decision={latestDecision}
+        renewedNote={renewedNote}
         notice={data.onsetNeedsReapproval && <p role="status">{ONSET_REAPPROVAL}</p>}
         detail={
           <>

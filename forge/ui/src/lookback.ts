@@ -64,10 +64,11 @@ export function onsetMeaning(model: Model, report: LookBackReport, lab: Lab, cal
 
 /**
  * What indeterminate means for these results. A result can also be
- * indeterminate because Unknown timing cannot clear it, whatever the policy.
+ * indeterminate because Unknown timing cannot clear it, and under that policy
+ * timing is always part of the answer.
  */
 export function indeterminateMeaning(results: readonly MeasurementResult[], policy: Model) {
-  return results.every((row) =>
+  return policy !== "bounded" && results.every((row) =>
     row.overall !== "indeterminate" || row.models[policy].verdict === "indeterminate",
   )
     ? "too close to the limit to call."

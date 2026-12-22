@@ -958,7 +958,7 @@ test("the header's words for the window, the policy and indeterminate hold for e
   assert.ok(gradual.terms.startsWith(either));
   for (const policy of MODELS) {
     const { report, terms } = show(base.lab, policy);
-    const byTiming = report.results.some((row) => row.overall === "indeterminate" && row.models[policy].verdict !== "indeterminate");
+    const byTiming = policy === "bounded" || report.results.some((row) => row.overall === "indeterminate" && row.models[policy].verdict !== "indeterminate");
     assert.ok(terms.startsWith(byTiming ? either : close), `${policy}: ${terms}`);
   }
 

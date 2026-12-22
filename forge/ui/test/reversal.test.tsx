@@ -1942,6 +1942,58 @@ async function heldFixture(lotId: string, approve = false) {
   return { f, initial };
 }
 
+test("the shaded correction line says an approval was renewed only when every lot it names has a current one", async () => {
+  const headline =
+    "16 readings still need review. But Fictional Customer B leaves review, Fictional Customer C remains in review and GP-26Q4's approval no longer covers the corrected evidence.";
+  const link = "See what the correction changed";
+  const hero = await runHero();
+  const line = (data: PanelData) => {
+    const view = render(<Panel data={data} openIssue={() => {}} />);
+    const text = view.container.querySelector(".decision-headline")!.textContent!;
+    view.unmount();
+    return text;
+  };
+  const stale = await panelData(hero.f);
+  assert.equal(
+    line(stale),
+    `${headline} On the evidence shown now, GP-26Q4's hold or approval is still for older evidence: renew the hold and approval before release. ${link}`,
+  );
+
+  const { hash } = hero.reportAfter;
+  const { revision } = hero.afterSave;
+  await hero.f.containment.hold(SITE, hero.f.failureIssueId, "GP-26Q4", hash, JUDGE, undefined, revision);
+  assert.equal(line(await panelData(hero.f)), `${headline} ${link}`, "a new hold alone is not an approval");
+  await hero.f.containment.sign(SITE, hero.f.failureIssueId, "GP-26Q4", hash, "fictional-second-account", undefined, revision);
+  const renewed = await panelData(hero.f);
+  assert.equal(renewed.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!.gate, "approved");
+  assert.equal(line(renewed), `${headline} That approval has since been renewed. ${link}`, "still To Do");
+  hero.f.setLotStatus("GP-26Q4", { name: "Done", id: "31" });
+  const done = await panelData(hero.f);
+  assert.equal(done.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!.released, true);
+  assert.equal(line(done), `${headline} That approval has since been renewed. ${link}`, "Done");
+
+  // Not loaded: the records can be read without the holds.
+  assert.equal(
+    line({ ...done, containment: { ...done.containment!, holds: [] } }),
+    `${headline} ${link}`,
+  );
+
+  // Two stale approvals: nothing while one is outstanding, the plural once both are renewed.
+  const two = (q3: Partial<NonNullable<PanelData["containment"]>["holds"][number]>): PanelData => ({
+    ...done,
+    containment: {
+      ...done.containment!,
+      corrections: done.containment!.corrections!.map((entry) => ({
+        ...entry,
+        staleApprovals: [entry.staleApprovals[0], { ...entry.staleApprovals[0], lotId: "GP-26Q3" }],
+      })),
+      holds: done.containment!.holds.map((hold) => hold.lotId === "GP-26Q3" ? { ...hold, ...q3 } : hold),
+    },
+  });
+  assert.doesNotMatch(line(two({ held: true, approved: false, gate: "awaiting-approval" })), /renewed/);
+  assert.match(line(two({ held: true, approved: true, gate: "approved" })), /Those approvals have since been renewed\. See what/);
+});
+
 test("What to do next: an approved lot asks for a check of other causes, and once Done it is not called on hold", async () => {
   const { f } = await heldFixture("GP-26Q4", true);
   let view = render(<Panel data={await panelData(f)} openIssue={() => {}} />);
