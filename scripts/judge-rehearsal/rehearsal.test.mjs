@@ -1190,7 +1190,7 @@ test("rehearsal selectors and app-text regexes match their source", async (t) =>
     ],
     panel: [
       ["lookBackHeading", "panel", "Look-back: REF-100G", "<Heading>Look-back: {report.failure.instrumentId}</Heading>"],
-      ["reviewContainmentLink", "app", "Review containment"],
+      ["reviewContainmentLink", "panel", "Review containment"],
       ["impactRecordLink", "app", "Impact record"],
       ["editLabButton", "app", "Edit lab"],
       ["refreshButton", "app", "Refresh", '{dirty ? "Discard edits and refresh" : "Refresh"}'],
