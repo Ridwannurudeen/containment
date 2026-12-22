@@ -1506,6 +1506,7 @@ function buildNumberRules(facts, runtime, reader) {
 
   // Evidence shapes used by README.md and docs/release/evidence.md.
   add("readme-balance-readings", /\bOf the (\d+) BAL-01 readings from the June adjustment\b/g, (m, c) => c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings"));
+  add("readme-balance-readings-plain", /\bamong the (\d+) readings taken on one balance\b/g, (m, c) => c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings"));
   add("readme-exchange-products", /(\d+) eligible cross-lot exchanges among different lots \((\d+) x (\d+) \+ (\d+) x (\d+) \+ (\d+) x (\d+)\)/g, (m, c) => {
     const q2 = f.census.balanceByLot["GP-26Q2"];
     const q3 = f.census.balanceByLot["GP-26Q3"];

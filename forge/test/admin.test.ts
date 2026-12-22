@@ -758,19 +758,19 @@ describe("admin invocation boundary", () => {
       input: String(300 + failure),
     });
   });
-  test("the privacy inventory documents the default, optional and retained samples", async () => {
-    const policy = await readFile(
-      new URL("../../../../docs/privacy-policy-draft.md", import.meta.url),
+  test("the data inventory documents the default, optional and retained samples", async () => {
+    const dataFlows = await readFile(
+      new URL("../../../../docs/data-flows.md", import.meta.url),
       "utf8",
     );
-    const inventory = policy
+    const inventory = dataFlows
       .split(/\r?\n/)
-      .find((line) => line.startsWith("| Sample labs and events"));
+      .find((line) => line.startsWith("| Sample and diagnostics"));
     assert.ok(inventory);
     assert.match(inventory, /`mass-v3` is the recommended default/);
     assert.match(inventory, /`mass-v2` remains selectable/);
-    assert.match(inventory, /Existing thermal sites retain their sample/);
-    assert.match(inventory, /four fictional dated Jira work items/);
+    assert.match(inventory, /existing thermal sites retain their sample/);
+    assert.match(inventory, /`mass-v3` creates four event items/);
     for (const event of SAMPLES["mass-v3"].events)
       assert.ok(inventory.includes(event.kind), event.kind);
   });

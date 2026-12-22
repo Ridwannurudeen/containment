@@ -268,7 +268,8 @@ test("README figures stay checked against runtime values", () => {
   for (const [name, from, to] of [
     ["49 to 48", "The totals have not moved: 49 still conform", "The totals have not moved: 48 still conform"],
     ["65 to 64", "65 of 71 measurements are in scope", "64 of 71 measurements are in scope"],
-    ["151 to 150", "Of the 151 possible swaps", "Of the 150 possible swaps"],
+    ["151 to 150", "All 151 keep the totals", "All 150 keep the totals"],
+    ["23 to 24", "among the 23 readings taken on one balance", "among the 24 readings taken on one balance"],
     ["52 to 53", "52 exchanges (36 + 16)", "53 exchanges (36 + 16)"],
     ["2,986 to 2,985", "2,986 tests in 29 suites", "2,985 tests in 29 suites"],
     ["305 to 306", "305 sequences", "306 sequences"],

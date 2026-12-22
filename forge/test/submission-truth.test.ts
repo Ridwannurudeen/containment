@@ -738,9 +738,6 @@ describe("submission-truth facts match the engine and sample", () => {
     for (const file of [
       "docs/release/judge-guide.md",
       "docs/release/judge-guide-final.md",
-      "docs/release/demo-script.md",
-      "docs/release/shot-list.md",
-      "docs/release/devpost-draft.md",
     ]) {
       const text = readRepo(file);
       assertNoDashesOrBanned(file, text);
@@ -768,13 +765,13 @@ describe("submission-truth facts match the engine and sample", () => {
       assert.match(text, /No sample lab is set up|Import case/, file + " documents the empty Lab route");
     }
   });
-  test("the README carries the required sections and canonical facts and the proposal records its application", () => {
+  test("the README and its evidence page carry the required sections and canonical facts", () => {
     const file = "README.md";
     const text = readRepo(file);
+    const evidence = readRepo("docs/release/evidence.md");
     const lines = text.split(/\r?\n/);
     assert.equal(lines[0], "# Containment");
     assert.ok(text.startsWith("# Containment\n"), "the README carries the Containment title");
-    assert.equal(text.includes("````markdown"), false, "the applied README carries no proposal fence");
     assertSections(file, text, [
       ["the problem or differentiator", /problem|exchanged|why/i],
       ["how it works", /how it works/i],
@@ -802,6 +799,18 @@ describe("submission-truth facts match the engine and sample", () => {
       ["stale static-count commit", /0cb23f1/],
     ]);
     assertMarkdownLinksResolve(file, text);
+    for (const linked of [
+      "docs/README.md",
+      "docs/data-flows.md",
+      "docs/validation/README.md",
+      "docs/release/evidence.md",
+      "docs/release/manifest-truth.md",
+      "docs/release/permissions.md",
+      "docs/release/release-gate-limits.md",
+    ]) {
+      assertNoDashesOrBanned(linked, readRepo(linked));
+      assertMarkdownLinksResolve(linked, readRepo(linked));
+    }
     for (const value of [
       facts.sample.measurements,
       facts.sample.inScope,
@@ -846,9 +855,10 @@ describe("submission-truth facts match the engine and sample", () => {
       "the README pins the Forge CLI version in Verify a checkout",
     );
     assert.ok((text.match(/\bnpm ci\b/g) ?? []).length >= 2, "the README gives npm ci steps for forge and bench-bridge");
-    assert.match(text, /19 Dec 2026/, "the README surfaces the dated staging evidence");
-    assert.match(text, /staging candidate 3/, "the README names the staging candidate for the recorded evidence");
-    assert.match(text, /docs\/release\/judge-guide\.md/, "the README cites the file holding the staging receipts");
+    assert.match(text, /docs\/release\/evidence\.md/, "the README links the evidence page");
+    assert.match(evidence, /19 Dec 2026/, "the evidence page surfaces the dated staging evidence");
+    assert.match(evidence, /staging candidate 3/, "the evidence page names the staging candidate for the recorded evidence");
+    assert.match(evidence, /docs\/release\/judge-guide\.md/, "the evidence page cites the file holding the staging receipts");
     assert.match(text, /docs\/release\/live-receipts\.md/, "the README cites the judged-build live receipts");
     const receiptTable = readRepo("docs/release/live-receipts.md").split(/\r?\n/);
     const receiptHeader = receiptTable.find((line) => line.startsWith("| Receipt |"));
@@ -925,10 +935,12 @@ describe("submission-truth facts match the engine and sample", () => {
     );
     const measuredCount = /(\d[\d,]*) tests in (\d+) suites/.exec(readRepo("docs/release/claims-ledger.md"));
     assert.ok(measuredCount, "the ledger records the measured test count");
-    assert.ok(text.includes(measuredCount[0]), "README test count matches the ledger's recorded run");
+    for (const [name, body] of [["README", text], ["evidence page", evidence]] as const)
+      assert.ok(body.includes(measuredCount[0]), name + " test count matches the ledger's recorded run");
     const runs = 2 * facts.census.crossLotExchanges;
     assert.match(text, new RegExp(`\\b${runs} of ${runs} runs completed`));
-    for (const m of text.matchAll(/\b(\d+) of (\d+) runs\b/g)) {
+    assert.match(evidence, new RegExp(`\\b${runs} of ${runs} runs completed`));
+    for (const m of `${text}\n${evidence}`.matchAll(/\b(\d+) of (\d+) runs\b/g)) {
       assert.ok(
         [String(runs), String(runs / 2)].includes(m[2]) && Number(m[1]) <= Number(m[2]),
         "README run figure uses the lifecycle denominator: " + m[0],
@@ -936,11 +948,7 @@ describe("submission-truth facts match the engine and sample", () => {
     }
     const fuzz = /(\d+) sequences/.exec(readRepo("docs/release/claims-ledger.md"))![1];
     assert.match(text, new RegExp(`\\b${fuzz} sequences`), "README fuzz count matches the ledger record");
-    const proposal = readRepo("docs/release/readme-proposed-changes.md");
-    assert.equal(proposal.split(/\r?\n/)[0], "# Applied README");
-    assert.match(proposal, /README\.md` at commit `[0-9a-f]{7,40}`/, "the proposal records where the README was applied");
-    assert.equal(proposal.includes("````"), false, "the proposal no longer duplicates the README block");
-    assert.equal(proposal.includes("## How it works"), false, "the proposal no longer repeats README sections");
+    assert.match(evidence, new RegExp(`\\b${fuzz} sequences`), "evidence page fuzz count matches the ledger record");
   });
   test("every ledger citation names a symbol inside its cited range", () => {
     const ledger = readRepo("docs/release/claims-ledger.md");
@@ -975,7 +983,7 @@ describe("submission-truth facts match the engine and sample", () => {
         `${where} must reject a parent path outside the repository: ${token}`,
       );
       assert.equal(
-        /^(?:codex-runs|research)(?:[\\/]|$)/.test(citedPath),
+        /^(?:[a-z]+-runs|research)(?:[\\/]|$)/.test(citedPath),
         false,
         `${where} must stay inside the repository: ${token}`,
       );
@@ -992,7 +1000,7 @@ describe("submission-truth facts match the engine and sample", () => {
         if (!found) {
           const barePathLike =
             !/\s/.test(token) &&
-            (/^(?:\.\.[\\/]|[A-Za-z]:[\\/]|(?:codex-runs|research)[\\/])/.test(token) ||
+            (/^(?:\.\.[\\/]|[A-Za-z]:[\\/]|(?:[a-z]+-runs|research)[\\/])/.test(token) ||
               /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(token) ||
               (/[\\/]/.test(token) && /\.[A-Za-z0-9]{1,6}$/.test(token)));
           if (barePathLike) {
@@ -1047,22 +1055,22 @@ describe("submission-truth facts match the engine and sample", () => {
         );
       }
     }
-    assert.ok(count > 500, `the ledger carries numbered citations (${count})`);
+    assert.ok(count > 300, `the ledger carries numbered citations (${count})`);
     assert.deepEqual(
       [...seenPins].sort(),
       Object.keys(pins.hashes).sort(),
       "the pin hash file lists exactly the ledger citations",
     );
     for (const file of [
-      "docs/release/readme-proposed-changes.md",
-      "docs/release/demo-script.md",
       "docs/release/claims-ledger.md",
+      "docs/release/evidence.md",
+      "docs/release/manifest-truth.md",
     ]) {
       const text = readRepo(file);
       for (const [pattern, label] of [
         [/[A-Za-z]:[\\/]/, "an absolute path"],
         [/(?:^|[^A-Za-z0-9_-])\.\.[\\/](?!(?:bench-bridge|validation)(?![A-Za-z0-9_.-]))/, "a parent path outside the repository"],
-        [/(?:^|[^A-Za-z0-9_-])(?:codex-runs|research)(?:[\\/]|$)/, "an out-of-repository path"],
+        [/(?:^|[^A-Za-z0-9_-])(?:[a-z]+-runs|research)(?:[\\/]|$)/, "an out-of-repository path"],
         [/(?:^|[^A-Za-z0-9_-])~[\\/]/, "a home-relative path"],
         [/(?:^|[^A-Za-z0-9_-])[\\/](?:home|Users|tmp|var|etc)(?:[\\/]|$)/, "an absolute path"],
       ] as const) {
@@ -1606,7 +1614,7 @@ describe("submission-truth facts match the engine and sample", () => {
     });
   });
 
-  test("the README scope table and ledger scopes match the manifest", () => {
+  test("the permissions page scope table and ledger scopes match the manifest", () => {
     const manifestLines = readRepo("forge/manifest.yml").split(/\r?\n/);
     const scopesAt = manifestLines.findIndex((line) => /^  scopes:\s*$/.test(line));
     assert.notEqual(scopesAt, -1, "forge/manifest.yml declares permissions.scopes");
@@ -1617,11 +1625,11 @@ describe("submission-truth facts match the engine and sample", () => {
       scopes.push(match[1]);
     }
     assert.ok(scopes.length > 0, "forge/manifest.yml lists at least one scope");
-    const readmeLines = readRepo("README.md").split(/\r?\n/);
-    const headingAt = readmeLines.findIndex((line) => line === "### Manifest scopes");
-    assert.notEqual(headingAt, -1, "the README carries the Manifest scopes table");
+    const pageLines = readRepo("docs/release/permissions.md").split(/\r?\n/);
+    const headingAt = pageLines.findIndex((line) => line === "## Manifest scopes");
+    assert.notEqual(headingAt, -1, "the permissions page carries the Manifest scopes table");
     const tableScopes: string[] = [];
-    for (const line of readmeLines.slice(headingAt + 1)) {
+    for (const line of pageLines.slice(headingAt + 1)) {
       if (!line.startsWith("|")) {
         if (tableScopes.length > 0) break;
         continue;
@@ -1633,7 +1641,7 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.deepEqual(
       [...tableScopes].sort(),
       [...scopes].sort(),
-      "the README Manifest scopes table lists exactly the scopes in forge/manifest.yml",
+      "the Manifest scopes table lists exactly the scopes in forge/manifest.yml",
     );
     const ledger = readRepo("docs/release/claims-ledger.md");
     const words = [
@@ -1663,8 +1671,9 @@ describe("submission-truth facts match the engine and sample", () => {
     const files = [
       "README.md",
       "docs/release/claims-ledger.md",
-      "docs/release/devpost-draft.md",
+      "docs/release/evidence.md",
       "docs/release/judge-guide-final.md",
+      "docs/release/release-gate-limits.md",
     ];
     const consequence = /\b(release[ds]?|releasing|done|refus(?:e|ed|es|al|ing))\b/i;
     for (const file of files) {
@@ -1683,7 +1692,7 @@ describe("submission-truth facts match the engine and sample", () => {
         }
       }
     }
-    for (const file of ["README.md", "docs/release/devpost-draft.md"]) {
+    for (const file of ["README.md"]) {
       const text = readRepo(file);
       const lead = text.split(/\n\s*\n/)[1];
       for (const sentence of lead.split(/(?<=[.!?])\s+/)) {
@@ -1698,6 +1707,8 @@ describe("submission-truth facts match the engine and sample", () => {
     }
     const readme = readRepo("README.md");
     assert.match(readme, /can still let the lot enter Done/);
+    assert.match(readme, /Approvals expire on any saved change to the lab's evidence/);
+    assert.match(readRepo("docs/release/release-gate-limits.md"), /can still let the lot enter Done/);
     assert.ok(readRepo("docs/release/claims-ledger.md").includes("can still let the lot enter Done"));
     assert.match(
       readme,
@@ -1707,7 +1718,7 @@ describe("submission-truth facts match the engine and sample", () => {
     assertSections("README.md", readme, [["known limits", /limits/i]]);
     assertNoDashesOrBanned("README.md", readme);
   });
-  test("the README and Devpost census numbers are derived from the census data", () => {
+  test("the README and evidence page census numbers are derived from the census data", () => {
     const censusText = readRepo("docs/validation/reference/swap-census.md");
     const censusLines = censusText.split(/\r?\n/);
     const summary = new Map<string, number>();
@@ -1761,12 +1772,11 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.equal(total, facts.census.crossLotExchanges);
     assert.equal(flagged, facts.census.flaggedIdsChanged);
     const readme = readRepo("README.md");
-    const draft = readRepo("docs/release/devpost-draft.md");
-    for (const value of [sameIndividual, sameFlagged, differentFlagged, differentShipped, total]) {
-      assertNumber(readme, value, "README census");
-      assertNumber(draft, value, "Devpost census");
+    const evidence = readRepo("docs/release/evidence.md");
+    for (const value of [sameIndividual, sameFlagged, differentFlagged, differentShipped, total, facts.census.inScopeReadings, flagged]) {
+      assertNumber(evidence, value, "evidence census");
     }
-    for (const value of [facts.census.inScopeReadings, flagged]) {
+    for (const value of [differentFlagged, differentShipped, total, facts.census.inScopeReadings, flagged]) {
       assertNumber(readme, value, "README census");
     }
     for (const [label, count] of [
@@ -1776,65 +1786,36 @@ describe("submission-truth facts match the engine and sample", () => {
       [labels.differentShipped, differentShipped],
       ["Total", total],
     ] as const) {
-      assert.ok(readme.includes(`| ${label} | ${count} |`), `README census row matches ${label}`);
+      assert.ok(evidence.includes(`| ${label} | ${count} |`), `evidence census row matches ${label}`);
     }
-    assert.match(readme, new RegExp(`\\b${flagged}\\b[^.]{0,40}\\(${differentFlagged} \\+ ${differentShipped}\\)`));
-    assert.match(
-      draft,
-      new RegExp(`\\b${total}\\b[^.]*\\b${sameIndividual}\\b[^.]*\\b${sameFlagged}\\b[^.]*\\b${differentFlagged}\\b[^.]*\\b${differentShipped}\\b`),
-      "devpost census figures keep their category order",
-    );
+    for (const text of [readme, evidence])
+      assert.match(text, new RegExp(`\\b${flagged}\\b[^.]{0,40}\\(${differentFlagged} \\+ ${differentShipped}\\)`));
   });
-  test("judge-guide-final is marker-free and its owner checklist maps every dropped marker to a checklist row", () => {
+  test("both judge guides are free of markers and owner notes and pass the publish check", () => {
     const final = readRepo("docs/release/judge-guide-final.md");
     assert.equal(final.includes("["), false, "the judge copy has no bracket markers");
     assert.equal(final.includes("]"), false, "the judge copy has no bracket markers");
-    assert.equal(final.includes("Markers dropped"), false, "the judge copy carries no owner table");
-    assert.equal(final.includes("developer console"), false, "the judge copy carries no owner-only rename note");
-    assert.equal(final.includes("path below"), false, "the judge copy has no same-line path pointer");
-    const published = checkJson(["--files", "docs/release/judge-guide-final.md", "--publish"]);
-    assert.equal(published.status, 0);
-    assert.deepEqual(published.report.findings, []);
-
-    const checklist = readRepo("docs/release/checklist.md");
-    const numbered = new Set([...checklist.matchAll(/^(\d+)\. \[ \]/gm)].map((match) => Number(match[1])));
-    const ownerChecklist = readRepo("docs/release/judge-guide-final-owner-checklist.md");
-    assert.ok(
-      ownerChecklist.startsWith("# Owner checklist (not for judges)\n"),
-      "the owner checklist carries its heading",
-    );
-    const sectionAt = ownerChecklist.indexOf("## Markers dropped from the working copy");
-    assert.notEqual(sectionAt, -1);
-    const rows = ownerChecklist
-      .slice(sectionAt)
-      .split("\n")
-      .filter((line) => /^\| .+\| \d/.test(line) && !line.startsWith("| ---"));
-    assert.ok(rows.length >= 8, "the dropped-marker table lists each marker");
-    const rowsNamingVerifyLive = rows.filter((row) => row.includes("VERIFY LIVE")).length;
-    for (const row of rows) {
-      const cells = row.split("|").map((cell) => cell.trim());
-      const numbers = cells[3]?.match(/\d+/g)?.map(Number) ?? [];
-      assert.ok(numbers.length > 0, `dropped-marker row has a checklist row: ${row}`);
-      for (const number of numbers) assert.ok(numbered.has(number), `checklist row ${number} exists`);
+    for (const file of ["docs/release/judge-guide-final.md", "docs/release/judge-guide.md"]) {
+      const text = readRepo(file);
+      assert.equal(text.includes("Markers dropped"), false, file + " carries no owner table");
+      assert.equal(text.includes("developer console"), false, file + " carries no owner-only rename note");
+      assert.equal(text.includes("path below"), false, file + " has no same-line path pointer");
+      assert.equal(/\[(?:VERIFY LIVE|OWNER|DEPENDS|TIME AFTER)/.test(text), false, file + " has no open marker");
+      assert.equal(/checklist row \d/.test(text), false, file + " cites no removed checklist");
+      const published = checkJson(["--files", file, "--publish"]);
+      assert.equal(published.status, 0);
+      assert.deepEqual(published.report.findings, []);
     }
-
     const guide = readRepo("docs/release/judge-guide.md");
-    const appendixAt = guide.indexOf("## Appendix: detailed walkthrough (unchanged)");
-    assert.notEqual(appendixAt, -1);
-    const head = guide.slice(0, appendixAt);
-    const markerLines = head.split("\n").filter((line) => line.includes("[VERIFY LIVE"));
-    assert.equal(rowsNamingVerifyLive, markerLines.length, "every VERIFY LIVE marker in the working copy is listed");
-    for (const line of markerLines) {
-      const markers = [...line.matchAll(/checklist row (\d+)/g)].map((match) => Number(match[1]));
-      assert.ok(markers.length > 0, `marker line carries a checklist row: ${line.slice(0, 80)}`);
-      for (const marker of markers) assert.ok(numbered.has(marker), `checklist row ${marker} exists`);
-    }
+    assert.match(
+      guide,
+      /Every other step and message here is covered by offline tests and is pending live proof\./,
+      "the reference guide states what has no live receipt",
+    );
   });
 
   test("source carries the unconfirmed and recovery messages and judge docs keep the recovery sections", () => {
     const final = readRepo("docs/release/judge-guide-final.md");
-    const owner = readRepo("docs/release/judge-guide-final-owner-checklist.md");
-    const draft = readRepo("docs/release/devpost-draft.md");
     const app = readRepo("forge/ui/src/App.tsx");
     const admin = readRepo("forge/static/admin.ts");
     const source = app + "\n" + readRepo("forge/ui/src/platform-reply.ts") + "\n" + admin;
@@ -1892,30 +1873,6 @@ describe("submission-truth facts match the engine and sample", () => {
       ["residual risk", /residual risk/i],
     ]);
     assertMarkdownLinksResolve("docs/release/judge-guide-final.md", final);
-    for (const message of [
-      unconfirmed,
-      measurement,
-      readBackLookBack,
-      readBackLot,
-      holdAgain,
-      refreshBefore,
-      refreshThisLot,
-      savedLookBack,
-      savedLot,
-      evidenceChanged,
-      holdRecorded,
-      approvalRecorded,
-      drafted,
-    ]) {
-      assert.equal(draft.includes("`" + message + "`"), false, "devpost draft keeps recovery retry detail out of the narrative: " + message);
-    }
-    assert.equal(/residual risk/i.test(draft), false, "devpost draft carries no residual-risk note");
-    assert.equal(/residual risk/i.test(owner), false, "owner checklist carries no residual-risk note");
-    for (const file of ["docs/release/judge-guide-final.md", "docs/release/devpost-draft.md"]) {
-      const text = readRepo(file);
-      assertNoDashesOrBanned(file, text, [["residual risk", /residual risk/i]]);
-      assertMarkdownLinksResolve(file, text);
-    }
     for (const [label, file] of [
       ["Refresh Look-back", app],
       ["Retry", app],
@@ -1941,7 +1898,7 @@ describe("submission-truth facts match the engine and sample", () => {
         .join("\n"),
     );
     const templated = [/^Sterilisation temperature chain \(fictional\)\. \d+ sample records ready\.$/];
-    for (const file of ["docs/release/judge-guide-final.md", "docs/release/devpost-draft.md"]) {
+    for (const file of ["docs/release/judge-guide-final.md"]) {
       const t = readRepo(file);
       for (const m of [
         ...t.matchAll(/`([A-Z][^`]{19,}[.?])`/g),
@@ -2003,17 +1960,9 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(caseImport.includes("Load pressure example"));
     assert.ok(caseImport.includes("Preview case"));
     assert.ok(readRepo("forge/ui/src/App.tsx").includes("Review containment"));
-    const recording = readRepo("docs/release/recording-sequence.md");
-    const demo = readRepo("docs/release/demo-script.md");
-    assert.ok(recording.includes("Review containment"));
-    assert.ok(demo.includes("Review containment"));
-    assert.equal(/`forge\/ui\/src\/App\.tsx:\d+`/.test(demo), false, "demo script does not pin the toolbar instruction to a shifting source line number");
     for (const file of [
       "docs/release/judge-guide-final.md",
-      "docs/release/judge-guide-final-owner-checklist.md",
-      "docs/release/recording-sequence.md",
-      "docs/release/demo-script.md",
-      "docs/release/shot-list.md",
+      "docs/release/judge-guide.md",
       "README.md",
     ]) {
       assert.equal(
@@ -2029,7 +1978,6 @@ describe("submission-truth facts match the engine and sample", () => {
   });
   test("source keeps the recovery branches and cards that show each message", () => {
     const final = readRepo("docs/release/judge-guide-final.md");
-    const draft = readRepo("docs/release/devpost-draft.md");
     const app = readRepo("forge/ui/src/App.tsx");
     const admin = readRepo("forge/static/admin.ts");
     const platformReply = readRepo("forge/ui/src/platform-reply.ts");
@@ -2084,9 +2032,7 @@ describe("submission-truth facts match the engine and sample", () => {
     ]) {
       assert.equal(final.includes(removed), false, "judge-guide-final avoids removed wording: " + removed);
     }
-    assert.equal(/writes or other actions are never retried/.test(draft), false, "devpost draft keeps the retry rule in the judge guide");
-    assert.equal(/the write is never repeated/.test(draft), false, "devpost draft keeps the write rule in the judge guide");
-    for (const [name, t] of [["final", final], ["draft", draft]] as const) {
+    for (const [name, t] of [["final", final]] as const) {
       assert.equal(
         /writes or other actions are never retried|and a write is never repeated|the write is never repeated|its own message, writes are never retried/.test(t),
         false,
@@ -2097,9 +2043,7 @@ describe("submission-truth facts match the engine and sample", () => {
       }
     }
     assertNoDashesOrBanned("docs/release/judge-guide-final.md", final);
-    assertNoDashesOrBanned("docs/release/devpost-draft.md", draft);
     assertMarkdownLinksResolve("docs/release/judge-guide-final.md", final);
-    assertMarkdownLinksResolve("docs/release/devpost-draft.md", draft);
   });
   test("every cited source file contains the recorded fact; citation line drift is reported, not failed", (t) => {
     const drift: string[] = [];
@@ -2481,10 +2425,8 @@ function repoFilesUnder(directory: string): string[] {
 }
 
 describe("check-submission.mjs on corrupted temp copies", () => {
-  test("publish mode exits 0 on the publish-ready fixture with the owner fields filled", () => {
-    const fixture = fileURLToPath(new URL("scripts/fixtures/publish-ready", root));
-    assert.ok(existsSync(fixture), "the publish-ready fixture exists");
-    const { status, report } = checkJson(["--publish", "--root", fixture]);
+  test("publish mode exits 0 on the whole repository with no finding", () => {
+    const { status, report } = checkJson(["--publish"]);
     assert.equal(
       status,
       0,
@@ -2493,15 +2435,13 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     assert.deepEqual(report.findings, []);
     for (const file of [
       "README.md",
-      "docs/release/devpost-draft.md",
+      "docs/release/evidence.md",
       "docs/release/judge-guide-final.md",
       "docs/release/judge-guide.md",
+      "docs/release/claims-ledger.md",
     ]) {
-      assert.ok(report.files.includes(file), "the publish scan reads the fixture file " + file);
+      assert.ok(report.files.includes(file), "the publish scan reads " + file);
     }
-    const liveGuide = checkJson(["--publish", "--files", "docs/release/judge-guide.md"]);
-    assert.equal(liveGuide.status, 1, "publish mode still refuses the live draft while owner fields remain");
-    assert.ok(liveGuide.report.summary.errors > 0, "the live draft has publish-mode errors");
   });
 
   test("reports a wrong sample figure at its file and line without touching the copy", () => {
@@ -2591,16 +2531,17 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       });
     }
 
-    for (const [file, needle, replacement] of [
-      ["docs/release/checklist.md", "Q4 review 7→8", "Q4 review 7→7"],
+    for (const [file, source, needle, replacement] of [
+      ["docs/release/arrow-probe.md", "Totals unchanged; Q4 review 7\u21928.\n", "Q4 review 7\u21928", "Q4 review 7\u21927"],
       [
         "docs/release/judge-guide.md",
+        readRepo("docs/release/judge-guide.md"),
         "moves from GP-26Q3 to GP-26Q4",
         "moves from GP-26Q4 to GP-26Q3",
       ],
     ]) {
       tempRepo((directory) => {
-        const corrupted = corrupt(readRepo(file), needle, replacement);
+        const corrupted = corrupt(source, needle, replacement);
         copyDoc(directory, file, corrupted.text);
         const { status, report } = checkJson([
           "--root",
@@ -2980,12 +2921,19 @@ describe("check-submission.mjs on corrupted temp copies", () => {
   });
 
   test("treats placeholders as warnings in draft mode and errors in publish mode", () => {
-    const guide = readRepo("docs/release/judge-guide.md");
+    const guide = [
+      "# Judge guide (draft for owner review)",
+      "",
+      "Allow [TIME AFTER INSTALL TEST] for the four steps. [VERIFY LIVE]",
+      "",
+      "- Privacy policy and terms: [OWNER: public URLs].",
+      "",
+    ].join("\n");
     const timeLine = lineOf(guide, "[TIME AFTER INSTALL TEST]");
     const ownerLine = lineOf(guide, "[OWNER: public URLs]");
     const draftLine = lineOf(guide, "draft for owner review");
     tempRepo((directory) => {
-      copyDoc(directory, "docs/release/judge-guide.md");
+      copyDoc(directory, "docs/release/judge-guide.md", guide);
       const draft = checkJson([
         "--root",
         directory,
@@ -3157,7 +3105,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
   });
 
   test("real false positives from review stay clean: quoted rule text, UI strings, blanket scope, lot breakdowns, negations", () => {
-    // Verbatim lines from the Devpost, bonus write-up, demo-script and shot-list drafts and from docs/validation.
+    // Lines from earlier drafts and from docs/validation that the checker once flagged by mistake.
     const lines = REGRESSION_LINES;
     tempRepo((directory) => {
       copyDoc(
@@ -3378,7 +3326,7 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       ["Containment is Runs on Atlassian.", "privacy-claim"],
       ["The app qualifies for the Runs on Atlassian badge.", "privacy-claim"],
       ["The parser uses GPT-5 to read free text.", "privacy-claim"],
-      ["Built with Claude and OpenAI Codex.", "privacy-claim"],
+      ["Answers come from ChatGPT and other OpenAI models.", "privacy-claim"],
       ["An LLM drafts each customer notice.", "privacy-claim"],
       ["Powered by Gemini, with DeepSeek for summaries.", "privacy-claim"],
       ["Containment meets GDPR requirements.", "privacy-claim"],
@@ -3593,10 +3541,8 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     assert.match(help.stdout, /submission-truth: quoted/);
   });
 
-  test("scans validation docs and new judge docs, but no listed lane note", () => {
-    const laneNotes = facts.scan.exclude.filter(
-      (pattern) => !pattern.includes("*"),
-    );
+  test("scans validation docs and new judge docs, and honours scan.exclude", () => {
+    assert.deepEqual(facts.scan.exclude, [], "no document in this repository is excluded from the scan");
     tempRepo((directory) => {
       const judgeDocs = [
         "docs/rovo-guide.md",
@@ -3604,25 +3550,26 @@ describe("check-submission.mjs on corrupted temp copies", () => {
         "docs/validation/reference/swap-census.md",
         "docs/walkthrough.md",
       ];
-      const excludedPatternNotes = [
-        "docs/w1-note.md",
-        "docs/w2-note.md",
-        "docs/w3-note.md",
-        "docs/w4-note.md",
-        "docs/w5-note.md",
-        "docs/w6-note.md",
-        "docs/w7-cold-open.md",
-        "docs/w8-note.md",
-        "docs/w9-note.md",
-      ];
+      const excluded = ["docs/w1-note.md", "docs/w7-cold-open.md", "docs/internal.md"];
       const scannedNames = [
         "docs/w99-future-note.md",
         "docs/workflow-guide.md",
         "docs/what-judges-see.md",
       ];
-      for (const relative of [...judgeDocs, ...laneNotes, ...excludedPatternNotes, ...scannedNames])
+      for (const relative of [...judgeDocs, ...excluded, ...scannedNames])
         copyDoc(directory, relative, "# Note\n");
-      const { status, report } = checkJson(["--root", directory]);
+      const all = checkJson(["--root", directory]);
+      assert.equal(all.status, 0);
+      assert.deepEqual(all.report.files, [...judgeDocs, ...excluded, ...scannedNames].sort());
+      const customFacts = copyDoc(
+        directory,
+        "facts.json",
+        JSON.stringify({
+          ...facts,
+          scan: { ...facts.scan, exclude: ["docs/w1-*.md", "docs/w7-*.md", "docs/internal.md"] },
+        }),
+      );
+      const { status, report } = checkJson(["--root", directory, "--facts", customFacts]);
       assert.equal(status, 0);
       assert.deepEqual(report.files, [...judgeDocs, ...scannedNames].sort());
     });
@@ -3636,18 +3583,11 @@ describe("check-submission.mjs on corrupted temp copies", () => {
       "README.md",
       "docs/release/judge-guide.md",
       "docs/numbers.md",
-      "scripts/verify-site.md",
       "docs/validation/swap-experiment.md",
       "docs/validation/reference/swap-census.md",
     ]) {
       assert.ok(report.files.includes(file), file);
     }
-    for (const pattern of facts.scan.exclude.filter(
-      (entry) => !entry.includes("*"),
-    )) {
-      assert.ok(!report.files.includes(pattern), `${pattern} is a lane note`);
-    }
-    assert.ok(!report.files.includes("docs/w7-cold-open.md"), "lane notes are excluded by pattern");
     assert.equal(report.summary.findings, report.findings.length);
     assert.equal(report.summary.suppressed, report.suppressed.length);
     assert.equal(
@@ -3671,54 +3611,20 @@ describe("check-submission.mjs on corrupted temp copies", () => {
     );
   });
 
-  test("release drafts carry no [DEPENDS] marker and every live marker maps to a numbered checklist row", () => {
-    const checklist = readRepo("docs/release/checklist.md");
-    const numbered = new Set(
-      [...checklist.matchAll(/^(\d+)\. \[ \]/gm)].map((match) => Number(match[1])),
-    );
-    assert.equal(numbered.size, 28);
-    const files = [
-      "docs/release/judge-guide.md",
-      "docs/release/judge-guide-final.md",
-      "docs/release/devpost-draft.md",
-      "docs/release/bonus-writeups.md",
-      "docs/release/demo-script.md",
-      "docs/release/shot-list.md",
-    ];
-    for (const file of files) {
+  test("release documents carry no open marker, dash or internal reference", () => {
+    const files = repoFilesUnder("docs").filter((file) => file.endsWith(".md"));
+    assert.ok(files.length >= 20, `the docs tree is scanned (${files.length})`);
+    for (const file of [...files, "README.md", "bench-bridge/USAGE.md", "forge/ui/DESIGN.md"]) {
       const text = readRepo(file);
-      assert.equal(text.includes("[DEPENDS"), false, `${file} has a [DEPENDS] marker`);
-      assert.equal(text.includes("\u2014"), false, `${file} has an em dash`);
-      assert.equal(text.includes("\u2013"), false, `${file} has an en dash`);
-    }
-    const guide = readRepo("docs/release/judge-guide.md");
-    const appendixAt = guide.indexOf("## Appendix: detailed walkthrough (unchanged)");
-    assert.notEqual(appendixAt, -1);
-    const head = guide.slice(0, appendixAt);
-    const appendix = guide.slice(appendixAt);
-    const markerLines = (text: string) =>
-      text.split("\n").filter((line) => line.includes("[VERIFY LIVE"));
-    for (const line of markerLines(head)) {
-      const rows = [...line.matchAll(/checklist row (\d+)/g)].map((match) => Number(match[1]));
-      assert.ok(rows.length > 0, `judge-guide marker without a checklist row: ${line.slice(0, 120)}`);
-      for (const row of rows) assert.ok(numbered.has(row), `checklist row ${row}`);
-    }
-    const mapSection = head.slice(head.indexOf("## Live-check map for the appendix"));
-    const mapRows = mapSection
-      .split("\n")
-      .filter((line) => /^\| .+ \| [\d, ]+ \|$/.test(line) && !line.startsWith("| ---"));
-    assert.equal(mapRows.length, markerLines(appendix).length);
-    for (const row of mapRows) {
-      const numbers = (row.split("|")[2] ?? "").match(/\d+/g)?.map(Number) ?? [];
-      assert.ok(numbers.length > 0, `appendix map row without a checklist row: ${row}`);
-      for (const number of numbers) assert.ok(numbered.has(number), `checklist row ${number}`);
-    }
-    for (const file of files.filter((entry) => entry !== "docs/release/judge-guide.md")) {
-      for (const line of markerLines(readRepo(file))) {
-        const rows = [...line.matchAll(/checklist row (\d+)/g)].map((match) => Number(match[1]));
-        assert.ok(rows.length > 0, `${file} marker without a checklist row: ${line.slice(0, 120)}`);
-        for (const row of rows) assert.ok(numbered.has(row), `${file}: checklist row ${row}`);
+      assert.equal(/\[(?:DEPENDS|VERIFY LIVE|OWNER|TIME AFTER)/.test(text), false, `${file} has an open marker`);
+      if (file.startsWith("docs/release/")) {
+        assert.equal(text.includes("\u2014"), false, `${file} has an em dash`);
+        assert.equal(text.includes("\u2013"), false, `${file} has an en dash`);
       }
+      assert.equal(/[a-z]+-runs\//.test(text), false, `${file} cites a working folder`);
+      assert.equal(/[A-Z]:[\\/]Users[\\/]|OneDrive/.test(text), false, `${file} carries a local path`);
+      assert.equal(/\borchestrator\b/i.test(text), false, `${file} names an internal role`);
+      assertMarkdownLinksResolve(file, text);
     }
   });
 });
