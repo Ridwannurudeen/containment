@@ -1507,6 +1507,11 @@ function buildNumberRules(facts, runtime, reader) {
   // Evidence shapes used by README.md and docs/release/evidence.md.
   add("readme-balance-readings", /\bOf the (\d+) BAL-01 readings from the June adjustment\b/g, (m, c) => c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings"));
   add("readme-balance-readings-plain", /\bamong the (\d+) readings taken on one balance\b/g, (m, c) => c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings"));
+  add("readme-forge-tests-plain", /\b([\d,]+) tests in (\d+) suites pass\b/g, (m, c) => {
+    c.expect(1, ledger?.forge?.[0], "recorded claims ledger forge tests");
+    c.expect(2, ledger?.forge?.[1], "recorded claims ledger forge suites");
+  });
+  add("readme-recovery-plain", /\b(\d+) sequences of interrupted writes\b/g, (m, c) => c.expect(1, r.recoveryTotal, "SEQUENCE_COUNT plus DIRECTED_VARIANTS"));
   add("readme-in-scope-of", /\b(\d+) of (\d+) measurements are in scope\b/g, (m, c) => {
     c.expect(1, f.sample.inScope, "facts.sample.inScope");
     c.expect(2, f.sample.measurements, "facts.sample.measurements");
@@ -1534,7 +1539,7 @@ function buildNumberRules(facts, runtime, reader) {
   add("readme-category-same-verdicts", /\b(\d+) exchanges keep the same individual verdicts\b/g, (m, c) => c.expect(1, f.census.categories["Same individual verdicts"], "facts.census.categories"));
   add("readme-category-same-flags", /\b(\d+) keep the same flagged IDs with different verdicts\b/g, (m, c) => c.expect(1, f.census.categories["Same flagged IDs, different verdicts"], "facts.census.categories"));
   add("readme-category-same-customers", /\b(\d+) change which flagged IDs require review while shipped customers stay the same\b/g, (m, c) => c.expect(1, f.census.differentFlaggedIdsSameCustomers, "facts.census.differentFlaggedIdsSameCustomers"));
-  add("readme-review-total", /\bIn total, (\d+) exchanges \((\d+) \+ (\d+)\) change which measurements require review\b/g, (m, c) => {
+  add("readme-review-total", /\b(\d+) exchanges \((\d+) \+ (\d+)\) change which measurements require review\b/g, (m, c) => {
     c.expect(1, f.census.flaggedChanged, "facts.census.flaggedChanged");
     c.expect(2, f.census.differentFlaggedIdsSameCustomers, "facts.census.differentFlaggedIdsSameCustomers");
     c.expect(3, f.census.differentShippedCustomers, "facts.census.differentShippedCustomers");

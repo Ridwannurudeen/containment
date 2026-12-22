@@ -272,6 +272,7 @@ test("README figures stay checked against runtime values", () => {
     ["151 to 150", "and all 151 keep the totals", "and all 150 keep the totals"],
     ["23 to 24", "among the 23 readings taken on one balance", "among the 24 readings taken on one balance"],
     ["52 to 53", "52 exchanges (36 + 16)", "53 exchanges (36 + 16)"],
+    ["16 to 17", "review and 16 change which shipped customers", "review and 17 change which shipped customers"],
     ["2,986 to 2,985", "2,986 tests in 29 suites", "2,985 tests in 29 suites"],
     ["305 to 306", "305 sequences", "306 sequences"],
   ]) {
