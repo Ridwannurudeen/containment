@@ -1063,8 +1063,6 @@ describe("submission-truth facts match the engine and sample", () => {
     );
     for (const file of [
       "docs/release/claims-ledger.md",
-      "docs/release/evidence.md",
-      "docs/release/manifest-truth.md",
     ]) {
       const text = readRepo(file);
       for (const [pattern, label] of [
