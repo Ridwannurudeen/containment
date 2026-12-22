@@ -2428,9 +2428,11 @@ footer {
   font-size: 12px;
   font-weight: 600;
 }
-.lots-table td,
-.lots-table tbody th {
-  padding-block: 14px;
+@media (min-width: 651px) {
+  .lots-table td,
+  .lots-table tbody th {
+    padding-block: 14px;
+  }
 }
 @media (max-width: 900px) {
   .impact-strip li {
@@ -2533,6 +2535,17 @@ button[aria-disabled="true"] {
   }
   .lots-table tr:last-child {
     border-bottom: 0;
+  }
+  .lots-table td[data-label="Disposition"] {
+    display: block;
+  }
+  .lots-table td[data-label="Disposition"]::before {
+    display: block;
+    margin-bottom: 4px;
+  }
+  .correction-compare .correction-table th,
+  .correction-compare .correction-table td {
+    padding-block: 4px;
   }
 }
 @media (max-width: 480px) {
