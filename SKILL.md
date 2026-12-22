@@ -44,8 +44,8 @@ Leave out any optional input you do not use. Never send null or an empty string.
 
 | Value | Meaning |
 | --- | --- |
-| `none` | No hold is recorded for this lot that you can see |
-| `awaiting` | The hold covers the current evidence. A different person must approve it |
+| `none` | No hold for this failed calibration is recorded that you can see. Another calibration may still hold the lot |
+| `awaiting` | Second-person approval is still missing for at least one cause. Follow `release.requiredAction` from `explain_verdict` |
 | `current` | A second person approved the current evidence. Jira still checks the release |
 | `stale-hold` | The hold covers earlier evidence and was not approved. Renew or clear it, as `release.requiredAction` says |
 | `expired` | The approval covers earlier evidence, so it no longer counts. Renew or clear the hold, as `release.requiredAction` says |
