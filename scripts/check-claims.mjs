@@ -64,6 +64,15 @@ const PENDING_ITEM_PATTERNS = new Map([
   ["teamwork-graph", /\blive Teamwork Graph onset candidate\b/i],
   ["mcp-read", /\bMCP\b/],
   ["mcp-refusal", /\bMCP\b/],
+  ["mcp-stale-refusal", /\bMCP\b/],
+  ["unapproved-refusal", /\brefusal before approval\b/i],
+  ["lot-approval", /\bapproving a held lot\b/i],
+  ["correction-import", /\bcorrection import\b/i],
+  ["stale-refusal", /\bstale[- ]approval\b/i],
+  ["own-hold-block", /\bsecond-person rule\b/i],
+  ["two-account-release", /\btwo-account\b/i],
+  ["draft-notice", /\bDraft notice\b/i],
+  ["impact-record", /\bopening the impact record\b/i],
 ]);
 const LIVE_CLAIM_ANY = /\b(?:seen|observed|verified|confirmed|measured)\s+live\s+on\s+(?:the\s+judged\s+build|production|candidate\s+\d+)\b/i;
 const CLAIM_ITEM_PATTERNS = new Map([
@@ -76,8 +85,25 @@ const CLAIM_ITEM_PATTERNS = new Map([
   ["teamwork-graph", /Teamwork Graph/i],
   ["mcp-read", /\bMCP\b/],
   ["mcp-refusal", /\bMCP\b/],
+  ["mcp-stale-refusal", /\bMCP\b/],
+  ["unapproved-refusal", /\bapproval\b/i],
+  ["lot-approval", /\bapproved\b/i],
+  ["correction-import", /\bimported\b/i],
+  ["stale-refusal", /\bstale approval\b/i],
+  ["own-hold-block", /\brepaired the hold\b/i],
+  ["two-account-release", /\btwo-account\b/i],
+  ["draft-notice", /\bDraft notice\b/i],
+  ["impact-record", /\bImpact (?:assessment )?record\b/i],
 ]);
-const UNRECEIPTED_ITEMS = /\b(?:guided setup|edit lab|first open|shared with another space|two-account|second-person rule|reconciler|guard recovery|phone layout|upgrade|distribution link|Get started|fresh software space|stale[- ]approv\w*|renewed approval|walkthrough|Draft notice|Withdraw draft|restricted-user|consent is missing|missing consent|Graph consent|escalation|app\.rovo|metrologist|practitioner)\b/i;
+// Wording that a seen-live claim may use only when it names a receipt for that item.
+const RECEIPT_ONLY_WORDING = [
+  [/\bMCP\b/, /^mcp-/],
+  [/\bstale[- ]approv\w*/i, /stale-refusal$/],
+  [/\b(?:two-account|second-person rule|renewed approval)\b/i, /^two-account-release$/],
+  [/\bDraft notice\b/i, /^draft-notice$/],
+  [/\bedit lab\b/i, /^edit-lab$/],
+];
+const UNRECEIPTED_ITEMS = /\b(?:guided setup|first open|shared with another space|reconciler|guard recovery|phone layout|upgrade|distribution link|Get started|fresh software space|walkthrough|Withdraw draft|restricted-user|consent is missing|missing consent|Graph consent|escalation|app\.rovo|metrologist|practitioner)\b/i;
 
 // Parses docs/release/live-receipts.md. Judged-build rows (L<n>-item) need
 // candidate, commit, version, environment "production", date, tester and an
@@ -3316,7 +3342,10 @@ function verifyLiveReceipts(documents, reader, runtime, result) {
         const found = ids.map((id) => receipts.judgedBuild.get(id));
         const record = { kind: "live-receipts", source: doc.label, line: row.line, claim: sentence.trim().slice(0, 160) };
         const unreceipted = sentence.match(UNRECEIPTED_ITEMS) ??
-          (found.some((entry) => entry?.item.startsWith("mcp-")) ? null : sentence.match(/\bMCP\b/));
+          RECEIPT_ONLY_WORDING
+            .filter(([, item]) => !found.some((entry) => entry && item.test(entry.item)))
+            .map(([wording]) => sentence.match(wording))
+            .find(Boolean);
         const missingIds = ids.filter((id, index) => !found[index]);
         const invalid = found.filter((entry) => entry && !entry.valid);
         const mismatched = ids.filter((id, index) => {

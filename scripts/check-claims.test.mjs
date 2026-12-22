@@ -516,7 +516,7 @@ test("a seen live on the judged build claim needs a matching live receipt with c
 test("no judged-build receipt item appears under Pending live proof", () => {
   const readme = read("README.md");
   assert.ok(/^## Pending live proof$/m.test(readme), "README has a Pending live proof section");
-  for (const item of ["Self-test", "Look-back", "Native Rovo agent live answers", "A live Teamwork Graph onset candidate", "Atlassian MCP use"]) {
+  for (const item of ["Self-test", "Look-back", "Native Rovo agent live answers", "A live Teamwork Graph onset candidate", "Atlassian MCP use", "Edit lab", "The stale approval refusal", "A two-account run", "Draft notice"]) {
     const overlap = verifyAll({
       overlays: new Map([[
         "README.md",
@@ -612,6 +612,10 @@ test("every Pending live proof item and unbacked item claimed seen live is red",
     "The full walkthrough with Draft notice and Withdraw draft was seen live on the judged build (receipt `L1-guided-setup`, guided setup).",
     "MCP enablement was seen live on the judged build (receipt `L5-rovo-answer`), no longer pending.",
     "MCP enablement was seen live on candidate 18.",
+    "A two-account run was seen live on the judged build (receipt `L2-self-test`, self-test).",
+    "Edit lab was seen live on the judged build (receipt `L2-self-test`, self-test).",
+    "Draft notice was seen live on the judged build (receipt `L2-self-test`, self-test).",
+    "The stale approval refusal was seen live on the judged build (receipt `L2-self-test`, self-test).",
     "A Teamwork Graph candidate was seen live on the judged build (receipt `L6-first-open`).",
     "Restricted-user refusal by Rovo was confirmed live on the judged build (receipt `L5-rovo-answer`).",
   ];

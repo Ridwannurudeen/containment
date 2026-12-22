@@ -70,10 +70,21 @@ Observed on app version 4.6.0 (commit `0046e49`) on Jira Cloud test sites on 22 
 - An outside test client, MCP Inspector, read the same totals and approval state through Atlassian MCP (seen live on the judged build, receipt `L8-mcp-read`).
 - The same client then tried to move the held lot to **Done** through Atlassian MCP, and Jira refused with `No current approval covers this lot` (seen live on the judged build, receipt `L9-mcp-refusal`).
 
+The correction story then ran on the same lot with two Jira accounts, A and B, and readings `GP-BAL01-03` and `GP-BAL01-17`, a different pair from the example above:
+
+- **Before approval.** Jira refused **Done** on the held lot with `No current approval covers this lot` (seen live on the judged build, receipt `L10-unapproved-refusal`).
+- **The correction.** After an approval, two corrected readings were imported: totals and the count needing review stayed the same, but Fictional Customer B left review (seen live on the judged build, receipt `L13-correction-import`).
+- **The stale approval.** The lot showed **Approval out of date**, and Jira refused **Done** on the stale approval (seen live on the judged build, receipt `L14-stale-refusal`).
+- **The same attempt through MCP.** Atlassian MCP got the same refusal on the stale approval (seen live on the judged build, receipt `L15-mcp-stale-refusal`).
+- **The second account.** Account A repaired the hold, and the app then disabled its **Approve release** button (seen live on the judged build, receipt `L17-own-hold-block`). Account B approved, which completed the two-account release to **Done** (seen live on the judged build, receipt `L18-two-account-release`).
+- **Draft notice** created a draft and sent nothing (seen live on the judged build, receipt `L19-draft-notice`).
+
+Both accounts belong to me, the developer. This proves the two-account rule, not a review by an independent person.
+
 ### Seen live on earlier versions
 
 - **App version 4.5.0, on a brand new Jira site with a different account.** The app installed in under a minute, guided setup finished all four steps in about two minutes, and Jira refused **Done** on the held lot (`S8-new-site-install`, `S9-guided-setup`).
-- **App version 4.3.0, the whole correction story.** I approved the lot and imported the corrected readings. Jira refused the outdated approval, and after a repaired hold and a new approval it accepted **Done**. This used one Jira account and the sample's fictional technician (`S7-stale-story`).
+- **App version 4.3.0, the one-account route.** With the sample's own correction file and its fictional technician, one Jira account completed the same story (`S7-stale-story`).
 - **App version 4.3.0, platform badge.** The app's page in Atlassian Administration showed the "Runs on Atlassian" badge (`S19-atlassian-badge`).
 
 ### Tested offline
@@ -89,16 +100,14 @@ Observed on app version 4.6.0 (commit `0046e49`) on Jira Cloud test sites on 22 
 The following are open until recorded on the judged build and are not claimed as live results here:
 
 - Guided setup on the judged build, last observed on app version 4.5.0 (`S9-guided-setup`).
-- The stale approval refusal and the release after renewal, last observed on app version 4.3.0 (`S7-stale-story`).
 - Installation from the distribution link, a populated upgrade and the Get started route. Creating a fresh software space from Configure on the judged build.
-- Edit lab, and a timed first open.
-- A two-account run of the second-person rule.
-- The full walkthrough in one run, including Draft notice and Withdraw draft.
+- A timed first open.
+- The full guided walkthrough in one run, Withdraw draft, and printing, downloading or attaching the impact record.
 - Guard recovery, the scheduled release sweep and the five-minute reconciler.
 - A workflow shared with another space, where guided setup is designed to stop.
 - The Teamwork Graph fallback on a site where consent is missing.
 - The phone layout, other Rovo agent questions, and restricted-user refusal.
-- Not done yet: a review of the method by an independent metrologist, and practitioner sessions.
+- Not done yet: a release approved by an independent person, a review of the method by an independent metrologist, and practitioner sessions.
 
 ## Known limits
 

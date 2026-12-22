@@ -12,7 +12,7 @@ The native Rovo agent and MCP tools use `check_fit_for_use`, `run_lookback`, `li
 
 `node scripts/check-manifest-schema.mjs`, run from `forge/` with a CLI that accepts the field, validates the exact manifest against that CLI's bundled schema, reports the manifest SHA-256 and schema version, and exits nonzero on rejection. That check is pending. The local wrapper skips direct schema validation.
 
-The native tool definitions establish source capability. Self-test's optional **Rovo/MCP handlers** row invokes the app's own read-only `run_lookback` handler on the sample failure; it does not check Rovo chat or MCP Connected apps. On the judged build a Rovo agent answer was seen, an outside MCP client read the evidence, and Jira refused that client's attempt to release the held lot ([live receipts](live-receipts.md), `L5-rovo-answer`, `L8-mcp-read`, `L9-mcp-refusal`).
+The native tool definitions establish source capability. Self-test's optional **Rovo/MCP handlers** row invokes the app's own read-only `run_lookback` handler on the sample failure; it does not check Rovo chat or MCP Connected apps. On the judged build a Rovo agent answer was seen, an outside MCP client read the evidence, and Jira refused that client's attempts to release the held lot, before approval and on a stale approval ([live receipts](live-receipts.md), `L5-rovo-answer`, `L8-mcp-read`, `L9-mcp-refusal`, `L15-mcp-stale-refusal`).
 
 ## Release settings and approval limits
 

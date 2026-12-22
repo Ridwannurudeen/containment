@@ -896,16 +896,16 @@ describe("submission-truth facts match the engine and sample", () => {
     );
     const pendingBullets = pendingSection.split(/\r?\n/).filter((line) => line.startsWith("- "));
     assert.ok(pendingBullets.length > 0, "the Pending live proof list is not empty");
-    for (const required of [/distribution link/i, /populated upgrade/i, /stale approval/i, /guard recovery/i, /reconciler/i, /two-account/i, /Teamwork Graph/i, /phone layout/i, /guided setup/i, /walkthrough/i]) {
+    for (const required of [/distribution link/i, /populated upgrade/i, /timed first open/i, /guard recovery/i, /reconciler/i, /Withdraw draft/i, /Teamwork Graph/i, /phone layout/i, /guided setup/i, /walkthrough/i]) {
       assert.ok(pendingBullets.some((bullet) => required.test(bullet)), "Pending live proof still lists " + required);
     }
     // Every item that was pending on main stays pending here.
     const mainPending: Array<[string, RegExp]> = [
       ["distribution install and upgrade", /distribution link/i],
       ["fresh software space from Configure", /Creating a fresh software space from Configure on the judged build/i],
-      ["stale approval refusal", /stale approval/i],
+      ["timed first open", /timed first open/i],
       ["guard recovery and reconciler", /guard recovery/i],
-      ["two-account run", /two-account/i],
+      ["withdrawn draft", /Withdraw draft/i],
       ["Teamwork Graph", /Teamwork Graph/i],
       ["phone layout", /phone layout/i],
       ["Rovo answers", /Rovo agent questions/i],
