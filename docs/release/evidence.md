@@ -4,7 +4,7 @@ What backs the claims in the [README](../../README.md): live observations, the e
 
 ## Seen live on staging
 
-On 19 Dec 2026 (staging candidate 3) the live Jira validator refused the stale approval, released after renewed approval, and Teamwork Graph returned 1 onset candidate that direct links did not. These staging receipts are recorded in `docs/release/judge-guide.md` under "Staging evidence (19 and 20 Dec 2026)". On 21 Dec 2026 (candidates 16 and 17, `S1` to `S5` in `docs/release/live-receipts.md`), approval, swap import, stale-approval revert, repair, renewal and Done stuck after reload were observed. Re-verification on the judged build is pending. A staging receipt is not proof on the judged build.
+On 19 Dec 2026 (staging candidate 3) the live Jira validator refused the stale approval, released after renewed approval, and Teamwork Graph returned 1 onset candidate that direct links did not. These staging receipts are recorded in `docs/release/judge-guide.md` under "Staging evidence (19 and 20 Dec 2026)". On 21 Dec 2026 (candidates 16 and 17, `S1` to `S5` in `docs/release/live-receipts.md`), approval, swap import, stale-approval revert, repair, renewal and Done stuck after reload were observed. A staging receipt is not proof on the judged build. The judged build ran the same sequence live on 21 Dec 2026 (`S7-stale-story`), with one Jira account and the sample's fictional technician.
 
 ## Fictional mass-v3 sample
 
@@ -50,4 +50,4 @@ Of the 23 BAL-01 readings from the June adjustment, there are 151 eligible cross
 | `node scripts/check-submission.mjs` | 0 errors | Checks the submission documents in draft mode |
 | `node scripts/repin-ledger.mjs --check` | exit 0 | Checks that every claims ledger citation still points at the quoted source |
 
-Parameterized suites expand the static test declarations to the runtime counts above. `forge` runs 29 suites.
+Parameterized suites expand the static test declarations to the runtime counts above.

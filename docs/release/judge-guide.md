@@ -39,7 +39,7 @@ On a thermal site, Configure hides the mass-v3-only controls: **Preview the inve
 
 The walkthrough was verified on staging candidate 3, 19 Dec 2026: guided setup reached all four steps Done, the hero walkthrough passed steps 2 to 6 including the stale-approval refusal and the release after renewal, and Teamwork Graph found 1 candidate that direct links did not. The admin page title read Containment and the site showed no Rovo entry point on staging candidate 4, 19 Dec 2026. The panel auto-retry loaded through "Updating evidence…" without a click, and Review containment brought Lots and customers into view, on staging candidate 5, 19 Dec 2026. The saved-onset header was verified on staging candidate 6, 19 Dec 2026. The trigger lease fix was verified on staging candidate 7, 19 Dec 2026; measured on staging, the warm panel load took about 5 seconds after Jira rendered. The saved-onset next action appeared once, in the header, and the panel loaded without an error or Retry, on staging candidate 8, 20 Dec 2026; the cold storage path on a fresh install has not been seen live yet. The Look-back panel loaded normally with the new Jira response readers on staging candidate 9, 20 Dec 2026; the admin preflight and guided setup were not re-run live on candidate 9. The slow-load line and fixed error wording have not been seen live yet. A staging receipt is not proof on the judged build.
 
-## Judged build and recent staging receipts (21 Dec 2026)
+## Judged build and recent staging receipts (21 and 22 Dec 2026)
 
 Production candidate 20 (main `c38db63`, app version 4.3.0) was observed in the browser on two Jira Cloud test sites on 22 Dec 2026; the rows are recorded in `docs/release/live-receipts.md`. On the judged build:
 
