@@ -456,23 +456,18 @@ async function graphProbe(check: OptionalCheck): Promise<OptionalCheck> {
         );
       }),
     ]);
-    const linked = discovery.candidates.filter(
-      (candidate) => candidate.relation === "linked",
-    );
-    const hierarchy = discovery.hierarchyUnavailable
-      ? " Graph hierarchy not available, so same-parent items are not read; linked items still are."
-      : "";
-    return discovery.candidates.length
+    const linked = discovery.candidates.length;
+    return linked
       ? {
           name: check.name,
           ok: true,
-          message: `Live browser probe: the Teamwork Graph answered as you with ${linked.length || discovery.candidates.length} work item${(linked.length || discovery.candidates.length) === 1 ? "" : "s"} ${linked.length ? "linked to" : "related to"} ${target}.${hierarchy} ${GRAPH_PREVIEW}`,
+          message: `Live browser probe: the Teamwork Graph answered as you with ${linked} work item${linked === 1 ? "" : "s"} linked to ${target}. ${GRAPH_PREVIEW}`,
         }
       : {
           name: check.name,
           ok: false,
           inconclusive: true,
-          message: `Live browser probe: the Teamwork Graph answered as you but listed no work items linked to ${target}, although the sample links it to the reference standard it calibrates in Jira. A disabled graph scope or missing consent also returns an empty answer, so Graph context is not confirmed.${hierarchy} ${GRAPH_PREVIEW}`,
+          message: `Live browser probe: the Teamwork Graph answered as you but listed no work items linked to ${target}, although the sample links it to the reference standard it calibrates in Jira. A disabled graph scope or missing consent also returns an empty answer, so Graph context is not confirmed. ${GRAPH_PREVIEW}`,
         };
   } catch (error: unknown) {
     return {

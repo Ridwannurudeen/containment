@@ -144,8 +144,6 @@ const range = (values: [number, number], format = number) =>
 
 function onsetSourceLabel(candidate: OnsetCandidate): string {
   if (candidate.source === "jira-link") return "Direct Jira link";
-  if (candidate.graphSource === "same-parent")
-    return "Teamwork Graph: same parent";
   if (candidate.graphSource === "two-hops")
     return "Teamwork Graph: two links away";
   return "Teamwork Graph: linked";
@@ -308,7 +306,6 @@ function Timeline({
   onSelect,
   candidates = [],
   graph,
-  graphHierarchyUnavailable,
   graphTwoHopsPartial,
   graphSkipped,
   pinned,
@@ -325,7 +322,6 @@ function Timeline({
   onSelect(id: string): void;
   candidates?: OnsetCandidate[];
   graph?: "read" | "empty" | "unavailable" | "unchecked";
-  graphHierarchyUnavailable?: boolean;
   graphTwoHopsPartial?: boolean;
   graphSkipped?: number;
   /** The candidate whose marker produced the current preview, if any. */
@@ -401,7 +397,6 @@ function Timeline({
       <div ref={ref}>
         {(candidates.length > 0 ||
           graph ||
-          graphHierarchyUnavailable ||
           graphTwoHopsPartial) && (
           <div className="onset-events">
             <h3>Linked onset candidates</h3>
@@ -425,9 +420,6 @@ function Timeline({
                       ? "Teamwork Graph items could not be checked; Jira links only."
                       : "The investigation is complete using Jira links. Teamwork Graph adds hierarchy context when available."}
               </p>
-            )}
-            {graphHierarchyUnavailable && (
-              <p className="muted">Graph hierarchy not available.</p>
             )}
             {graphTwoHopsPartial && (
               <p className="muted">
@@ -1448,9 +1440,6 @@ export function LookBack({
                 investigationState.contextError)
                 ? undefined
                 : investigationState.graph
-            }
-            graphHierarchyUnavailable={
-              investigationState.graphHierarchyUnavailable
             }
             graphTwoHopsPartial={investigationState.graphTwoHopsPartial}
             graphSkipped={investigationState.context?.graphSkipped}

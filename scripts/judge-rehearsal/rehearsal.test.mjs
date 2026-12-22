@@ -1372,7 +1372,7 @@ test("rehearsal selectors and app-text regexes match their source", async (t) =>
   checkPattern(assetTag, "sample", "asset label", assetSummary);
   checkPattern(assetTag, "sample", "asset tag", 'kind: "asset tag",');
   checkSource("onset candidate rendering", "panel", ": {candidate.summary}", "{candidate.dateSource} · {onsetSourceLabel(candidate)}");
-  for (const context of ["same parent", "two links away", "linked"]) {
+  for (const context of ["two links away", "linked"]) {
     const label = `Teamwork Graph: ${context}`;
     checkPattern(/Teamwork Graph/i, "panel", label, `return "${label}";`);
   }
