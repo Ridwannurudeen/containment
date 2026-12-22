@@ -149,7 +149,7 @@ test("the lot banner states what the panel computed, and one approved source nev
   assert.deepEqual(banner(set("awaiting", true)), [["warning", "Waiting for approval", "true"]]);
   assert.deepEqual(banner(set("stale", true)), [["danger", "Approval out of date", "true"]]);
   assert.deepEqual(banner(set("current", false)), [["success", "Approved", "true"]]);
-  assert.deepEqual(banner(set("current", false, "Done")), [["success", "Released with approval", "true"]]);
+  assert.deepEqual(banner(set("current", false, "Done")), [["success", "Approved and released", "true"]]);
   assert.deepEqual(banner(set("awaiting", true, "Done")), [["danger", "No valid approval", "true"]]);
   assert.deepEqual(
     banner((snapshot) => {
@@ -167,6 +167,62 @@ test("the lot banner states what the panel computed, and one approved source nev
     banner(({ lotContext }) => Object.assign(lotContext!, { held: false, approval: "none", releaseBlocked: false, revision: "a".repeat(64), sources: [], changes: [] })),
     [["neutral", "No hold needed", "true"]],
   );
+});
+
+function bannerStates(change: (lot: NonNullable<PanelData["lotContext"]>) => void) {
+  const snapshot = data();
+  Object.assign(snapshot.lotContext!, { revision: "a".repeat(64), releaseBlocked: true, changes: [] });
+  change(snapshot.lotContext!);
+  const view = render(<Panel data={snapshot} openIssue={() => {}} />);
+  const states = [...view.container.querySelectorAll<HTMLElement>(".banner")].map(
+    (node) => [node.dataset.tone, node.querySelector(".plate strong")!.textContent],
+  );
+  view.unmount();
+  return states;
+}
+
+test("a current hold on a lot its source does not flag asks for clearing and is never called out of date", () => {
+  for (const approval of ["awaiting", "current"] as const) {
+    const states = bannerStates((lot) => {
+      Object.assign(lot, { approval, releaseBlocked: approval !== "current" });
+      Object.assign(lot.sources[0], {
+        approval, readings: [], clearable: true, priorApproval: approval === "current" ? true : undefined,
+      });
+    });
+    assert.deepEqual(states.at(-1), ["warning", "Hold to clear"]);
+    assert.ok(states.every(([, label]) => !/out of date/.test(label!)), JSON.stringify(states));
+  }
+  const outdated = bannerStates((lot) =>
+    Object.assign(lot.sources[0], { approval: "stale", readings: [], clearable: true, priorApproval: true }));
+  assert.deepEqual(outdated, [["danger", "Approval out of date"]]);
+});
+
+test("the lot banner calls an approval out of date only when the outdated hold was approved", () => {
+  const states = (signed: boolean) => bannerStates((lot) => {
+    lot.approval = "current";
+    Object.assign(lot.sources[0], { approval: "current", priorApproval: true });
+    lot.sources.push({
+      ...lot.sources[0], issueId: "19999", calibrationId: "SECOND-FAILURE", approval: "stale",
+      priorApproval: signed ? true : undefined,
+    });
+  });
+  assert.deepEqual(states(false)[0], ["danger", "Hold out of date"]);
+  assert.deepEqual(states(true)[0], ["danger", "Approval out of date"]);
+});
+
+test("What to do next never puts the approved tick beside a lot another calibration may still block", () => {
+  for (const released of [false, true]) {
+    const snapshot = calibrationData();
+    snapshot.containment = {
+      holds: [{ lotId: "GP-26Q4", held: true, approved: true, gate: "approved", released, generation: "g1" }],
+    } as unknown as PanelData["containment"];
+    const view = render(<Panel data={snapshot} openIssue={() => {}} />);
+    const chip = [...view.container.querySelectorAll<HTMLElement>(".next-action .chip")].find(
+      (node) => node.textContent === (released ? "In a release status" : "On hold"),
+    )!;
+    assert.equal(chip.dataset.tone, "info");
+    view.unmount();
+  }
 });
 
 test("lot panel explains which source needs onset re-approval", () => {

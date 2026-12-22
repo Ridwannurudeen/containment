@@ -61,12 +61,13 @@ type Source = LotContext["sources"][number];
 export function sourceState(lot: LotContext, source: Source, released: boolean, escalates: boolean): State {
   const approval = source.approval ??
     (source.approvedSource && lot.approval === "current" ? "current" : undefined);
-  if (approval === "stale" || source.clearable) return outdated(source.priorApproval === true);
+  if (approval === "stale") return outdated(source.priorApproval === true);
   if (escalates) return { tone: "danger", label: "No valid approval" };
+  if (source.clearable) return { tone: "warning", label: "Hold to clear" };
   switch (approval) {
     case "current":
       return lot.releaseBlocked === false && lot.sources.length === 1
-        ? { tone: "success", label: released ? "Released with approval" : "Approved" }
+        ? { tone: "success", label: released ? "Approved and released" : "Approved" }
         : { tone: "success", label: "Approval current" };
     case "none":
       return { tone: "warning", label: "No hold yet" };
@@ -85,13 +86,14 @@ export function sourceState(lot: LotContext, source: Source, released: boolean, 
 /** The state of the whole lot across its sources, for lots one source banner cannot speak for. */
 export function lotState(lot: LotContext, released: boolean, restricted: boolean): State {
   if (released && lot.releaseBlocked) return { tone: "danger", label: "No valid approval" };
-  if (lot.approval === "stale" || lot.sources.some(({ approval }) => approval === "stale"))
-    return outdated(lot.sources.some(({ priorApproval }) => priorApproval === true));
+  const stale = lot.sources.filter(({ approval }) => approval === "stale");
+  if (lot.approval === "stale" || stale.length > 0)
+    return outdated(stale.some(({ priorApproval }) => priorApproval === true));
   if (restricted) return { tone: "warning", label: "Not confirmed" };
   if (lot.approval === "repair") return { tone: "warning", label: "Hold needs repair" };
   if (lot.releaseBlocked) return { tone: "warning", label: "Not ready for release" };
   if (lot.sources.length > 0 || lot.held)
-    return { tone: "success", label: released ? "Released with approval" : "Approved" };
+    return { tone: "success", label: released ? "Approved and released" : "Approved" };
   return { tone: "neutral", label: "No hold needed" };
 }
 

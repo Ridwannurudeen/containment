@@ -2171,7 +2171,7 @@ export function Panel({
               return (
                 <Fragment key={lot}>
                   <p>
-                    <strong><Chip tone={chip?.tone ?? "warning"}>{state!.released ? "In a release status" : "On hold"}</Chip><span className="sr-only">: </span>lot {lot}.</strong>{" "}
+                    <strong><Chip tone={state!.gate === "approved" ? "info" : chip?.tone ?? "warning"}>{state!.released ? "In a release status" : "On hold"}</Chip><span className="sr-only">: </span>lot {lot}.</strong>{" "}
                     {state!.gate === "approved"
                       ? state!.released
                         ? "Approval from this calibration covers the current evidence, so this calibration needs nothing more on this lot."

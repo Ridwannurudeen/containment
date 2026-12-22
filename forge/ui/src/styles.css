@@ -691,6 +691,7 @@ section.tabpanel {
   flex: 0 1 0;
   min-width: 4px;
   background: currentColor;
+  forced-color-adjust: none;
 }
 .failure-heading p.verdict-counts {
   margin-bottom: 8px;
