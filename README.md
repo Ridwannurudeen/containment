@@ -20,7 +20,7 @@ In the fictional mass-v3 sample, 65 of 71 measurements are in scope and 16 resul
 
 The totals have not moved: 49 still conform, 8 now fail and 8 indeterminate, with 16 results requiring review. But Fictional Customer B leaves review and Fictional Customer C stays in review. GP-26Q2 goes from 1 to 0, and GP-26Q4 goes from 7 to 8. The approval covered the earlier evidence, so it no longer counts, and Containment is designed to refuse the move to **Done** until the hold is repaired and approved again.
 
-We then tried every swap between lots among the 23 readings taken on one balance after it was adjusted against the failed weight. There are 151. All 151 keep the totals of 49 / 8 / 8, but 52 exchanges (36 + 16) change which measurements require review and 16 change which shipped customers need review. [See every swap](docs/validation/swap-experiment.md).
+We then tried every swap between lots among the 23 readings taken on one balance after it was adjusted against the failed weight. There are 151, and all 151 keep the totals of 49 / 8 / 8, but 52 exchanges (36 + 16) change which measurements require review and 16 change which shipped customers need review. [See every swap](docs/validation/swap-experiment.md).
 
 ## What it does
 

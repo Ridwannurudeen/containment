@@ -269,7 +269,7 @@ test("README figures stay checked against runtime values", () => {
     ["65 to 64", "65 of 71 measurements are in scope", "64 of 71 measurements are in scope"],
     ["lot table 7 to 6", "in `GP-26Q4` | 7 | 8 |", "in `GP-26Q4` | 6 | 8 |"],
     ["review table 16 to 15", "| Results needing review | 16 | 16 |", "| Results needing review | 16 | 15 |"],
-    ["151 to 150", "All 151 keep the totals", "All 150 keep the totals"],
+    ["151 to 150", "and all 151 keep the totals", "and all 150 keep the totals"],
     ["23 to 24", "among the 23 readings taken on one balance", "among the 24 readings taken on one balance"],
     ["52 to 53", "52 exchanges (36 + 16)", "53 exchanges (36 + 16)"],
     ["2,986 to 2,985", "2,986 tests in 29 suites", "2,985 tests in 29 suites"],
