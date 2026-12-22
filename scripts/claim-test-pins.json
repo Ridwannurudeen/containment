@@ -11,7 +11,7 @@
   "seeded interruption and recovery sequences keep release safety invariants": "f2118de76f6813ae5e46626deda0128604f3e091bb518d912473cc0e7d26c42f",
   "swap lifecycle: every eligible cross-lot BAL-01 exchange keeps the totals, stales the approval and separates withdrawal from release": "9d246b4440cef98c33f8041d4282680c477bdc9a2a45bb93a86e42db501fb23d",
   "the corrected export swaps the recorded values of GP-BAL01-03 and GP-BAL01-20 only": "aff3a334ef7b232d8f6bd9753df27d290483d177af2c34e6627174b6c6df2c24",
-  "the full walkthrough keeps every feature on one evidence identity from setup to clearing the July preview": "30216e111e848f8245ba90543a6de5d9e9d67ad1656a18b06b0d87fef45f4672",
+  "the full walkthrough keeps every feature on one evidence identity from setup to clearing the July preview": "a063fff904604d332452742f325fa212434ce09cd2e193159e9f0d7d69862f4f",
   "the native agent and MCP server share five GET tools and keep the app identity": "b27130f8d29672cb98196092b89230c5c8b3a3c5d304f4d41b66189e7f8130f3",
   "the slow-load line appears after 8 s with no data and disappears when data arrives": "af3094784a70a49b1d93645b352dd98aab2d8758e81301329c2c3c1575d89491",
   "the swap atlas totals are 151 cross-lot in-scope BAL-01 exchanges, 52 flagged-reading changes and 16 shipped-customer changes": "948db413477202249534921b5760643e4886371f60d8d8eeff099ec3afc23433",
