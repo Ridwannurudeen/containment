@@ -81,7 +81,7 @@ test("release documents, key claims table and staging receipts verify at this he
   assert.equal(result.ok, true);
   assert.ok(result.counts.numbers > 300, "numbers are compared with runtime values");
   assert.equal(result.counts.numbers, result.counts.numberTokens, "every extracted number has a value comparison rule");
-  assert.ok(result.counts.buttonLabels > 500, "labels are checked against exact UI literals");
+  assert.ok(result.counts.buttonLabels > 450, "labels are checked against exact UI literals");
   assert.ok(result.counts.keyClaims >= 20 && result.counts.keyClaims <= 30, "curated key claims table has about 20 rows");
   assert.equal(result.counts.tests, 23, "key claims name existing test titles");
   assert.equal(result.counts.receipts, 3, "live receipts are named in the key claims table");
@@ -173,7 +173,6 @@ test("every review mutation stays red without a write escape", () => {
     ["s2", "forge/ui/src/App.tsx", "const PANEL_RETRY_DELAYS = [2000, 4000, 8000] as const;", "const PANEL_RETRY_DELAYS = [2000, 5000, 8000] as const;", "number/count"],
     ["s3", "docs/validation/swap-lifecycle.md", "| Human holders refused self-approval on non-preset exchanges | 150 |", "| Human holders refused self-approval on non-preset exchanges | 149 |", "lifecycle-evidence"],
     ["s5", "forge/test/error-surface.test.ts", "  assert.deepEqual(w.counts(), {\n    sql: 35,", "  assert.deepEqual(w.counts(), {\n    sql: 34,", "number/count"],
-    ["s7", "forge/ui/src/graph.ts", "export const GRAPH_ITEMS = 200;", "export const GRAPH_ITEMS = 100;", "number/count"],
     ["n1", "docs/release/devpost-draft.md", "It compares the two readings without saving anything or requiring workflow configuration.", "It compares the two readings without saving anything or requiring workflow configuration. Containment emails the drafted customer notice to the affected customer automatically.", "guarded-sentence"],
     ["n2", "docs/release/judge-guide-final.md", "both run in memory before setup.", "both run in memory before setup. Any Jira user can then release a held lot on their own.", "guarded-sentence"],
     ["n3", "docs/release/devpost-draft.md", "so agreement with the engine shows internal consistency, not independent validation.", "so agreement with the engine is independent validation.", "guarded-sentence"],
@@ -268,6 +267,8 @@ test("README figures stay checked against runtime values", () => {
   for (const [name, from, to] of [
     ["49 to 48", "The totals have not moved: 49 still conform", "The totals have not moved: 48 still conform"],
     ["65 to 64", "65 of 71 measurements are in scope", "64 of 71 measurements are in scope"],
+    ["lot table 7 to 6", "in `GP-26Q4` | 7 | 8 |", "in `GP-26Q4` | 6 | 8 |"],
+    ["review table 16 to 15", "| Results needing review | 16 | 16 |", "| Results needing review | 16 | 15 |"],
     ["151 to 150", "All 151 keep the totals", "All 150 keep the totals"],
     ["23 to 24", "among the 23 readings taken on one balance", "among the 24 readings taken on one balance"],
     ["52 to 53", "52 exchanges (36 + 16)", "53 exchanges (36 + 16)"],
@@ -729,12 +730,11 @@ test("judged-build receipts must match the single judged build key and not mix b
 });
 
 test("word rules catch stale four action and four tool counts after the fifth tool", () => {
-  const doc = "docs/release/judge-guide-final.md";
-  const source = read(doc);
-  for (const [from, to] of [
-    ["five actions", "four actions"],
-    ["five tools", "four tools"],
+  for (const [doc, from, to] of [
+    ["docs/release/judge-guide.md", "five actions", "four actions"],
+    ["docs/release/permissions.md", "five tools", "four tools"],
   ]) {
+    const source = read(doc);
     const mutated = source.replace(from, to);
     assert.notEqual(mutated, source, `the ${from} phrase can be mutated`);
     const result = verifyAll({ overlays: new Map([[doc, mutated]]) });

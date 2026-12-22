@@ -1507,6 +1507,18 @@ function buildNumberRules(facts, runtime, reader) {
   // Evidence shapes used by README.md and docs/release/evidence.md.
   add("readme-balance-readings", /\bOf the (\d+) BAL-01 readings from the June adjustment\b/g, (m, c) => c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings"));
   add("readme-balance-readings-plain", /\bamong the (\d+) readings taken on one balance\b/g, (m, c) => c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings"));
+  add("readme-in-scope-of", /\b(\d+) of (\d+) measurements are in scope\b/g, (m, c) => {
+    c.expect(1, f.sample.inScope, "facts.sample.inScope");
+    c.expect(2, f.sample.measurements, "facts.sample.measurements");
+  });
+  add("readme-before-after-review", /\| Results needing review \| (\d+) \| (\d+) \|/g, (m, c) => {
+    c.expect(1, f.sample.requireReview, "facts.sample.requireReview");
+    c.expect(2, f.corrected.requireReview, "facts.corrected.requireReview");
+  });
+  add("readme-before-after-lot", /\| Results needing review in `GP-26Q4` \| (\d+) \| (\d+) \|/g, (m, c) => {
+    c.expect(1, f.sample.lotReview["GP-26Q4"], "facts.sample.lotReview");
+    c.expect(2, f.corrected.lotReview["GP-26Q4"], "facts.corrected.lotReview");
+  });
   add("readme-exchange-products", /(\d+) eligible cross-lot exchanges among different lots \((\d+) x (\d+) \+ (\d+) x (\d+) \+ (\d+) x (\d+)\)/g, (m, c) => {
     const q2 = f.census.balanceByLot["GP-26Q2"];
     const q3 = f.census.balanceByLot["GP-26Q3"];

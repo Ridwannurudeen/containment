@@ -1191,7 +1191,7 @@ test("R11 lot explanation sees Jira-only hold markers and SQL approval never aut
   }
 });
 
-test("w2-r refuses lot approval when Jira shipment changes on the second read", async (context) => {
+test("refuses lot approval when Jira shipment changes on the second read", async (context) => {
   const app = fixture("step", "jira", "mass-v3");
   const { runtime } = registerTestRuntime(context, app);
   const caller = { ...CONTEXT, principal: { accountId: runtime.aaid } };
@@ -1255,7 +1255,7 @@ test("w2-r refuses lot approval when Jira shipment changes on the second read", 
   ).release.approvalState, "expired");
 });
 
-test("w2-r a Jira key follows amended evidence and renewed approval independently", async (context) => {
+test("a Jira key follows amended evidence and renewed approval independently", async (context) => {
   const app = fixture("step", "jira", "mass-v3");
   const { runtime } = registerTestRuntime(context, app);
   const caller = { ...CONTEXT, principal: { accountId: runtime.aaid } };
@@ -1473,7 +1473,7 @@ test("RI both registered actions show the amended BAL-03 readings after the save
   ]);
 });
 
-test("w2-r only a live, unique failed Calibration Jira key resolves", async () => {
+test("only a live, unique failed Calibration Jira key resolves", async () => {
   const app = fixture();
   const failure = app.items.get(app.failure.issueId!)!;
   failure.key = "CURRENT-17";

@@ -39,9 +39,9 @@ You need to be an organization admin on a test Jira site with a blank team-manag
 1. Open Jira Settings (the gear) > Marketplace apps > Take me there. In the three-dot menu on the **Containment** row, choose **Configure**.
 2. Choose a **Software space**, **Work-item type** and **Work-item link type**, then **Run guided setup**.
 3. Choose **Open failed calibration**. On a new site the panel starts hidden: click the **View app actions** icon under the title and choose **Look-back**.
-4. Open lot `GP-26Q4` and try **Done**. In the lot's **Containment** panel choose **Approve release**, but do not move the lot yet.
+4. Open lot `GP-26Q4` and try **Done**: Jira refuses. In the lot's **Containment** panel choose **Approve release**, but do not move the lot yet.
 5. Choose **Open source calibration**, then **Edit lab** > **CSV import** > **Load corrected export** > **Preview import** > **Import 2 measurements**. Import this exact file. If you save any other change, the repaired hold becomes yours and a second Jira account must approve it.
-6. Go back to `GP-26Q4` and try **Done** again. Choose **Repair hold**, then **Approve release**, then move it to **Done**.
+6. Go back to `GP-26Q4` and try **Done** again: Jira refuses the old approval. Choose **Repair hold**, then **Approve release**, then move it to **Done**.
 
 **Preview the investigation** and **Preview the correction** on the Configure page show the same story before setup, without writing to Jira. The [judge guide](docs/release/judge-guide-final.md) has the full walkthrough and a troubleshooting table; the [detailed reference](docs/release/judge-guide.md) explains each step.
 
@@ -49,7 +49,7 @@ You need to be an organization admin on a test Jira site with a blank team-manag
 
 Everything runs on Forge and Jira. There is no server of our own, and the manifest declares no external egress.
 
-- **Forge SQL** stores the readings, holds and approvals. The evidence has a SHA-256 hash, and an approval counts only while that hash still matches.
+- **Forge SQL** stores the readings, holds and approvals. The evidence has a SHA-256 hash, and an approval counts only while that hash and the lab's revision still match.
 - **The release gate** is a `jira:workflowValidator` that guided setup adds to the transitions into your release status. Each refusal gives the reason and the next step.
 - **Custom UI** panels sit on the calibration, instrument and lot work items, with a **Lab** project page and a **Configure** admin page.
 - **Rovo and MCP.** The Rovo agent **Containment look-back** and the Atlassian MCP module share five read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict` and `list_open_investigations`. They save and post nothing.
@@ -86,14 +86,14 @@ Production candidate 20 (main `c38db63`, app version 4.3.0), observed on two Jir
 The following are open until recorded on the judged build and are not claimed as live results here:
 
 - Installation from the distribution link, a populated upgrade and the Get started route. Creating a fresh software space from Configure on the judged build. Link install, Get started and space creation were observed on production candidate 19 (`S6-link-install`).
-- A receipt dated 22 Dec 2026 for the stale approval refusal and the release after renewal. The same build did both live on 21 Dec 2026 (`S7-stale-story`, above).
+- A receipt dated 22 Dec 2026 for what the same build did live on 21 Dec 2026 (`S7-stale-story`, above): the stale approval refusal and the release after renewal.
 - Guard recovery, the scheduled release sweep and the five-minute reconciler.
 - A two-account run of the second-person rule.
 - The Teamwork Graph fallback on a site where consent is missing.
 - The phone layout, and a cold first-open re-measure on the final production build.
 - Other Rovo agent questions, Atlassian MCP enablement and use, and restricted-user refusal.
 - The full walkthrough in one run on the judged build, including Draft notice and Withdraw draft.
-- A review of the method by an independent metrologist, and practitioner sessions. None has been run.
+- Not done yet: a review of the method by an independent metrologist, and practitioner sessions.
 
 ## Known limits
 

@@ -60,7 +60,7 @@ function resourcePath(reference: string) {
   return `${resource.path}/${match[2]}`;
 }
 
-test("w2-a native agent is declared once, over exactly the five GET actions", () => {
+test("native agent is declared once, over exactly the five GET actions", () => {
   assert.equal(manifest.modules["rovo:agent"].length, 1);
   assert.equal(agent.key, "asfound-agent");
   assert(agent.name.length > 0 && agent.name.length <= 30);
@@ -77,7 +77,7 @@ test("w2-a native agent is declared once, over exactly the five GET actions", ()
   assert.equal(manifest.modules.action.length, 5);
 });
 
-test("w2-a skill sits over the same five actions and its directory is valid", () => {
+test("skill sits over the same five actions and its directory is valid", () => {
   assert.equal(manifest.modules["rovo:skill"].length, 1);
   assert.deepEqual(skill.dependencies.tools, ALL_TOOLS);
   const directory = skill.source.dir as string;
@@ -101,7 +101,7 @@ test("w2-a skill sits over the same five actions and its directory is valid", ()
   for (const tool of ALL_TOOLS) assert(text.includes(`\`${tool}\``), tool);
 });
 
-test("w2-a prompt is a declared resource file", () => {
+test("prompt is a declared resource file", () => {
   const file = resourcePath(agent.prompt);
   assert(existsSync(forgeFile(file)), `${file} is missing`);
   assert(read(file).trim().length > 500);
@@ -136,7 +136,7 @@ test("the native skill and MCP tools have documented Rovo discovery metadata", (
   assert(keywords.length > 0 && keywords.length <= 50);
 });
 
-test("w2-a prompt carries the required refusals and scope limits", () => {
+test("prompt carries the required refusals and scope limits", () => {
   const prompt = read(resourcePath(agent.prompt)).replace(/\s+/g, " ");
   const required: [string, RegExp][] = [
     ["no physical reading reaches Jira", /never (say|claim|imply)[^.]*physical reading[^.]*(Jira|flow)/i],
@@ -170,7 +170,7 @@ function claimsReadingReachesJira(text: string) {
   );
 }
 
-test("w2-a the reading guard catches both word orders and ignores prohibitions", () => {
+test("the reading guard catches both word orders and ignores prohibitions", () => {
   for (const bad of [
     "A physical reading flows into Jira.",
     "Readings are written to Jira.",
@@ -182,7 +182,7 @@ test("w2-a the reading guard catches both word orders and ignores prohibitions",
   assert(!claimsReadingReachesJira("Containment takes no reading; a reading does not flow into Jira."));
 });
 
-test("w2-a skill repeats the refusals", () => {
+test("skill repeats the refusals", () => {
   const text = read(`${skill.source.dir}/SKILL.md`).replace(/\s+/g, " ");
   assert(/hypothetical[^.]*not saved/i.test(text));
   assert(/refuse rather than guess/i.test(text));
@@ -201,7 +201,7 @@ test("w2-a skill repeats the refusals", () => {
   assert(/(never|not)[^.]*lot.s Jira key/i.test(section), "lot playbook must not use a lot key for the Calibration");
 });
 
-test("w2-r prompt and skill require fresh evidence, citations and separate approval", () => {
+test("prompt and skill require fresh evidence, citations and separate approval", () => {
   for (const file of [resourcePath(agent.prompt), `${skill.source.dir}/SKILL.md`]) {
     const text = read(file).replace(/\s+/g, " ");
     for (const rule of [
@@ -221,7 +221,7 @@ test("w2-r prompt and skill require fresh evidence, citations and separate appro
   }
 });
 
-test("w2-r both playbooks distinguish a SQL hold from a Jira marker", () => {
+test("both playbooks distinguish a SQL hold from a Jira marker", () => {
   for (const file of [resourcePath(agent.prompt), `${skill.source.dir}/SKILL.md`]) {
     const text = read(file).replace(/`/g, "").replace(/\s+/g, " ");
     assert.match(text, /release\.sqlHoldRecorded is true and release\.jiraHoldMarkerPresent is false[^.]*SQL hold without a Jira hold marker/i, file);
@@ -229,14 +229,14 @@ test("w2-r both playbooks distinguish a SQL hold from a Jira marker", () => {
   }
 });
 
-test("w2-r the skill describes the computed lot verdict separately from approval and disposition", () => {
+test("the skill describes the computed lot verdict separately from approval and disposition", () => {
   const text = read(`${skill.source.dir}/SKILL.md`).replace(/`/g, "").replace(/\s+/g, " ");
   assert.match(text, /report\.lots[^.]*most severe measurement verdict/i);
   assert.match(text, /computed verdict[^.]*recorded approval state[^.]*human release decision/i);
   assert.doesNotMatch(text, /a lot has no verdict/i);
 });
 
-test("w2-r playbooks pass the continuation hash to the declared follow-up input", () => {
+test("playbooks pass the continuation hash to the declared follow-up input", () => {
   for (const file of [resourcePath(agent.prompt), `${skill.source.dir}/SKILL.md`]) {
     const text = read(file).replace(/`/g, "").replace(/\s+/g, " ");
     assert.match(text, /pass the (?:fresh|full 64-character) continuationHash[^.]*in the hash input/i, file);
@@ -249,7 +249,7 @@ test("w2-r playbooks pass the continuation hash to the declared follow-up input"
   }
 });
 
-test("w2-a the containment starter names a failed calibration", () => {
+test("the containment starter names a failed calibration", () => {
   assert(agent.conversationStarters.some((s) => /failed calibration/i.test(s) && /lot/i.test(s)));
 });
 
@@ -477,7 +477,7 @@ function inputFor(
 // Fragments that only appear in lab evidence; none may reach a refused caller.
 const EVIDENCE = /GP-|BAL-0|REF-|"report"|"results"|"hash":"[a-f0-9]{64}"/;
 
-test("w2-a every agent action returns caller-visible evidence, saves nothing, and reads with SELECT and GET only", async () => {
+test("every agent action returns caller-visible evidence, saves nothing, and reads with SELECT and GET only", async () => {
   const app = fixture();
   const run = await app.invoke("run_lookback", { issueId: app.failure.issueId });
   assert.equal(run.ok, true, run.error);
@@ -541,7 +541,7 @@ for (const failures of [true, false])
     assert.equal(result.value, undefined);
   });
 
-test("w2-a a caller without Browse, or with a hidden or moved item, gets an error and no evidence from any agent action", async () => {
+test("a caller without Browse, or with a hidden or moved item, gets an error and no evidence from any agent action", async () => {
   for (const denial of ["browse", "hidden", "moved"] as const) {
     const app = fixture();
     const report = (
@@ -572,7 +572,7 @@ test("w2-a a caller without Browse, or with a hidden or moved item, gets an erro
   }
 });
 
-test("w2-a explain_verdict by lot returns the release requirement for a permitted caller and nothing for a denied, hidden or moved lot", async () => {
+test("explain_verdict by lot returns the release requirement for a permitted caller and nothing for a denied, hidden or moved lot", async () => {
   const lotOf = async (app: ReturnType<typeof fixture>) => {
     const report = (
       (await app.invoke("run_lookback", { issueId: app.failure.issueId }))
@@ -659,7 +659,7 @@ test("explain_verdict identifies earlier calculation semantics before describing
   }
 });
 
-test("w2-a an agent call with no verified principal or Jira site reads nothing", async () => {
+test("an agent call with no verified principal or Jira site reads nothing", async () => {
   for (const context of [
     null,
     {},
@@ -686,7 +686,7 @@ test("w2-a an agent call with no verified principal or Jira site reads nothing",
   }
 });
 
-test("w2-a the agent's actions accept no onset, policy or write input, so a hypothetical cannot be saved or requested", () => {
+test("the agent's actions accept no onset, policy or write input, so a hypothetical cannot be saved or requested", () => {
   for (const key of ALL_TOOLS) {
     const action = manifest.modules.action.find(
       (entry: { key: string }) => entry.key === key,
@@ -701,7 +701,7 @@ test("w2-a the agent's actions accept no onset, policy or write input, so a hypo
   }
 });
 
-test("w2-a unknown, hypothetical, null or empty inputs are rejected before any read, on every tool", async () => {
+test("unknown, hypothetical, null or empty inputs are rejected before any read, on every tool", async () => {
   const app = fixture();
   const hash = "a".repeat(64);
   for (const tool of TOOLS) {
