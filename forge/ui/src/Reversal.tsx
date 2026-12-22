@@ -100,110 +100,116 @@ function CorrectionCard({
 
       <DecisionDelta correction={correction} current={current} />
 
-      <h4>Totals</h4>
-      <p className={equal ? "correction-equal" : "correction-changed"}>
-        {equal
-          ? "Totals are equal before and after."
-          : "Totals differ before and after."}
-      </p>
-      <table className="correction-table">
-        <thead>
-          <tr>
-            {["Total", "Before", "After", "Change"].map((label) => (
-              <th scope="col" key={label}>{label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.label}>
-              <th scope="row">{row.label}</th>
-              <td data-label="Before">{row.before}</td>
-              <td data-label="After">{row.after}</td>
-              <td data-label="Change">
-                {row.after === row.before
-                  ? "Same"
-                  : row.after > row.before
-                    ? `+${row.after - row.before}`
-                    : `${row.after - row.before}`}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-
-      <h4>Saved readings</h4>
-      <table className="correction-table">
-        <thead>
-          <tr>
-            {["Reading", "Lot", "Before", "After"].map((label) => (
-              <th scope="col" key={label}>{label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {correction.changes.map((change) => (
-            <tr key={change.id}>
-              <th scope="row">{change.id}</th>
-              <td data-label="Lot">{change.lot}</td>
-              <td data-label="Before">
-                {change.before === undefined
-                  ? "Not recorded"
-                  : `${value(change.before)} ${change.unit}`}
-              </td>
-              <td data-label="After">
-                {`${value(change.after)} ${change.unit}`}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-
-      <h4>Affected lots</h4>
-      {lots.length === 0 ? (
-        <p>No lot's readings needing review or verdict changed.</p>
-      ) : (
-        <table className="correction-table">
-          <thead>
-            <tr>
-              {["Lot", "Needing review before", "Needing review after", "Verdict before", "Verdict after"].map((label) => (
-                <th scope="col" key={label}>{label}</th>
+      <div className="correction-compare">
+        <div className="correction-totals">
+          <h4>Totals</h4>
+          <p className={equal ? "correction-equal" : "correction-changed"}>
+            {equal
+              ? "Totals are equal before and after."
+              : "Totals differ before and after."}
+          </p>
+          <table className="correction-table">
+            <thead>
+              <tr>
+                {["Total", "Before", "After", "Change"].map((label) => (
+                  <th scope="col" key={label}>{label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.label} className={row.after === row.before ? undefined : "moved"}>
+                  <th scope="row">{row.label}</th>
+                  <td data-label="Before">{row.before}</td>
+                  <td data-label="After">{row.after}</td>
+                  <td data-label="Change">
+                    {row.after === row.before
+                      ? "Same"
+                      : row.after > row.before
+                        ? `+${row.after - row.before}`
+                        : `${row.after - row.before}`}
+                  </td>
+                </tr>
               ))}
-            </tr>
-          </thead>
-          <tbody>
-            {lots.map((lot) => {
-              const cells = [
-                ["Needing review before", lot.beforeFlagged],
-                ["Needing review after", lot.afterFlagged],
-                ["Verdict before", lot.beforeVerdict ?? "Not listed"],
-                ["Verdict after", lot.afterVerdict ?? "Not listed"],
-              ] as const;
-              return (
-                <tr key={lot.lot}>
-                  <th scope="row">{lot.lot}</th>
-                  {cells.map(([label, value]) => (
-                    <td data-label={label} key={label}>{value}</td>
+            </tbody>
+          </table>
+        </div>
+
+        <div className="correction-moved">
+          <h4>Saved readings</h4>
+          <table className="correction-table">
+            <thead>
+              <tr>
+                {["Reading", "Lot", "Before", "After"].map((label) => (
+                  <th scope="col" key={label}>{label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {correction.changes.map((change) => (
+                <tr key={change.id}>
+                  <th scope="row">{change.id}</th>
+                  <td data-label="Lot">{change.lot}</td>
+                  <td data-label="Before">
+                    {change.before === undefined
+                      ? "Not recorded"
+                      : `${value(change.before)} ${change.unit}`}
+                  </td>
+                  <td data-label="After" className="moved">
+                    {`${value(change.after)} ${change.unit}`}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <h4>Affected lots</h4>
+          {lots.length === 0 ? (
+            <p>No lot's readings needing review or verdict changed.</p>
+          ) : (
+            <table className="correction-table">
+              <thead>
+                <tr>
+                  {["Lot", "Needing review before", "Needing review after", "Verdict before", "Verdict after"].map((label) => (
+                    <th scope="col" key={label}>{label}</th>
                   ))}
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      )}
+              </thead>
+              <tbody>
+                {lots.map((lot) => {
+                  const cells = [
+                    ["Needing review before", lot.beforeFlagged, false],
+                    ["Needing review after", lot.afterFlagged, lot.afterFlagged !== lot.beforeFlagged],
+                    ["Verdict before", lot.beforeVerdict ?? "Not listed", false],
+                    ["Verdict after", lot.afterVerdict ?? "Not listed", lot.afterVerdict !== lot.beforeVerdict],
+                  ] as const;
+                  return (
+                    <tr key={lot.lot}>
+                      <th scope="row">{lot.lot}</th>
+                      {cells.map(([label, value, moved]) => (
+                        <td data-label={label} key={label} className={moved ? "moved" : undefined}>{value}</td>
+                      ))}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
 
-      <h4>Customers in review</h4>
-      {customerLines.length === 0 ? (
-        <p>No customer was in the customer review list before or after this correction.</p>
-      ) : (
-        <ul className="correction-plain">
-          {customerLines.map((line) => (
-            <li key={`${line.customer}:${line.text}`}>
-              <strong>{line.customer}</strong> {line.text}
-            </li>
-          ))}
-        </ul>
-      )}
+          <h4>Customers in review</h4>
+          {customerLines.length === 0 ? (
+            <p>No customer was in the customer review list before or after this correction.</p>
+          ) : (
+            <ul className="correction-plain">
+              {customerLines.map((line) => (
+                <li key={`${line.customer}:${line.text}`}>
+                  <strong>{line.customer}</strong> {line.text}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
 
       <h4>Approvals made stale</h4>
       {correction.staleApprovals.length === 0 ? (

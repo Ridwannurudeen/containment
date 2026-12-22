@@ -856,6 +856,23 @@ test("the panel verdict counts come first, then the measurement and scope totals
   );
 });
 
+test("the impact strip repeats the page's own counts and lot dates keep their exact time", () => {
+  const app = fixture("mass-v3");
+  const data = app.snapshot();
+  const view = render(<Panel data={data} openIssue={() => {}} />);
+  const strip = view.getByRole("list", { name: "What the failure reaches" });
+  assert.deepEqual(
+    [...strip.querySelectorAll("li")].map((step) => step.textContent),
+    ["REF-100G failed calibration", "65 readings in scope", "16 results to review", "3 lots flagged", "2 shipped customers in review"],
+  );
+  const table = view.container.querySelector(".lots-table")!;
+  assert.doesNotMatch(table.textContent!, /\d{4}-\d\d-\d\dT/);
+  const onset = data.report!.lotOnsets![0];
+  const time = table.querySelector(`tr[data-lot-id="${onset.lot}"] time`)!;
+  assert.equal(time.getAttribute("datetime"), onset.unaffectedAfter);
+  assert.equal(time.getAttribute("title"), onset.unaffectedAfter);
+});
+
 test("the consequence headline names the review count, shipped customers and unshipped lot above the counts", async () => {
   const app = fixture("mass-v3");
   const view = render(<App mode="panel" client={app.client} />);

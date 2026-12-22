@@ -37,6 +37,7 @@ import { ONSET_REAPPROVAL, isReleaseStatus, releaseStatusesOf, type OnsetCalibra
 import type { OnsetCandidate } from "../../src/service.ts";
 import { Glossary, UncertaintyLines, UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
+import { NO_CUSTOMER } from "./impact-record.ts";
 import { Challenge, challengeApplies } from "./Challenge.tsx";
 import { CorrectionChanges } from "./Reversal.tsx";
 import {
@@ -44,7 +45,7 @@ import {
   type DecisionDeltaSummary,
   type CurrentEvidence,
 } from "./DecisionDelta.tsx";
-import { Plate, lotState, sourceState } from "./Status.tsx";
+import { Chip, Dated, Icon, Plate, lotState, sourceState, type State } from "./Status.tsx";
 import { RELEASE_ESCALATION, reportFlagsLot, reviewGuidance } from "./escalation.ts";
 import { consequence, date, indeterminateMeaning, list, modelAgreement, needsReview, number, onsetMeaning, ONSETS, windowMeaning } from "./lookback.ts";
 import {
@@ -1127,6 +1128,31 @@ function OnsetProposal({ onset }: { onset: OnsetAction }) {
   );
 }
 
+/** What the failure reaches, in one row: only counts the page already shows or lists. */
+function ImpactStrip({ report }: { report: LookBackReport }) {
+  const review = report.results.filter(needsReview).length;
+  const lots = report.lots.filter(({ lot }) => reportFlagsLot(report, lot)).length;
+  const named = report.customers.filter(({ customer }) => customer !== NO_CUSTOMER).length;
+  const some = (count: number, one: string, many: string) => (count === 1 ? one : many);
+  const steps = [
+    ["instrument", report.failure.instrumentId, "failed calibration"],
+    ["readings", report.results.length, some(report.results.length, "reading in scope", "readings in scope")],
+    ["review", review, some(review, "result to review", "results to review")],
+    ["lots", lots, some(lots, "lot flagged", "lots flagged")],
+    ["customers", named, `${named === report.customers.length ? "" : "named "}${some(named, "shipped customer", "shipped customers")} in review`],
+  ] as const;
+  return (
+    <ol className="impact-strip" aria-label="What the failure reaches">
+      {steps.map(([icon, value, label]) => (
+        <li key={icon} data-step={icon}>
+          <Icon name={icon} />
+          <span><strong>{value}</strong> {label}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 /**
  * The look-back of one failed calibration under the saved policy. Exploring an
  * onset recolours the dots and the caption only; the header counts, lots and
@@ -1266,11 +1292,19 @@ export function LookBack({
               {VERDICTS.filter((verdict) => report.counts[verdict] > 0).map(
                 (verdict) => (
                   <span className={classes[verdict]} key={verdict}>
-                    <i aria-hidden="true" className={`dot ${classes[verdict]}`} />
-                    {report.counts[verdict]} {verdict}
+                    <b>{report.counts[verdict]}</b>{" "}
+                    <small>
+                      <i aria-hidden="true" className={`dot ${classes[verdict]}`} />
+                      {verdict}
+                    </small>
                   </span>
                 ),
               )}
+              <i className="verdict-bar" aria-hidden="true">
+                {VERDICTS.filter((verdict) => report.counts[verdict] > 0).map((verdict) => (
+                  <i key={verdict} className={classes[verdict]} style={{ flexGrow: report.counts[verdict] }} />
+                ))}
+              </i>
               <span className="scope">
                 {lab.measurements.length} measurements, {report.results.length} in scope.
               </span>
@@ -1289,6 +1323,7 @@ export function LookBack({
           </div>
           {next}
         </div>
+        <ImpactStrip report={report} />
         <Detail about={detail ? "how the drift models compare, uncertainty and terms" : "how the drift models compare"}>
           <p>
             Failed {date(report.failure.at)} · as-found{" "}
@@ -1300,7 +1335,7 @@ export function LookBack({
         </Detail>
       </header>
       {guide}
-      <section aria-labelledby={lotsHeadingId}>
+      <section className="card" aria-labelledby={lotsHeadingId}>
         <h2 id={lotsHeadingId} tabIndex={disposition ? -1 : undefined}>
           Lots and customers
         </h2>
@@ -1340,15 +1375,16 @@ export function LookBack({
                   </td>
                   <td data-label="Measurements">{lot.measurements}</td>
                   <td data-label="Verdict" className={classes[lot.verdict]}>
-                    {lot.verdict}
+                    <span className="verdict">
+                      <i aria-hidden="true" className={`dot ${classes[lot.verdict]}`} />
+                      {lot.verdict}
+                    </span>
                     {report.lotOnsets?.find((entry) => entry.lot === lot.lot)
                       ?.statement && (
                       <p className="muted lot-onset">
-                        {
-                          report.lotOnsets.find(
-                            (entry) => entry.lot === lot.lot,
-                          )!.statement
-                        }
+                        <Dated
+                          text={report.lotOnsets.find((entry) => entry.lot === lot.lot)!.statement}
+                        />
                       </p>
                     )}
                   </td>
@@ -1910,7 +1946,7 @@ export function Panel({
         {readiness}
         {guide}
         {lot.sources.filter(({ readings }) => readings.length > 0).map((entry) => (
-          <section key={entry.issueId} aria-label={`Readings from ${entry.calibrationId}`}>
+          <section key={entry.issueId} className="card" aria-label={`Readings from ${entry.calibrationId}`}>
             <h2>Readings that need review{several ? `: ${entry.calibrationId}` : ""}</h2>
             <p className="muted">
               <strong>Now fails:</strong> outside its limits once corrected.{" "}
@@ -1938,7 +1974,10 @@ export function Panel({
                       data-label="Saved verdict"
                       className={classes[row.overall]}
                     >
-                      {row.overall}
+                      <span className="verdict">
+                        <i aria-hidden="true" className={`dot ${classes[row.overall]}`} />
+                        {row.overall}
+                      </span>
                     </td>
                   </tr>
                 ))}
@@ -2054,7 +2093,23 @@ export function Panel({
             ? SHIPPED_GATE_TEXT
             : (released ? RELEASED_GATE_TEXT : GATE_TEXT)[state.gate]
       : undefined;
-    return { releasedStale, staleClear, text };
+    const chip: State | undefined = !state?.gate
+      ? undefined
+      : releasedStale
+        ? { tone: "danger", label: "Review needed" }
+        : staleClear
+          ? { tone: "danger", label: "Clear hold" }
+          : text === SHIPPED_GATE_TEXT
+            ? { tone: "info", label: "Already shipped" }
+            : {
+                clear: { tone: "neutral", label: "No hold needed" },
+                "no-hold": { tone: "warning", label: "No hold yet" },
+                "awaiting-approval": { tone: "warning", label: "Waiting for approval" },
+                approved: { tone: "success", label: "Approval current" },
+                stale: { tone: "danger", label: state.priorApproval ? "Approval out of date" : "Hold out of date" },
+                repair: { tone: "warning", label: "Hold needs repair" },
+              }[state.gate] as State;
+    return { releasedStale, staleClear, text, chip };
   }
   const holdOf = (lotId: string) =>
     data.containment?.holds.find((entry) => entry.lotId === lotId);
@@ -2107,16 +2162,16 @@ export function Panel({
             )}
             {escalatedLots.map(({ lot, state, text }) => (
               <p key={lot}>
-                <strong>{state?.held ? "Review needed" : "No hold recorded"}: lot {lot}.</strong>{" "}
+                <strong><Chip tone="danger">{state?.held ? "Review needed" : "No hold recorded"}</Chip><span className="sr-only">: </span>lot {lot}.</strong>{" "}
                 {text}
               </p>
             ))}
-            {heldLots.map(({ lot, state, staleClear, text }) => {
+            {heldLots.map(({ lot, state, staleClear, text, chip }) => {
               const lotKey = staleClear && data.lots.find(({ id }) => id === lot)?.issueKey;
               return (
                 <Fragment key={lot}>
                   <p>
-                    <strong>{state!.released ? "In a release status" : "On hold"}: lot {lot}.</strong>{" "}
+                    <strong><Chip tone={chip?.tone ?? "warning"}>{state!.released ? "In a release status" : "On hold"}</Chip><span className="sr-only">: </span>lot {lot}.</strong>{" "}
                     {state!.gate === "approved"
                       ? state!.released
                         ? "Approval from this calibration covers the current evidence, so this calibration needs nothing more on this lot."
@@ -2138,14 +2193,14 @@ export function Panel({
             })}
             {openLots.length > 0 && (
               <p>
-                <strong>No hold yet: {openLots.length === 1 ? "lot" : "lots"} {list(openLots)}.</strong>{" "}
+                <strong><Chip tone="warning">No hold yet</Chip><span className="sr-only">: </span>{openLots.length === 1 ? "lot" : "lots"} {list(openLots)}.</strong>{" "}
                 Decide whether to hold {openLots.length === 1 ? "it" : "them"} and
                 whether customers need a notice.
               </p>
             )}
             {shippedLots.length > 0 && (
               <p>
-                <strong>Already shipped: {shippedLots.length === 1 ? "lot" : "lots"} {list(shippedLots)}.</strong>{" "}
+                <strong><Chip tone="info">Already shipped</Chip><span className="sr-only">: </span>{shippedLots.length === 1 ? "lot" : "lots"} {list(shippedLots)}.</strong>{" "}
                 Decide whether customers need a notice.
               </p>
             )}
@@ -2174,13 +2229,14 @@ export function Panel({
         ) : null}
         disposition={(lotId) => {
           const state = holdOf(lotId);
-          const { releasedStale, staleClear, text } = gateText(state, lotId);
+          const { releasedStale, staleClear, text, chip } = gateText(state, lotId);
           const lotKey = staleClear && data.lots.find(({ id }) => id === lotId)?.issueKey;
           const clearedDraft = state?.obsoleteNotice?.mayWithdraw || state?.obsoleteNotice?.resumeRevision ||
             (!state?.noticeIssueId && state?.withdrawals?.length &&
               !data.report!.customers.some((group) => group.lots.includes(lotId)));
           return (
             <>
+              {chip && <div className="lot-state"><Chip tone={chip.tone}>{chip.label}</Chip></div>}
               {state?.gate && (
                 <p
                   className={releasedStale ? "gate advisory" : "gate"}

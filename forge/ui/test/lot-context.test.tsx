@@ -129,6 +129,46 @@ test("lot panel leads with its hold, explains changed evidence and opens the sou
   assert.ok(result.queryByText("GP-BAL01-03") === null);
 });
 
+test("the lot banner states what the panel computed, and one approved source never speaks for a blocked lot", () => {
+  const banner = (change: (snapshot: PanelData) => void) => {
+    const snapshot = data();
+    change(snapshot);
+    const view = render(<Panel data={snapshot} openIssue={() => {}} />);
+    const found = [...view.container.querySelectorAll<HTMLElement>(".banner")].map(
+      (node) => [node.dataset.tone, node.querySelector(".plate strong")!.textContent, node.querySelector("svg")!.getAttribute("aria-hidden")],
+    );
+    view.unmount();
+    return found;
+  };
+  const set = (approval: NonNullable<PanelData["lotContext"]>["approval"], releaseBlocked: boolean, status = "Held") =>
+    ({ lotContext, settings }: PanelData) => {
+      Object.assign(lotContext!, { approval, releaseBlocked, status, revision: "a".repeat(64) });
+      Object.assign(lotContext!.sources[0], { approval, priorApproval: approval === "stale" || approval === "current" ? true : undefined });
+      Object.assign(settings, { releaseStatus: "Done" });
+    };
+  assert.deepEqual(banner(set("awaiting", true)), [["warning", "Waiting for approval", "true"]]);
+  assert.deepEqual(banner(set("stale", true)), [["danger", "Approval out of date", "true"]]);
+  assert.deepEqual(banner(set("current", false)), [["success", "Approved", "true"]]);
+  assert.deepEqual(banner(set("current", false, "Done")), [["success", "Released with approval", "true"]]);
+  assert.deepEqual(banner(set("awaiting", true, "Done")), [["danger", "No valid approval", "true"]]);
+  assert.deepEqual(
+    banner((snapshot) => {
+      set("current", true)(snapshot);
+      const lot = snapshot.lotContext!;
+      lot.sources.push({ ...lot.sources[0], issueId: "19999", calibrationId: "SECOND-FAILURE", approval: "awaiting" });
+    }),
+    [
+      ["warning", "Not ready for release", "true"],
+      ["success", "Approval current", "true"],
+      ["warning", "Waiting for approval", "true"],
+    ],
+  );
+  assert.deepEqual(
+    banner(({ lotContext }) => Object.assign(lotContext!, { held: false, approval: "none", releaseBlocked: false, revision: "a".repeat(64), sources: [], changes: [] })),
+    [["neutral", "No hold needed", "true"]],
+  );
+});
+
 test("lot panel explains which source needs onset re-approval", () => {
   const snapshot = data();
   const source = snapshot.lotContext!.sources[0];
