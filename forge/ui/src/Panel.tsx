@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useId,
   useLayoutEffect,
@@ -32,9 +33,9 @@ import type {
   OnsetView,
   WorkflowProtection,
 } from "../../src/containment.ts";
-import { ONSET_REAPPROVAL, isReleaseStatus, type OnsetCalibration } from "../../src/records.ts";
+import { ONSET_REAPPROVAL, isReleaseStatus, releaseStatusesOf, type OnsetCalibration } from "../../src/records.ts";
 import type { OnsetCandidate } from "../../src/service.ts";
-import { Glossary, UncertaintyNotes } from "./CaseImport.tsx";
+import { Glossary, UncertaintyLines, UncertaintyNotes } from "./CaseImport.tsx";
 import { ImpactRecord, protectionText } from "./Impact.tsx";
 import { Challenge, challengeApplies } from "./Challenge.tsx";
 import { CorrectionChanges } from "./Reversal.tsx";
@@ -44,7 +45,7 @@ import {
   type CurrentEvidence,
 } from "./DecisionDelta.tsx";
 import { RELEASE_ESCALATION, reportFlagsLot, reviewGuidance } from "./escalation.ts";
-import { consequence, date, list, modelAgreement, needsReview, number, onsetMeaning, ONSETS } from "./lookback.ts";
+import { consequence, date, indeterminateMeaning, list, modelAgreement, needsReview, number, onsetMeaning, ONSETS, windowMeaning } from "./lookback.ts";
 import {
   WhatIf,
   useInvestigation,
@@ -1233,8 +1234,8 @@ export function LookBack({
             <p className="opener">
               {report.failure.instrumentId} failed calibration on{" "}
               {date(report.failure.at)}: it was off by{" "}
-              {format(report.failure.asFound)} {instrument.unit}. Readings that
-              relied on it since its last good check may carry that error.
+              {format(report.failure.asFound)} {instrument.unit}.{" "}
+              {windowMeaning(report, lab, calibrationId)}
             </p>
             {notice}
             <p className="consequence">
@@ -1276,17 +1277,18 @@ export function LookBack({
             <p className="terms">
               {report.counts.indeterminate > 0 && (
                 <>
-                  <strong>Indeterminate:</strong> too close to the limit to
-                  call.{" "}
+                  <strong>Indeterminate:</strong>{" "}
+                  {indeterminateMeaning(report.results, report.policy)}{" "}
                 </>
               )}
               <strong>Saved policy, {ONSETS[report.policy]}:</strong> we assume{" "}
-              {onsetMeaning(report.policy, report.pinnedOnset)}.
+              {onsetMeaning(report.policy, report, lab, calibrationId)}.
             </p>
+            {detail && <UncertaintyLines report={report} instruments={lab.instruments} />}
           </div>
           {next}
         </div>
-        <Detail about="how the drift models compare, uncertainty and terms">
+        <Detail about={detail ? "how the drift models compare, uncertainty and terms" : "how the drift models compare"}>
           <p>
             Failed {date(report.failure.at)} · as-found{" "}
             {format(report.failure.asFound)} ± {format(report.failure.asFoundU)}{" "}
@@ -1407,7 +1409,7 @@ export function LookBack({
           Under this assumption alone: {tally("conforms")} conform,{" "}
           {tally("fails")} fail, {tally("indeterminate")} indeterminate
         </p>
-        <p className="muted">{ONSETS[model]}: {onsetMeaning(model, exploredReport.pinnedOnset)}.</p>
+        <p className="muted">{ONSETS[model]}: {onsetMeaning(model, exploredReport, lab, calibrationId)}.</p>
         {investigationState.preview && (
           <p className="preview-label" aria-live="polite">
             Requiring review: {report.results.filter(needsReview).length}
@@ -1776,7 +1778,7 @@ export function Panel({
                 : entry.approval === "current" && lot.releaseBlocked === false
                   ? released
                     ? `The lot is in ${lot.status}. This source needs no further action.`
-                    : `Next: move the lot to ${data.settings.releaseStatus} in Jira when it is ready.`
+                    : `Next: move the lot to ${releaseStatusesOf(data.settings)[0]} in Jira when it is ready.`
                   : undefined;
           return (
           <section
@@ -1786,6 +1788,7 @@ export function Panel({
             aria-label={`Source calibration ${entry.calibrationId}`}
           >
             {several && <h2>{entry.calibrationId}</h2>}
+            {entry.onsetNeedsReapproval && <p role="status">{ONSET_REAPPROVAL}</p>}
             <div className="source-now">
               <div>
                 <p className="source-state">
@@ -1802,7 +1805,7 @@ export function Panel({
                     awaiting: "A different person needs to approve this source.",
                     current: "Current approval covers this source.",
                     stale: "Review this source again. Its hold or approval is for older evidence.",
-                    repair: lot.blocked ? "" : "Repair this source's hold before approval.",
+                    repair: lot.blocked ? "Actions on this lot are blocked. See the note above." : "Repair this source's hold before approval.",
                     "resume-approval": actionable
                       ? "Use Approve release to finish."
                       : "Open this source and use Approve release to finish.",
@@ -1869,11 +1872,14 @@ export function Panel({
                 </div>
               )}
             </div>
-            {entry.onsetNeedsReapproval && <p role="status">{ONSET_REAPPROVAL}</p>}
             {!several && <h2>{entry.calibrationId}</h2>}
             <p>{entry.readingsUnavailable
               ? "Saved readings are unavailable in this view."
               : `${entry.readings.length} readings require review under the saved policy, ${ONSETS[data.settings.policy]}.`}</p>
+            <UncertaintyLines
+              report={{ results: entry.readings, policy: data.settings.policy }}
+              instruments={entry.instruments ?? []}
+            />
             <button
               type="button"
               className="text-button"
@@ -1895,14 +1901,15 @@ export function Panel({
             </ul>
           </div>
         )}
-        {guide}
         {readiness}
+        {guide}
         {lot.sources.filter(({ readings }) => readings.length > 0).map((entry) => (
           <section key={entry.issueId} aria-label={`Readings from ${entry.calibrationId}`}>
             <h2>Readings that need review{several ? `: ${entry.calibrationId}` : ""}</h2>
             <p className="muted">
               <strong>Now fails:</strong> outside its limits once corrected.{" "}
-              <strong>Indeterminate:</strong> too close to the limit to call.
+              <strong>Indeterminate:</strong>{" "}
+              {indeterminateMeaning(entry.readings, data.settings.policy)}
             </p>
             <table className="lots-table">
               <thead>
@@ -2037,12 +2044,16 @@ export function Panel({
       : undefined;
     return { releasedStale, staleClear, text };
   }
-  const flaggedLots = data.report.lots.filter(({ lot }) => reportFlagsLot(data.report!, lot));
   const holdOf = (lotId: string) =>
     data.containment?.holds.find((entry) => entry.lotId === lotId);
-  const heldLots = flaggedLots.filter(({ lot }) => holdOf(lot)?.held);
+  const lotDecisions = data.report.lots.map(({ lot }) => ({ lot, state: holdOf(lot), ...gateText(holdOf(lot), lot) }));
+  const escalatedLots = lotDecisions.filter(({ releasedStale }) => releasedStale);
+  const heldLots = lotDecisions.filter(({ state, releasedStale }) => state?.held && !releasedStale);
   const openLots = data.containment
-    ? flaggedLots.filter(({ lot }) => !holdOf(lot)?.held).map(({ lot }) => lot)
+    ? lotDecisions
+        .filter(({ lot, state, releasedStale }) =>
+          reportFlagsLot(data.report!, lot) && !state?.held && !releasedStale)
+        .map(({ lot }) => lot)
     : [];
   return (
     <>
@@ -2067,16 +2078,55 @@ export function Panel({
         next={
           <div className="next-action">
             <h2>What to do next</h2>
-            {heldLots.map(({ lot }) => (
+            {!data.containment && (
+              <p>Hold and approval status is not loaded. Choose Refresh to read it.</p>
+            )}
+            {escalatedLots.map(({ lot, state, text }) => (
               <p key={lot}>
-                <strong>On hold: lot {lot}.</strong> {gateText(holdOf(lot), lot).text}
+                <strong>{state?.held ? "Review needed" : "No hold recorded"}: lot {lot}.</strong>{" "}
+                {text}
               </p>
             ))}
+            {heldLots.map(({ lot, state, staleClear, text }) => {
+              const lotKey = staleClear && data.lots.find(({ id }) => id === lot)?.issueKey;
+              return (
+                <Fragment key={lot}>
+                  <p>
+                    <strong>{state!.released ? "In a release status" : "On hold"}: lot {lot}.</strong>{" "}
+                    {state!.gate === "approved"
+                      ? state!.released
+                        ? "Approval from this calibration covers the current evidence, so this calibration needs nothing more on this lot."
+                        : "Approval from this calibration covers the current evidence. Open the lot to check for other causes before release."
+                      : text}
+                  </p>
+                  {lotKey && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => openIssue(lotKey)}
+                    >
+                      Open lot {lot}
+                    </button>
+                  )}
+                </Fragment>
+              );
+            })}
             {openLots.length > 0 && (
               <p>
                 <strong>No hold yet: {openLots.length === 1 ? "lot" : "lots"} {list(openLots)}.</strong>{" "}
                 Decide whether to hold {openLots.length === 1 ? "it" : "them"} and
                 whether customers need a notice.
+              </p>
+            )}
+            {data.containment && !escalatedLots.length && !heldLots.length && !openLots.length && (
+              <p>No lot needs a hold under the saved policy.</p>
+            )}
+            {onset?.proposal && !onset.pending && (
+              <p>
+                <strong>Onset proposal waiting for approval.</strong> It is under
+                Lots and customers. If approved, holds and approvals on this
+                evidence need renewing.
               </p>
             )}
             <a className="button primary" href="#containment" onClick={onReview}>

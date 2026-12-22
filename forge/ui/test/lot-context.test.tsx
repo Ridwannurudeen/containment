@@ -426,6 +426,34 @@ test("a held lot opens on its state with the action beside it, then readiness an
     assert.ok(!closed.some((entry) => entry.contains(line)));
 });
 
+test("an approved lot names the release status in use, and the sample guide never comes before release readiness", () => {
+  const snapshot = actionable();
+  const lot = snapshot.lotContext!;
+  lot.sources.pop();
+  Object.assign(lot, { approval: "current", releaseBlocked: false });
+  Object.assign(lot.sources[0], { approval: "current", approvedSource: true, maySign: undefined });
+  const show = (releaseStatus?: string) => {
+    const view = render(
+      <Panel
+        data={{ ...snapshot, settings: { ...snapshot.settings, releaseStatus } }}
+        openIssue={() => {}}
+        onLotAction={() => {}}
+        guide={<p>Sample guide</p>}
+        readiness={<h2>Readiness</h2>}
+      />,
+    );
+    const text = view.container.querySelector(".source-now")!.textContent!;
+    assert.ok(
+      view.getByRole("heading", { name: "Readiness" }).compareDocumentPosition(view.getByText("Sample guide")) &
+        dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    view.unmount();
+    return text;
+  };
+  assert.match(show("Done"), /Next: move the lot to Done in Jira/);
+  assert.match(show(undefined), /Next: move the lot to Released in Jira/);
+});
+
 test("the lot panel explains a refused approval, offers repair for older evidence and clears only a stale hold", () => {
   const snapshot = actionable();
   const lot = snapshot.lotContext!;
@@ -509,7 +537,11 @@ test("the lot and calibration panels show the uncertainty advisory beside readin
   wide.models.step.U = [wide.upper - wide.lower, wide.upper - wide.lower];
   snapshot.lotContext!.sources[0].readings = [wide, ...rows.slice(1)];
   const advised = render(<Panel data={snapshot} openIssue={() => {}} />);
-  assert.ok(advised.getByRole("note", { name: "Uncertainty advisory" }));
+  assert.ok(advised.getByRole("note", { name: "Uncertainty advisory" }).closest("details"));
+  const line = advised.container.querySelector(".uncertainty-line")!;
+  assert.match(line.textContent!, /^Uncertainty advisory: .*This changes no verdict\./);
+  assert.ok(line.closest("details") === null, "the approver sees the advisory without opening anything");
+  assert.ok(line.closest('section[aria-label^="Source calibration "]'));
   assert.deepEqual(
     advised.getAllByRole("cell").filter((cell) => cell.getAttribute("data-label") === "Saved verdict").map((cell) => cell.textContent),
     verdicts,

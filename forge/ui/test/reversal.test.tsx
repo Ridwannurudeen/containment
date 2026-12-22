@@ -1908,6 +1908,109 @@ test("a released lot with a withdrawable customer draft stops escalating once no
   assert.ok(lotView.getByRole("button", { name: `Clear stale hold from ${source.calibrationId} on lot GP-26Q2` }));
 });
 
+/** What to do next, one text per line, and a lot's Disposition cell gate sentence. */
+function nextLines(container: HTMLElement) {
+  return [...container.querySelectorAll(".next-action p")].map((line) =>
+    line.textContent!.replace(/\s+/g, " ").trim(),
+  );
+}
+const gateLine = (container: HTMLElement, lotId: string) =>
+  container.querySelector(`tr[data-lot-id="${lotId}"] .gate`)!.textContent!.trim();
+
+/** A hold on one lot against the original evidence, optionally approved. */
+async function heldFixture(lotId: string, approve = false) {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const report = snapshotReport(initial);
+  await f.db.putContainment(SITE, {
+    version: 1,
+    lotId,
+    lotIssueId: f.lotIssueId(lotId),
+    hold: {
+      calibrationIssueId: f.failureIssueId,
+      hash: report.hash,
+      revision: initial.revision,
+      calculationSemanticsVersion: report.calculationSemanticsVersion,
+      generation: `hold-${lotId}`,
+      by: "fictional-holder-account",
+      ready: true,
+      privateEvidence: true,
+    },
+  });
+  if (approve)
+    await f.containment.sign(SITE, f.failureIssueId, lotId, report.hash, JUDGE, undefined, initial.revision);
+  return { f, initial };
+}
+
+test("What to do next: an approved lot asks for a check of other causes, and once Done it is not called on hold", async () => {
+  const { f } = await heldFixture("GP-26Q4", true);
+  let view = render(<Panel data={await panelData(f)} openIssue={() => {}} />);
+  assert.ok(nextLines(view.container).includes(
+    "On hold: lot GP-26Q4. Approval from this calibration covers the current evidence. Open the lot to check for other causes before release.",
+  ));
+  view.unmount();
+  f.setLotStatus("GP-26Q4", { name: "Done", id: "31" });
+  view = render(<Panel data={await panelData(f)} openIssue={() => {}} />);
+  const lines = nextLines(view.container);
+  assert.ok(lines.includes(
+    "In a release status: lot GP-26Q4. Approval from this calibration covers the current evidence, so this calibration needs nothing more on this lot.",
+  ), lines.join(" | "));
+  assert.ok(!lines.some((line) => /On hold: lot GP-26Q4/.test(line)));
+});
+
+test("What to do next: a flagged lot in a release status with no hold shows the escalation its Disposition cell shows", async () => {
+  const f = heroFixture();
+  f.setLotStatus("GP-26Q2", { name: "Done", id: "31" });
+  const view = render(<Panel data={await panelData(f)} openIssue={() => {}} />);
+  assert.equal(gateLine(view.container, "GP-26Q2"), RELEASE_ESCALATION);
+  const lines = nextLines(view.container);
+  assert.equal(lines[0], `No hold recorded: lot GP-26Q2. ${RELEASE_ESCALATION}`);
+  assert.ok(lines.some((line) => /^No hold yet: lots GP-26Q3 and GP-26Q4\./.test(line)), lines.join(" | "));
+});
+
+test("What to do next: a held lot that is no longer flagged offers clearing its stale hold", async () => {
+  const { f, initial } = await heldFixture("GP-26Q2");
+  await f.service.saveMeasurements(
+    SITE,
+    initial.revision,
+    exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  const data = await panelData(f);
+  const opened: string[] = [];
+  const view = render(<Panel data={data} openIssue={(key) => opened.push(key)} />);
+  assert.ok(nextLines(view.container).includes(`On hold: lot GP-26Q2. ${gateLine(view.container, "GP-26Q2")}`));
+  assert.match(gateLine(view.container, "GP-26Q2"), /Clear its stale hold from lot GP-26Q2\.$/);
+  const next = view.container.querySelector<HTMLElement>(".next-action")!;
+  fireEvent.click(within(next).getByRole("button", { name: "Open lot GP-26Q2" }));
+  assert.deepEqual(opened, [data.lots.find(({ id }) => id === "GP-26Q2")!.issueKey]);
+});
+
+test("What to do next: it says when no lot needs a hold and when the hold status was not read", async () => {
+  const data = await panelData(heroFixture());
+  const missing = render(<Panel data={{ ...data, containment: undefined }} openIssue={() => {}} />);
+  assert.deepEqual(nextLines(missing.container), [
+    "Hold and approval status is not loaded. Choose Refresh to read it.",
+  ]);
+  missing.unmount();
+  const report = data.report!;
+  const clean = {
+    ...data,
+    report: {
+      ...report,
+      results: report.results.map((row) => ({ ...row, overall: "still conforms" as const })),
+      lots: report.lots.map((lot) => ({ ...lot, verdict: "still conforms" as const })),
+      customers: [],
+      held: [],
+    },
+    containment: {
+      ...data.containment!,
+      holds: data.containment!.holds.map((hold) => ({ ...hold, gate: "clear" as const })),
+    },
+  };
+  const view = render(<Panel data={clean} openIssue={() => {}} />);
+  assert.deepEqual(nextLines(view.container), ["No lot needs a hold under the saved policy."]);
+});
+
 test("an unreleased human hold whose source no longer flags the lot points to the lot panel to clear the stale hold", async () => {
   const f = heroFixture();
   const initial = await f.service.readSnapshot(SITE);

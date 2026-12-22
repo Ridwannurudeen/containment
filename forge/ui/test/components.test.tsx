@@ -849,10 +849,9 @@ test("the panel verdict counts come first, then the measurement and scope totals
   const other = fixture();
   const otherData = other.snapshot();
   const otherView = render(<Panel data={otherData} openIssue={() => {}} />);
-  const otherText = otherView.container.querySelector(".verdict-counts")!.textContent!.replace(/\s+/g, " ").trim();
-  assert.match(
-    otherText,
-    new RegExp(` ?${otherData.lab.measurements.length} measurements, ${otherData.report!.results.length} in scope\\.$`),
+  assert.equal(
+    otherView.container.querySelector(".verdict-counts .scope")!.textContent!.replace(/\s+/g, " ").trim(),
+    `${otherData.lab.measurements.length} measurements, ${otherData.report!.results.length} in scope.`,
     "the measurement and scope counts come from the loaded lab and report",
   );
 });
@@ -881,7 +880,7 @@ test("the first screen answers what failed, what it means and what to do next be
   const header = heading.closest("header")!;
   assert.equal(
     header.querySelector(".opener")!.textContent,
-    "REF-100G failed calibration on 18 Nov 2026: it was off by 80 mg. Readings that relied on it since its last good check may carry that error.",
+    "REF-100G failed calibration on 18 Nov 2026: it was off by 80 mg. Readings that relied on it since its last calibration may carry that error.",
   );
   const link = view.getByRole("link", { name: "Review containment" });
   assert.ok(header.contains(link), "the next action sits in the first answer");
@@ -928,6 +927,53 @@ test("Show the detail is a closed native disclosure per area and hides no safety
   ))
     assert.ok(!closed.some((entry) => entry.contains(line)), `${line.textContent} is not behind a disclosure`);
   assert.ok(view.container.querySelector(".next-action"));
+  // Only the two uncertainty notes are inside, and the advisory has a visible line outside.
+  const inside = [...view.container.querySelectorAll('[role="note"], .advisory')]
+    .filter((note) => closed.some((entry) => entry.contains(note)))
+    .map((note) => note.getAttribute("aria-label"));
+  assert.deepEqual(inside, ["Uncertainty advisory", "Resolution note"]);
+  const line = view.container.querySelector("header.failure-heading .uncertainty-line")!;
+  assert.match(line.textContent!, /^Uncertainty advisory: .*This changes no verdict\. See Show the detail\.$/);
+  assert.ok(line.closest("details") === null);
+});
+
+test("the header's words for the window, the policy and indeterminate hold for every policy and history", () => {
+  const app = fixture("mass-v3");
+  const base = app.snapshot();
+  const calibration = base.lab.calibrations.find(({ id }) => id === base.calibrationId)!;
+  const show = (lab: typeof base.lab, policy: (typeof MODELS)[number]) => {
+    const report = reportForCalibration(lab, calibration, policy);
+    const view = render(<Panel data={{ ...base, lab, report, settings: { ...base.settings, policy } }} openIssue={() => {}} />);
+    const text = (selector: string) =>
+      view.container.querySelector(selector)!.textContent!.replace(/\s+/g, " ").trim();
+    const shown = { report, opener: text(".opener"), terms: text(".terms") };
+    view.unmount();
+    return shown;
+  };
+  const close = "Indeterminate: too close to the limit to call.";
+  const either = "Indeterminate: the corrected value is too close to the limit, or the answer depends on when the fault began.";
+  assert.ok(show(base.lab, "step").terms.startsWith(close));
+  const gradual = show(base.lab, "linear");
+  assert.ok(gradual.report.results.some((row) => row.overall === "indeterminate" && row.models.linear.verdict === "conforms"));
+  assert.ok(gradual.terms.startsWith(either));
+  for (const policy of MODELS) {
+    const { report, terms } = show(base.lab, policy);
+    const byTiming = report.results.some((row) => row.overall === "indeterminate" && row.models[policy].verdict !== "indeterminate");
+    assert.ok(terms.startsWith(byTiming ? either : close), `${policy}: ${terms}`);
+  }
+
+  // Nothing on record for the failed standard before its failure.
+  const id = calibration.instrumentId;
+  const bare = {
+    ...base.lab,
+    calibrations: base.lab.calibrations.filter((row) => row.instrumentId !== id || row.id === calibration.id),
+    checks: base.lab.checks?.filter((row) => row.instrumentId !== id),
+  };
+  const step = show(bare, "step");
+  assert.equal(step.report.exposures[0].from, null);
+  assert.match(step.opener, /No earlier calibration is on record, so every earlier reading that relied on it may carry that error\.$/);
+  assert.match(step.terms, /Saved policy, Step change: we assume the error was present in every earlier reading\.$/);
+  assert.match(show(bare, "bounded").terms, /Unknown timing: we assume the fault could have begun at any earlier time\.$/);
 });
 
 test("the panel's review rule is the engine's flagged rule for every sample result", () => {

@@ -624,6 +624,16 @@ section.tabpanel {
   font-size: 14px;
   font-weight: 400;
 }
+.uncertainty-line {
+  margin-bottom: 8px;
+}
+.failure-heading .uncertainty-line {
+  color: var(--ink);
+}
+.next-action .text-button {
+  display: block;
+  margin-bottom: 12px;
+}
 .failure-heading .terms {
   margin-bottom: 8px;
 }

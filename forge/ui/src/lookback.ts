@@ -1,4 +1,4 @@
-import type { LookBackReport, MeasurementResult, Model, Verdict } from "../../../shared/engine.ts";
+import type { Lab, LookBackReport, MeasurementResult, Model, Verdict } from "../../../shared/engine.ts";
 import { MODELS, summariseAgreement } from "./model-agreement.ts";
 
 export const ONSETS: Record<Model, string> = {
@@ -26,16 +26,52 @@ export const date = (value: string) => {
   return Number.isNaN(parsed.getTime()) ? "Date unavailable" : dateFormat.format(parsed);
 };
 
+/** True when the failed instrument has a calibration or check on record before its failure. */
+function knownBefore({ failure }: LookBackReport, lab: Lab, calibrationId?: string) {
+  const before = (entry: { instrumentId: string; at: string }) =>
+    entry.instrumentId === failure.instrumentId && Date.parse(entry.at) < Date.parse(failure.at);
+  return {
+    calibration: lab.calibrations.some((entry) => entry.id !== calibrationId && before(entry)),
+    check: (lab.checks ?? []).some(before),
+  };
+}
+
+/** Which readings the look-back puts in doubt, from where its window starts. */
+export function windowMeaning(report: LookBackReport, lab: Lab, calibrationId?: string) {
+  if (report.exposures[0]?.from !== null)
+    return "Readings that relied on it since its last calibration may carry that error.";
+  return knownBefore(report, lab, calibrationId).calibration
+    ? "Every earlier reading that relied on it may carry that error."
+    : "No earlier calibration is on record, so every earlier reading that relied on it may carry that error.";
+}
+
 /** What a drift model assumes about the fault, in everyday words. */
-export function onsetMeaning(model: Model, pinnedOnset?: string) {
-  const start = pinnedOnset
-    ? `the pinned onset, ${date(pinnedOnset)}`
+export function onsetMeaning(model: Model, report: LookBackReport, lab: Lab, calibrationId?: string) {
+  const known = knownBefore(report, lab, calibrationId);
+  if (!report.pinnedOnset && !known.calibration && !known.check)
+    return model === "bounded"
+      ? "the fault could have begun at any earlier time"
+      : "the error was present in every earlier reading";
+  const start = report.pinnedOnset
+    ? `the pinned onset, ${date(report.pinnedOnset)}`
     : "the last good check";
   return {
     step: `the fault appeared all at once, right after ${start}`,
     linear: `the fault built up steadily from ${start}`,
     bounded: `the fault could have begun at any time after ${start}`,
   }[model];
+}
+
+/**
+ * What indeterminate means for these results. A result can also be
+ * indeterminate because Unknown timing cannot clear it, whatever the policy.
+ */
+export function indeterminateMeaning(results: readonly MeasurementResult[], policy: Model) {
+  return results.every((row) =>
+    row.overall !== "indeterminate" || row.models[policy].verdict === "indeterminate",
+  )
+    ? "too close to the limit to call."
+    : "the corrected value is too close to the limit, or the answer depends on when the fault began.";
 }
 
 /** "A", "A and B", "A, B and C". */
