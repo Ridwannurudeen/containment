@@ -44,6 +44,7 @@ import {
   type DecisionDeltaSummary,
   type CurrentEvidence,
 } from "./DecisionDelta.tsx";
+import { Plate, lotState, sourceState } from "./Status.tsx";
 import { RELEASE_ESCALATION, reportFlagsLot, reviewGuidance } from "./escalation.ts";
 import { consequence, date, indeterminateMeaning, list, modelAgreement, needsReview, number, onsetMeaning, ONSETS, windowMeaning } from "./lookback.ts";
 import {
@@ -1700,11 +1701,24 @@ export function Panel({
         ? "Approval was interrupted. The reviewer who started it must finish it."
         : "Approval was interrupted. The reviewer who started it must finish it from the source calibration.",
     }[lot.approval];
+    const guidanceOf = (entry: (typeof lot.sources)[number]) => reviewGuidance({
+      released,
+      flagged: entry.readings.length > 0 && !entry.clearable,
+      evidence: entry.approval === "stale" ? "stale" : "current",
+      signed: entry.priorApproval === true,
+      approved: entry.approval === "current",
+      markerMismatch: entry.markerMismatch === true,
+    });
+    const overall = lotState(lot, released, restricted);
+    // One source banner speaks for the lot only when it is the only source and both agree.
+    const ownBanner = lot.sources.length !== 1 ||
+      sourceState(lot, lot.sources[0], released, released && guidanceOf(lot.sources[0]).escalate).tone !== overall.tone;
     return (
       <>
         <header className="failure-heading">
           <h1>Lot {lot.lotId}</h1>
-          <div className="lot-facts">
+          <div className={ownBanner ? "lot-facts banner" : "lot-facts"} data-tone={ownBanner ? overall.tone : undefined}>
+            {ownBanner && <Plate state={overall} />}
             <p className="consequence">
               Jira status {lot.status}.{" "}
               {lot.held
@@ -1757,15 +1771,8 @@ export function Panel({
           </p>
         )}
         {lot.sources.map((entry) => {
-          const sourceGuidance = reviewGuidance({
-            released,
-            flagged: entry.readings.length > 0 && !entry.clearable,
-            evidence: entry.approval === "stale" ? "stale" : "current",
-            signed: entry.priorApproval === true,
-            approved: entry.approval === "current",
-            markerMismatch: entry.markerMismatch === true,
-          });
-          const sourceEscalates = released && sourceGuidance.escalate;
+          const sourceEscalates = released && guidanceOf(entry).escalate;
+          const state = sourceState(lot, entry, released, sourceEscalates);
           const nextStep = !actionable || lot.blocked || entry.clearable
             ? undefined
             : entry.maySign
@@ -1780,13 +1787,15 @@ export function Panel({
           return (
           <section
             key={entry.issueId}
+            className="lot-source"
             data-lot-id={lot.lotId}
             data-source-id={entry.issueId}
             aria-label={`Source calibration ${entry.calibrationId}`}
           >
             {several && <h2>{entry.calibrationId}</h2>}
             {entry.onsetNeedsReapproval && <p role="status">{ONSET_REAPPROVAL}</p>}
-            <div className="source-now">
+            <div className="source-now banner" data-tone={state.tone}>
+              <Plate state={state} />
               <div>
                 <p className="source-state">
                   {entry.clearable
