@@ -1,7 +1,7 @@
 {
   "kind": "workflow",
   "label": "synthesized",
-  "source": "Synthesized from the Atlassian Jira Cloud REST API v3 workflow shapes (POST /rest/api/3/workflows, GET /rest/api/3/workflow/{workflowId}/projectUsages, GET /rest/api/3/workflows/capabilities, POST /rest/api/3/workflows/update/validation, POST /rest/api/3/workflows/update) and the live team-managed observations in codex-runs/w2/BRIEF-nulltoken.md and INSTALL-TEST-1-RESULTS.md. No recorded payload was available on disk.",
+  "source": "Synthesized from the Atlassian Jira Cloud REST API v3 workflow shapes (POST /rest/api/3/workflows, GET /rest/api/3/workflow/{workflowId}/projectUsages, GET /rest/api/3/workflows/capabilities, POST /rest/api/3/workflows/update/validation, POST /rest/api/3/workflows/update) and team-managed observations on a live Jira Cloud test site. No recorded payload was available on disk.",
   "description": "versionNumber is a string.",
   "input": {
     "appId": "fictional-app",

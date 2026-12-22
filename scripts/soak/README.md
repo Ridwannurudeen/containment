@@ -10,7 +10,7 @@ candidate worktree's local `forge/node_modules` and Node 24.
 From the repository that contains `scripts/soak`:
 
 ```bash
-node scripts/soak/run-soak.mjs ../app-w3-soak --minutes 12
+node scripts/soak/run-soak.mjs . --minutes 12
 ```
 
 Compile and the one lifecycle run take about 4 to 7 minutes before the first seed,

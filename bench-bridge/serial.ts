@@ -1,5 +1,5 @@
 import type { Duplex } from "node:stream";
-import { parseWeightLine, type BenchReading } from "../remote/src/bench.ts";
+import { parseWeightLine, type BenchReading } from "./bench.ts";
 
 export interface SerialSettings {
   path: string;

@@ -18,7 +18,7 @@ export const PLATFORM_LIMITS = {
     status: "live-observed",
     value: 5,
     source:
-      "Jira search/jql accepted at most 5 issue properties live (LIVEFIX-sample-create.md); forge/src/jira.ts:822-823; 49bbf3f:forge/test/setup-world.ts:715-717",
+      "Jira search/jql accepted at most 5 issue properties live; forge/src/jira.ts:822-823; 49bbf3f:forge/test/setup-world.ts:715-717",
   },
   forgeSqlBoundLimit: {
     status: "live-observed",
@@ -42,13 +42,13 @@ export const PLATFORM_LIMITS = {
     status: "sourced",
     value: 32768,
     source:
-      "Jira entity property limit of 32768 bytes: forge/src/evidence-handoff.ts:14-15; forge/src/jira.ts:874,1214,1227; docs/r8-d.md:484",
+      "Jira entity property limit of 32768 bytes: forge/src/evidence-handoff.ts:14-15; forge/src/jira.ts:874,1214,1227",
   },
   jiraCommentChars: {
     status: "sourced",
     value: 32767,
     source:
-      "Jira comment limit of 32767 characters: forge/src/evidence-comment.ts:47; docs/r-report.md:863,885,900",
+      "Jira comment limit of 32767 characters: forge/src/evidence-comment.ts:47",
   },
   jiraDescriptionChars: {
     status: "unverified",
@@ -60,34 +60,34 @@ export const PLATFORM_LIMITS = {
     status: "sourced",
     value: "nextPageToken",
     source:
-      "Search pages carry isLast and nextPageToken, and the app echoes the token: forge/src/jira.ts:816-851; docs/w10-second-run.md:29; docs/w8-jira-shapes.md:129",
+      "Search pages carry isLast and nextPageToken, and the app echoes the token: forge/src/jira.ts:816-851; forge/test/fixtures/jira-shapes/usage-token-absent.json",
   },
   resolverInvocationMs: {
     status: "sourced",
     value: 25000,
-    source: "Forge ordinary function limit of 25 s: research/01-ground-truth.md:42,829",
+    source: "Forge ordinary function limit of 25 s (Atlassian Forge platform quotas and limits documentation)",
   },
   rovoActionInvocationMs: {
     status: "sourced",
     value: 55000,
-    source: "Forge Rovo action limit of 55 s: research/01-ground-truth.md:42,829",
+    source: "Forge Rovo action limit of 55 s (Atlassian Forge platform quotas and limits documentation)",
   },
   resolverRequestBytes: {
     status: "sourced",
     value: 500000,
     source:
-      "UI request payload limit of 500 KB: research/01-ground-truth.md:830,891,908",
+      "UI request payload limit of 500 KB (Atlassian Forge platform quotas and limits documentation)",
   },
   resolverResponseBytes: {
     status: "sourced",
     value: 5000000,
-    source: "Frontend response limit of 5 MB: research/01-ground-truth.md:830,908",
+    source: "Frontend response limit of 5 MB (Atlassian Forge platform quotas and limits documentation)",
   },
   rovoActionResponseBytes: {
     status: "sourced",
     value: 4500000,
     source:
-      "App tool reply limit of 4.5 MB below the documented 5 MB action limit: forge/src/mcp.ts:50; docs/data-flows.md:21; research/01-ground-truth.md:553",
+      "App tool reply limit of 4.5 MB below the documented 5 MB action limit: forge/src/mcp.ts:50; docs/data-flows.md",
   },
   jiraSearchMaxResults: {
     status: "unverified",

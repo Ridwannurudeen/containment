@@ -19,17 +19,17 @@ const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, "..");
 
 export const SOURCE_DOCS = [
-  { label: "docs/release/devpost-draft.md", path: "docs/release/devpost-draft.md" },
+  // The submission text is kept outside the repository. A copy placed at this path is checked in full.
+  { label: "docs/release/devpost-draft.md", path: "docs/release/devpost-draft.md", optional: true, skipped: "submission text checks skipped" },
   { label: "docs/release/judge-guide-final.md", path: "docs/release/judge-guide-final.md" },
   { label: "docs/release/judge-guide.md", path: "docs/release/judge-guide.md" },
-  { label: "docs/release/bonus-writeups.md", path: "docs/release/bonus-writeups.md" },
-  { label: "docs/release/readme-proposed-changes.md", path: "docs/release/readme-proposed-changes.md" },
-  { label: "docs/release/judge-guide-final-owner-checklist.md", path: "docs/release/judge-guide-final-owner-checklist.md" },
   { label: "README.md", path: "README.md", claimNumbersOnly: true },
-  { label: "docs/release/recording-sequence.md", path: "docs/release/recording-sequence.md", claimNumbersOnly: true },
+  { label: "docs/release/evidence.md", path: "docs/release/evidence.md", claimNumbersOnly: true },
+  { label: "docs/release/permissions.md", path: "docs/release/permissions.md", claimNumbersOnly: true },
+  { label: "docs/release/release-gate-limits.md", path: "docs/release/release-gate-limits.md", claimNumbersOnly: true },
   { label: "docs/validation/swap-experiment.md", path: "docs/validation/swap-experiment.md", claimNumbersOnly: true },
   { label: "docs/validation/impact-measure.md", path: "docs/validation/impact-measure.md", claimNumbersOnly: true },
-  { label: "film-kit/copy.json", path: "../film-kit/copy.json", json: true, optional: true },
+  { label: "film-kit/copy.json", path: "../film-kit/copy.json", json: true, optional: true, skipped: "film copy checks skipped" },
 ];
 
 // Mirrors the record count built by forge/src/service.ts sampleRecords without
@@ -73,7 +73,7 @@ const CLAIM_ITEM_PATTERNS = new Map([
   ["first-open", /first open/i],
   ["teamwork-graph", /Teamwork Graph/i],
 ]);
-const UNRECEIPTED_ITEMS = /\b(?:MCP|two-account|second-person rule|reconciler|guard recovery|phone layout|upgrade|distribution link|Get started|fresh software space|stale[- ]approv\w*|renewed approval|walkthrough|Draft notice|Withdraw draft|restricted-user|escalation|app\.rovo|metrologist|practitioner)\b/i;
+const UNRECEIPTED_ITEMS = /\b(?:MCP|two-account|second-person rule|reconciler|guard recovery|phone layout|upgrade|distribution link|Get started|fresh software space|stale[- ]approv\w*|renewed approval|walkthrough|Draft notice|Withdraw draft|restricted-user|consent is missing|missing consent|Graph consent|escalation|app\.rovo|metrologist|practitioner)\b/i;
 
 // Parses docs/release/live-receipts.md. Judged-build rows (L<n>-item) need
 // candidate, commit, version, environment "production", date, tester and an
@@ -608,8 +608,6 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
   const receipts = parseReceipts(read(LIVE_RECEIPTS_PATH));
   const liveReceipts = parseLiveReceipts(reader);
   const guidedSteps = (indexHtml.match(/class="rail-state"/g) ?? []).length;
-  const checklistSource = read("docs/release/checklist.md");
-  const checklistAudit = Number(parseOne(checklistSource, /## Final (\d+)-point release audit/, "checklist audit points")[1]);
   const manifestTruth = read("docs/release/manifest-truth.md");
   const manifestCliVersion = parseOne(manifestTruth, /installed Forge CLI (\d+\.\d+\.\d+)/, "manifest CLI version")[1];
   const manifestSchemaVersion = parseOne(manifestTruth, /uses schema (\d+\.\d+\.\d+)/, "manifest schema version")[1];
@@ -666,7 +664,6 @@ export function deriveRuntimeFacts(reader = makeReader(), facts = deriveFixtureF
     receipts,
     liveReceipts,
     guidedSteps,
-    checklistAudit,
     manifestCliVersion,
     manifestSchemaVersion,
     lifecycle,
@@ -775,7 +772,7 @@ function parseDocumentSources(options = {}) {
   for (const spec of SOURCE_DOCS) {
     if (!reader.exists(spec.path)) {
       if (spec.optional) {
-        notices.push(`${spec.label} is not present; film copy checks skipped`);
+        notices.push(`${spec.label} is not present; ${spec.skipped}`);
         continue;
       }
       throw new Error(`Required release document is missing: ${spec.path}`);
@@ -1210,7 +1207,7 @@ function classifyBacktick(value) {
   if (!text) return null;
   if (/^#{1,6}\s/.test(text)) return null;
   if (/^\[(?:OWNER|VERIFY LIVE)/.test(text)) return null;
-  if (/^(?:https?:|docs\/|forge\/|scripts\/|shared\/|\.\.\/|README\.md|scripts\/verify-site\.md|research\/)/.test(text)) return null;
+  if (/^(?:https?:|docs\/|forge\/|scripts\/|shared\/|\.\.\/|README\.md|research\/)/.test(text)) return null;
   if (/^[a-z0-9_./-]+\.(?:ts|tsx|yml|md|mjs|json|css|html|csv|xlsx|svg|png)(?::[\d,-]+)?$/i.test(text)) return null;
   if (/^(?:npm|node|git|forge|cd)\s/.test(text) || /&&/.test(text)) return null;
   if (/^[a-zA-Z_][\w.]*\(\)$/.test(text)) return null;
@@ -1226,7 +1223,7 @@ function classifyBacktick(value) {
   if (/^[LS]\d+-[a-z0-9-]+$/.test(text)) return null;
   if (/^"shipped": (?:true|false)$/.test(text)) return null;
   if (/^\/configure\/$/.test(text)) return null;
-  if (/^(?:remote|bench-bridge)\/$/.test(text)) return null;
+  if (/^bench-bridge\/$/.test(text)) return null;
   if (/^\/jira\/settings\//.test(text) || /^\/rest\/|^\{.*\}$/.test(text)) return null;
   if (/^\((?:TypeError|ForgeSQLAPIError)\)$/.test(text)) return "quoted";
   if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/.*)?$/.test(text) && !/^Saved\./.test(text)) return null;
@@ -1234,17 +1231,6 @@ function classifyBacktick(value) {
   if (/^[A-Z][A-Za-z0-9-]*$/.test(text)) return "quoted";
   if (/^[a-z][a-zA-Z0-9-]*$/.test(text)) return null;
   return "quoted";
-}
-
-function claimLineForRow(doc, rawLine, trimmed) {
-  if (doc.label === "docs/release/readme-proposed-changes.md" && trimmed.startsWith("|")) {
-    const cells = trimmed.split("|").map((cell) => cell.trim());
-    if (cells.length >= 5 && /`README\.md|`scripts\/verify-site\.md/.test(cells[1] ?? "")) {
-      if (/Statement to replace/i.test(cells[2] ?? "")) return null;
-      return `| ${cells[3] ?? ""} |`;
-    }
-  }
-  return rawLine;
 }
 
 function extractLabelsAndQuotes(doc, ctx, result) {
@@ -1257,8 +1243,7 @@ function extractLabelsAndQuotes(doc, ctx, result) {
     if (/^<!--/.test(trimmed) && trimmed.endsWith("-->")) continue;
     if (/^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(trimmed)) continue;
     if (/^\[VERIFY LIVE\]/.test(trimmed)) continue;
-    const claimLine = claimLineForRow(doc, row.text, trimmed);
-    if (claimLine === null) continue;
+    const claimLine = row.text;
 
     const blanked = claimLine.replace(/`[^`]*`/g, (match) => " ".repeat(match.length));
 
@@ -1408,17 +1393,7 @@ function wordNumberTokens(line) {
 
 function numericLinesForDoc(doc) {
   if (doc.json) return [];
-  const lines = doc.raw.split(/\r?\n/);
-  if (doc.label !== "docs/release/readme-proposed-changes.md") return lines;
-  return lines.map((line) => {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("|")) return line;
-    const cells = trimmed.split("|").map((cell) => cell.trim());
-    if (cells.length < 5 || !/`README\.md|`scripts\/verify-site\.md/.test(cells[1] ?? "")) return line;
-    if (/Statement to replace/i.test(cells[2] ?? "")) return " ".repeat(line.length);
-    const replacement = cells[3] ?? "";
-    return (replacement + " ".repeat(Math.max(0, line.length - replacement.length))).slice(0, line.length);
-  });
+  return doc.raw.split(/\r?\n/);
 }
 
 function sentenceAround(text, index, length) {
@@ -1529,7 +1504,7 @@ function buildNumberRules(facts, runtime, reader) {
     c.expectWord(5, receipt?.minutes, "receipt R2-walkthrough-step4");
   });
 
-  // README evidence shapes used by the readme lane.
+  // Evidence shapes used by README.md and docs/release/evidence.md.
   add("readme-balance-readings", /\bOf the (\d+) BAL-01 readings from the June adjustment\b/g, (m, c) => c.expect(1, f.census.balanceReadings, "facts.census.balanceReadings"));
   add("readme-exchange-products", /(\d+) eligible cross-lot exchanges among different lots \((\d+) x (\d+) \+ (\d+) x (\d+) \+ (\d+) x (\d+)\)/g, (m, c) => {
     const q2 = f.census.balanceByLot["GP-26Q2"];
@@ -1655,11 +1630,6 @@ function buildNumberRules(facts, runtime, reader) {
     c.expect(5, ledger.static[4], "recorded claims ledger static calls with lifecycle");
     c.expect(6, ledger.static[5], "recorded claims ledger files with lifecycle");
   });
-  add("readme-earlier-receipt", /\b([\d,]+) passing Forge tests\b/g, (m, c) => {
-    const checklist = reader.exists("docs/release/checklist.md") ? reader.read("docs/release/checklist.md") : "";
-    const recorded = checklist.match(/forge `npm test` (\d+) pass/);
-    c.expect(1, recorded ? Number(recorded[1]) : undefined, "recorded reference: docs/release/checklist.md historical pass count", { reference: true });
-  });
   add("swap-experiment-plan", /\b(\d+) pairs preserving the verdict totals, (\d+) changing which measurements require review, and (\d+) changing which shipped customers require review\b/g, (m, c) => {
     c.expect(1, f.census.exchanges, "facts.census.exchanges");
     c.expect(2, f.census.flaggedChanged, "facts.census.flaggedChanged");
@@ -1733,8 +1703,7 @@ function buildNumberRules(facts, runtime, reader) {
   // Judged-build first-open measurement: any first-open time stated in docs
   // must match the latest measured receipt. The fixed on-screen wait message
   // ("Still loading. The first open ... can take up to 30 seconds.") is a UI
-  // literal verified against App.tsx by the quote rules and owned by the split
-  // lane, so it is not a measured first-open claim.
+  // literal verified against App.tsx by the quote rules, so it is not a measured first-open claim.
   add("first-open-measured", /\bfirst[- ]open\b[^.\n]{0,90}?\btook\s+about\s+(\d+)\s*(?:seconds?|s)\b/gi, (m, c) => c.expect(1, r.liveReceipts.latestFirstOpenSeconds, "docs/release/live-receipts.md latest first-open receipt"));
 
   // Live staging receipts.
@@ -1867,7 +1836,6 @@ function buildNumberRules(facts, runtime, reader) {
   add("figures-results-across", /\b(\d+)\s+results across (?:three|two) lots\b/g, (m, c) => c.expect(1, f.sample.requireReview, "facts.sample.requireReview"));
   add("figures-triple", /\b(\d+)\s*\/\s*(\d+)\s*\/\s*(\d+)\b/g, (m, c) => {
     const around = c.text.slice(Math.max(0, m.index - 90), m.index + m[0].length + 90);
-    if (/Old sample values|README\.md:70-72/.test(around)) { c.cover(1); c.cover(2); c.cover(3); return; }
     if (c.isCovered(1) && c.isCovered(2) && c.isCovered(3)) return;
     let expected;
     let proof;
@@ -2016,7 +1984,6 @@ function buildNumberRules(facts, runtime, reader) {
   // Rovo, Graph and reference-only planning figures.
   add("rovo-questions", /\b(\d+) questions\b/g, (m, c) => c.expect(1, r.rovoQuestions, "rovo-eval.test.ts QUESTIONS count"));
   add("graph-cap", /\b(\d+)-(?:id|item) cap\b/g, (m, c) => c.expect(1, r.graphCap, "GRAPH_ITEMS"));
-  add("checklist-audit", /\b(\d+)-point audit\b/g, (m, c) => c.expect(1, r.checklistAudit, "recorded reference: checklist.md audit heading", { reference: true }));
   add("manifest-cli", /\b(\d+\.\d+\.\d+)\b/g, (m, c) => {
     const value = m[1];
     if (value === r.manifestCliVersion || value === r.manifestSchemaVersion) {
@@ -3152,7 +3119,7 @@ const GUARDED_SECTIONS = [
     doc: "docs/release/judge-guide.md",
     name: "If you see X, do Y",
     start: "## If you see X, do Y",
-    end: "## Live-check map for the appendix",
+    end: "## Detailed walkthrough",
   },
 ];
 const DENY_VERB = /\b(?:sends?|emails?|contacts?|notifies?|delivers?|submits?|release[sd]?|approv(?:e[sd]?|al|ing)|holds?|clears?|is|are|shows?|provides?)\b/i;

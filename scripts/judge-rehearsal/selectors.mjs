@@ -1,11 +1,11 @@
-// Every selector the judge rehearsal uses, in one place so the owner can adjust it quickly.
+// Every selector the judge rehearsal uses, in one place so it is quick to adjust.
 //
 // A matcher is one of:
 //   { role: "button" | "link" | "heading" | "tab" | "combobox" | "textbox" | "dialog" | ..., name: string | RegExp, exact?: boolean }
 //   { css: "css selector" }
 //   { text: "visible text", exact?: boolean }
 // A value may be a single matcher or an array of alternatives tried in order.
-// App entries are taken from the source files named in the comments (file:line at a6dde56 (codex/m2-m3)).
+// App entries are taken from the source files named in the comments (file:line at commit a6dde56).
 // Jira chrome entries at the bottom depend on the site. Module titles come from forge/manifest.yml.
 
 export const selectors = {
@@ -128,7 +128,7 @@ export const selectors = {
     correctionSummary: { css: "#preview-correction-summary" }, // admin.ts:1137
     correctionSummaryItems: { css: "#preview-correction-summary li" }, // admin.ts:1140-1145
     evidence: { css: "#preview-evidence" }, // admin.ts:1280
-    // Custom correction preview from lane feat-pick (commit 93183c0, pending merge). Behind REHEARSAL_CUSTOM_PREVIEW.
+    // Custom correction preview (Choose two readings). Behind REHEARSAL_CUSTOM_PREVIEW.
     exchangeDetails: { css: "details.preview-exchange" }, // feature template in index.html
     exchangeSummary: { text: "Choose two readings", exact: true }, // feature template summary
     firstReadingSelect: { role: "combobox", name: "First reading", exact: true }, // feature label for preview-first-reading
@@ -160,7 +160,7 @@ export const selectors = {
   jira: {
     // Jira chrome. Adjust to your site's Jira if a step cannot find these.
     // The status opener: tried in order, then currentStatusButton(status) with the status read from the lot panel.
-    // Verify live at Install Test 1: none of these could be checked offline.
+    // Verify live: none of these could be checked offline.
     statusButton: [
       { role: "button", name: /^Status:/ },
       { role: "button", name: /^Change status/ },
@@ -172,7 +172,7 @@ export const selectors = {
       { css: "button[data-testid*='status-button']" },
     ],
     // Fallback opener named by the current status: exact first, then any button whose name starts with it
-    // (for example "To Do" followed by an icon label). Verify live at Install Test 1.
+    // (for example "To Do" followed by an icon label). Verify live.
     currentStatusButton: (status) => [
       { role: "button", name: status, exact: true },
       { role: "button", name: new RegExp(`^${status.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i") },

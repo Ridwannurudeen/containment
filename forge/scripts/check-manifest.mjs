@@ -51,7 +51,7 @@ assert(
     !manifest.permissions.scopes.some((scope) => /^read:app-(?:user|system)-token$/.test(scope)),
   "The native release declares a remote module, endpoint, host or token scope",
 );
-const remoteRuntime = /asfound\.gudman\.xyz|\b(?:invokeRemote|invokeRemoteResolver|withAgentSync|agentSync|publishNotebook|notebookExport|registerNotebook|retryNotebookSync|publishOnset|remoteRegister|remoteEvidence|queueNotebookSync|completeNotebookSync)\b|\/(?:notebook-trust|a2a\/json-rpc)|["']\/evidence-receipts["']|["'][^"']*\/remote\/src\//;
+const remoteRuntime = /asfound\.[a-z0-9-]+\.xyz|\b(?:invokeRemote|invokeRemoteResolver|withAgentSync|agentSync|publishNotebook|notebookExport|registerNotebook|retryNotebookSync|publishOnset|remoteRegister|remoteEvidence|queueNotebookSync|completeNotebookSync)\b|\/(?:notebook-trust|a2a\/json-rpc)|["']\/evidence-receipts["']|["'][^"']*\/remote\/src\//;
 const config = ts.readConfigFile("tsconfig.backend.json", ts.sys.readFile);
 assert(!config.error, "Could not read the backend compiler configuration");
 const backend = ts.parseJsonConfigFileContent(config.config, ts.sys, directory);

@@ -3156,7 +3156,7 @@ test("revert guard without a Jira change id still comments once", async () => {
 });
 
 
-// ---- Lane s: solo judge path and gate truth ----
+// ---- Solo judge path and gate truth ----
 
 const JUDGE = "fictional-solo-judge";
 
@@ -4014,7 +4014,7 @@ test("the lot resolver lists authorized approvals while an omitted cause still b
   assert.doesNotMatch(JSON.stringify(f.issues.get(f.lot.issueId!)?.properties?.["asfound-containment"]), /calibrationIssueId|hash|revision|evidenceLink/);
 });
 
-// Lane o: a saved onset adopted from a linked Jira ticket.
+// A saved onset adopted from a linked Jira ticket.
 
 const TAG_AT = "2026-07-14T09:00:00.000Z";
 
@@ -4732,7 +4732,7 @@ test("onset: proposing and approving reuse the lab already read under the lease"
   assert.equal(reads, 2, "one read under the lease per invocation, none for the ticket scan");
 });
 
-// Lane w3-multi-cause-closure: secondary causes, stale-hold clearance and draft redaction.
+// Multi-cause closure: secondary causes, stale-hold clearance and draft redaction.
 
 /** Two failed calibrations over the same mass-v3 data, both flagging GP-26Q4. */
 function twoCauses() {

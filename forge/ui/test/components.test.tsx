@@ -4749,7 +4749,7 @@ test("a file read error releases both editors and offers a readable failure", as
 });
 
 
-// ---- Lane s: gate status, the reason Approve is disabled, and true wording ----
+// ---- Gate status, the reason Approve is disabled, and true wording ----
 
 function gatePanel(
   hold: Partial<NonNullable<PanelData["containment"]>["holds"][number]>,
@@ -4874,7 +4874,7 @@ test("a stale or repair hold does not say it awaits approval, and a stale fixtur
   assert.match(approved.row.textContent!, /not a real quality decision/i);
 });
 
-// ---- Lane o: a saved onset says "saved", otherwise the pin stays a preview ----
+// ---- A saved onset says "saved", otherwise the pin stays a preview ----
 
 function onsetData(saved?: { proposedBy: string; approvedBy: string }) {
   const data = fixture().snapshot();

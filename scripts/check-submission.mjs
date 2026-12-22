@@ -249,7 +249,7 @@ const NEGATION = /\b(?:not|no|never|neither|nor|without|unverified|isn't|aren't|
 const QUOTED_TEXT = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g;
 
 const RETIRED_PATTERNS = [
-  [/\basfound\.gudman\.xyz\b/gi, "retired remote host asfound.gudman.xyz"],
+  [/\basfound\.[a-z0-9-]+\.xyz\b/gi, "retired remote host"],
   [/\basfound-remote\b/gi, "retired remote service asfound-remote"],
   [/\basfound-spike\b/gi, "retired spike service asfound-spike"],
   [/\ba2a-json-rpc\b|\bA2A(?:\s+1\.0)?\b|@a2a-js/gi, "retired A2A agent connector"],

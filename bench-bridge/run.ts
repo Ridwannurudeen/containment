@@ -4,7 +4,7 @@ import {
   signBenchReading,
   virtualReading,
   type BenchReading,
-} from "../remote/src/bench.ts";
+} from "./bench.ts";
 import { openSerialPort, serialReading, serialSettings } from "./serial.ts";
 
 async function stdinLine(): Promise<string> {

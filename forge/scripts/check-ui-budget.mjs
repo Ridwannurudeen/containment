@@ -9,17 +9,14 @@ const forgeDirectory = path.resolve(
 );
 
 // Budget policy: the baseline is the initial gzip total measured on the
-// integration tree (codex/m2-m3 merged), and the budget allows 5 percent above
-// it. Any lane that legitimately grows the initial bundle raises
-// BASELINE_INITIAL_GZIP_BYTES and BASELINE_MEASURED_ON in the same commit, and
+// main branch, and the budget allows 5 percent above it. Any change that
+// legitimately grows the initial bundle raises BASELINE_INITIAL_GZIP_BYTES and BASELINE_MEASURED_ON in the same commit, and
 // the commit message states the old figure, the new figure and why the growth
 // is needed. Do not widen the 5 percent margin to make room.
 //
-// Measured 2026-12-21 after `npm run build` on the merged integ4 tree
-// (w3-theme, w3-coldlow, w3-refshort and w3-uxcopy merged on integ3 with the
-// refshort and uxcopy review fixes, Node
-// 24.22.3, zlib gzip level 9). The Lab route is a lazy chunk, so it is deferred
-// and left out of the initial total. Initial assets:
+// Measured 2026-12-21 after `npm run build` (Node 24.22.3, zlib gzip level 9).
+// The Lab route is a lazy chunk, so it is deferred and left out of the initial
+// total. Initial assets:
 //   static/lookback/assets/index-CrhBZmvc.js 130174
 //   static/lookback/assets/index-CNd5LcEz.css 6060
 //   static/build/admin.css 2348

@@ -8,8 +8,9 @@ hardware was connected or that a reading was acquired from a balance.
 
 Provide `BENCH_BRIDGE_SECRET` through the process environment using your secret
 manager. The shared secret must contain at least 32 UTF-8 bytes. The CLI has no
-secret flag and never prints the secret. An unconfigured remote refuses signed
-envelopes; its explicitly selected local virtual path remains a simulation.
+secret flag and never prints the secret. The verifier in `bench.ts` refuses
+signed envelopes when no secret is configured. The Forge app does not read these
+envelopes; the tool shows how a direct balance reading can be captured and signed.
 
 Copy the challenge UUID from the waiting check task and provide its intended
 reading timestamp in UTC ISO format. Replace the illustrative challenge and
@@ -59,7 +60,7 @@ The virtual instrument stays the default. Serial is opt-in: pass
 `--serial <port>` or set `BENCH_BRIDGE_SERIAL=<port>`. Install the bridge's own
 pinned driver once (`@serialport/stream` and `@serialport/bindings-cpp` 13.0.0,
 MIT, with N-API prebuilds); it is loaded only on this path and does not touch
-the remote or Forge dependencies:
+the Forge dependencies:
 
 ```powershell
 cd bench-bridge
@@ -97,11 +98,7 @@ refused in serial mode: the reading is stamped with the moment its line
 arrived, so sign it and paste the envelope within 120 seconds.
 
 The accepted line is signed exactly like a captured `--line` reading
-(`mt-sics` or `generic`, the exact received line). The remote cannot tell a
+(`mt-sics` or `generic`, the exact received line). The verifier cannot tell a
 serial reading from a typed one, and the envelope does not prove that a
 balance was connected. Failures print the same fixed usage message and never
 echo the port, OS error or received bytes.
-
-Remove serial support by reverting its two code commits (see
-`docs/r-report.md`, "R12-5: review fixes"); the virtual and captured-line
-paths are unchanged by them.

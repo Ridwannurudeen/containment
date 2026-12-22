@@ -1,6 +1,6 @@
 # Judge rehearsal script
 
-`rehearse.mjs` drives the ten Quickstart steps of [the judge guide](../../docs/release/judge-guide-final.md) in a headed Chrome window. It is meant for the owner to run against their own authorized test Jira site, using the fictional `mass-v3` sample in an isolated disposable space.
+`rehearse.mjs` drives the ten Quickstart steps of [the judge guide](../../docs/release/judge-guide-final.md) in a headed Chrome window. It is meant to be run against your own authorized test Jira site, using the fictional `mass-v3` sample in an isolated disposable space.
 
 The script was built and unit tested offline. It was not run against any Jira, Confluence or Atlassian host while it was written.
 
@@ -34,7 +34,7 @@ It does not send the notice, reset or delete the sample, change workflows, or to
 
 - Node.js 24 (the same version the rest of the repository uses).
 - Google Chrome installed. The script defaults to `REHEARSAL_CHANNEL=chrome` and uses your installed Chrome through Playwright's channel option.
-- A Playwright library. At this candidate commit `playwright` and `playwright-core` are not in `forge/node_modules` or `bench-bridge/node_modules`, so install `playwright-core` locally. From the repository root:
+- A Playwright library. `playwright` and `playwright-core` are not in `forge/node_modules` or `bench-bridge/node_modules`, so install `playwright-core` locally. From the repository root:
 
   ```powershell
   cd scripts\judge-rehearsal
@@ -43,7 +43,7 @@ It does not send the notice, reset or delete the sample, change workflows, or to
 
   npm installs into the folder of the nearest `package.json`, which is `scripts/package.json`, so the package lands in `scripts/node_modules` (gitignored by the root `node_modules/` rule). `--no-save` leaves `scripts/package.json` unchanged. `rehearse.mjs` still finds it, because Node looks up `scripts/judge-rehearsal/node_modules` and then `scripts/node_modules`.
 
-- `npx playwright-core install chromium` (run in `scripts\judge-rehearsal` after the install above) is an owner step only if you set `REHEARSAL_CHANNEL=chromium` (Playwright's bundled browser) instead of using installed Chrome. Use `playwright-core` here, not `playwright`: `playwright-core` has no `playwright` command, so `npx playwright` would download a separate package whose browser build may not match. The script does not run it for you.
+- `npx playwright-core install chromium` (run in `scripts\judge-rehearsal` after the install above) is needed only if you set `REHEARSAL_CHANNEL=chromium` (Playwright's bundled browser) instead of using installed Chrome. Use `playwright-core` here, not `playwright`: `playwright-core` has no `playwright` command, so `npx playwright` would download a separate package whose browser build may not match. The script does not run it for you.
 - A dedicated browser profile directory that is signed in to your test site. Do not point the script at your everyday Chrome profile while Chrome is open; use a separate folder:
 
   ```powershell
@@ -65,7 +65,7 @@ It does not send the notice, reset or delete the sample, change workflows, or to
 | `REHEARSAL_ISSUE_TYPE` | no | Work-item type name fragment. Left unset, the page keeps its preferred choice (normally Task). |
 | `REHEARSAL_RELEASE_STATUS` | no | Release status to use. Default `Done`. |
 | `REHEARSAL_CHANNEL` | no | `chrome` (default, installed Chrome) or `chromium` (bundled Playwright browser after `npx playwright-core install chromium`). |
-| `REHEARSAL_CUSTOM_PREVIEW` | no | Set to `1` to open **Choose two readings** inside the **Preview the correction** result and recalculate the control and customer-changing exchanges. Default off, because the lane building that control is still merging it; the step fails clearly if the flag is on and the build has no such control. |
+| `REHEARSAL_CUSTOM_PREVIEW` | no | Set to `1` to open **Choose two readings** inside the **Preview the correction** result and recalculate the control and customer-changing exchanges. Default off; the step fails clearly if the flag is on and the build has no such control. |
 | `REHEARSAL_JULY14_PREVIEW` | no | Set to `1` to run the optional Go deeper 14 July preview exercise after the release. Default off, so a missing 14 July marker never fails the ten-step Quickstart. |
 | `REHEARSAL_ACTION_TIMEOUT_MS` | no | Per-control timeout. Default 20000. |
 | `REHEARSAL_LOAD_TIMEOUT_MS` | no | Page and panel load timeout. Default 45000. |
@@ -75,14 +75,14 @@ It does not send the notice, reset or delete the sample, change workflows, or to
 | `REHEARSAL_TRANSITION_TIMEOUT_MS` | no | Release transition observation timeout. Default 20000. |
 | `REHEARSAL_LOGIN_WAIT_SECONDS` | no | How long to wait for manual sign-in if a login page appears. Default 240. |
 
-## Owner run steps (PowerShell)
+## Run steps (PowerShell)
 
 From the repository root:
 
 ```powershell
 cd scripts\judge-rehearsal
 
-# Once, after approving the playwright-core install:
+# Once:
 npm install --no-save playwright-core
 
 $env:REHEARSAL_PROFILE_DIR   = "$env:USERPROFILE\asfound-rehearsal-profile"
@@ -138,13 +138,13 @@ A `validator-error`, permission, timeout or `validator-setup-check` line outrank
 
 All selectors live in `selectors.mjs`; each app entry has a comment naming the source file and line it came from. The bottom `jira` group is Jira's own page chrome, which is not part of this repository. If the first run cannot find a Jira control, the error names the group to edit:
 
-- `selectors.jira.statusButton`: the control that opens the status/transition menu on the lot issue. **Verify live at Install Test 2.**
-- `selectors.jira.currentStatusButton(status)`: fallback openers named by the current status read from the lot panel: an exact name, then any button whose name starts with the status. **Verify live at Install Test 2.**
+- `selectors.jira.statusButton`: the control that opens the status/transition menu on the lot issue. **Not yet confirmed live.**
+- `selectors.jira.currentStatusButton(status)`: fallback openers named by the current status read from the lot panel: an exact name, then any button whose name starts with the status. **Not yet confirmed live.**
 - `selectors.jira.transitionTarget(status)`: the menu entry for the release status.
 - `selectors.jira.confirmTransition(status)`: the confirm button, searched only inside the transition dialog Jira opens (`selectors.jira.dialog`).
 - `selectors.jira.revealCalibrationPanel`: used only if the Look-back panel does not appear on the failed calibration issue by itself.
 - `selectors.jira.revealLotContext`: used only if the Lot panel does not appear on the lot issue by itself (the Containment context lozenge).
-- `selectors.preview`: the Preview buttons, the preview result read-only hooks, and the flagged feature-lane **Choose two readings** controls inside `details.preview-exchange`.
+- `selectors.preview`: the Preview buttons, the preview result read-only hooks, and the flagged **Choose two readings** controls inside `details.preview-exchange`.
 
 After changing a selector, re-run against a fresh sample or after Reset sample lab.
 
@@ -165,7 +165,7 @@ node --test scripts/judge-rehearsal/rehearsal.test.mjs
 
 ## Known limits
 
-- This lane ran only offline. The Jira chrome selectors (status opener and its current-status fallback, transition target, dialog and confirm button), panel reveal controls, the layout of Jira's refusal flag around the validator message, the new-tab draft screenshots and the app-frame detection are unverified live. The summary records exactly what was seen so the owner can adjust `selectors.mjs` and re-run.
-- The **Choose two readings** selectors target lane feat-pick's control (`details.preview-exchange` with **First reading**, **Second reading**, **Recalculate exchange** and **Use default example**). That lane had not merged into the base used here, so the flag defaults off and the custom-preview run is unverified until the owner enables it on the merged build.
+- The script has run only offline. The Jira chrome selectors (status opener and its current-status fallback, transition target, dialog and confirm button), panel reveal controls, the layout of Jira's refusal flag around the validator message, the new-tab draft screenshots and the app-frame detection are unverified live. The summary records exactly what was seen so you can adjust `selectors.mjs` and re-run.
+- The **Choose two readings** selectors target `details.preview-exchange` with **First reading**, **Second reading**, **Recalculate exchange** and **Use default example**. The flag defaults off and the custom-preview run is unverified live.
 - The script drives the main walkthrough and, when `REHEARSAL_JULY14_PREVIEW=1` is set, the 14 July optional judge test. Optional integrations (Rovo, MCP, Teamwork Graph) and the other optional tests are not driven.
 - The script expects a fresh, ready installation where **Run guided setup** creates the sample. If a sample already exists, use **Reset sample lab** or a fresh install first.

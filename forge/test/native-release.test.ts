@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -32,7 +31,7 @@ test("the release invokes no remote endpoint, notebook writer or synchronization
     const source = readFileSync(`src/${file}.ts`, "utf8");
     assert.doesNotMatch(
       source,
-      /asfound\.gudman\.xyz|\binvokeRemote\b|\b(?:withAgentSync|agentSync|publishNotebook|registerNotebook|retryNotebookSync|remoteRegister|remoteEvidence)\b|\/notebook-trust|["']\/evidence-receipts["']/,
+      /asfound\.[a-z0-9-]+\.xyz|\binvokeRemote\b|\b(?:withAgentSync|agentSync|publishNotebook|registerNotebook|retryNotebookSync|remoteRegister|remoteEvidence)\b|\/notebook-trust|["']\/evidence-receipts["']/,
       file,
     );
   }
@@ -71,16 +70,13 @@ test("package test scripts clean dist before compiling so stale compiled tests n
   const forgePkg = JSON.parse(readFileSync("package.json", "utf8")) as {
     scripts: Record<string, string>;
   };
-  const remotePkg = JSON.parse(readFileSync("../remote/package.json", "utf8")) as {
-    scripts: Record<string, string>;
-  };
-  for (const script of [forgePkg.scripts.test, forgePkg.scripts["test:ui"], remotePkg.scripts.test]) {
+  for (const script of [forgePkg.scripts.test, forgePkg.scripts["test:ui"]]) {
     assert.match(script, /rmSync\(['"]dist['"]/);
     assert.ok(script.indexOf("rmSync") < script.indexOf("tsc"), script);
   }
 });
 
-test("check-notice verifies a native-only tree without remote/node_modules and rejects stale NOTICE or disallowed licenses", () => {
+test("check-notice verifies a copy of the released packages and rejects stale NOTICE or disallowed licenses", () => {
   const repoRoot = path.resolve("..");
   const tempRoot = mkdtempSync(path.join(tmpdir(), "asfound-notice-"));
   const dirLinkType = process.platform === "win32" ? "junction" : "dir";
@@ -107,14 +103,12 @@ test("check-notice verifies a native-only tree without remote/node_modules and r
         dirLinkType,
       );
     }
-    assert.equal(existsSync(path.join(tempRoot, "remote")), false);
 
     const okOut = execFileSync(process.execPath, ["scripts/check-notice.mjs"], {
       cwd: tempRoot,
       encoding: "utf8",
     });
     assert.match(okOut, /^NOTICE verified:/);
-    assert.doesNotMatch(okOut, /\bremote\b/);
 
     writeFileSync(
       path.join(tempRoot, "NOTICE"),

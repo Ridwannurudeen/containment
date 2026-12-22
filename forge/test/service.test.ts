@@ -7129,7 +7129,7 @@ for (const phase of ["intent", "mapping"] as const) {
 }
 
 
-// ---- Lane s: the fixture hold at sample creation ----
+// ---- The fixture hold at sample creation ----
 
 async function fixtureHoldState(db: MemoryNotebook) {
   const lots = (await db.listRecords(SITE)).filter(
@@ -8411,7 +8411,7 @@ test("approverGroup rejects signRelease and approveOnset when caller is not in g
   assert.match(unavailable.error!, /"QA Approvers"/);
 });
 
-// Lane o: Create proposes the dated sample ticket as the onset; a lone judge approves it.
+// Create proposes the dated sample ticket as the onset; a lone judge approves it.
 test("Create proposes the 14 July ticket as the onset as the fictional technician; a solo judge saves it and still releases", async () => {
   const db = new MemoryNotebook();
   const fake = new FakeJira();

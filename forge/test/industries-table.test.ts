@@ -487,10 +487,14 @@ test("the Scope by design section answers the three limits from the repository",
   assert.match(scope, /`COM1` to `COM255`/);
   assert.match(scope, /physical hardware/);
   assert.ok(scope.includes("asfound-notice-withdrawn"));
-  assert.ok(scope.includes("owner to verify"));
+  assert.ok(scope.includes("No regulatory citation is claimed"));
   assert.ok(scope.includes(RELEASE_ESCALATION), "shared escalation wording");
   assert.ok(read("forge/src/actions.ts").includes(RELEASE_ESCALATION));
-  assert.ok(scope.includes("pending merge of lane sweep"));
+  assert.ok(scope.includes("sweepReleasedLots"));
+  const sweepLimit = /export const RELEASE_SWEEP_LIMIT = (\d+);/.exec(read("forge/src/release-sweep.ts"))?.[1];
+  assert.equal(sweepLimit, "5", "the sweep limit behind \"up to five lots\"");
+  assert.ok(scope.includes("up to five lots in a release status per run"));
+  assert.ok(scope.includes("it does not move a lot back"));
   assert.ok(scope.includes("reconcileReleases"));
   assert.ok(scope.includes(`${CASE_MAX_BYTES / 1024} KiB`));
   const maxFailures = /const MAX_FAILURES = (\d+);/.exec(read("forge/src/case-import.ts"))?.[1];

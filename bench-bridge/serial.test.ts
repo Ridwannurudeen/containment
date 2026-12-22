@@ -10,7 +10,7 @@ import {
   parseWeightLine,
   signBenchReading,
   virtualReading,
-} from "../remote/src/bench.ts";
+} from "./bench.ts";
 import {
   openSerialPort,
   readStableLine,
@@ -389,7 +389,7 @@ describe(
 );
 
 describe("serial readings are signed exactly like the virtual path", () => {
-  test("stamps acquisition time and verifies through the unchanged remote verifier", async () => {
+  test("stamps acquisition time and verifies through the unchanged verifier", async () => {
     const { port, balance } = fakePort();
     let clock = NOW;
     const reading = serialReading(

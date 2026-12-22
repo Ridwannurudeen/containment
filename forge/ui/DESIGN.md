@@ -1,6 +1,6 @@
 # Lab notebook interface
 
-This Operate surface extends the existing Jira admin page's Atlassian visual language. It adds no marketing shell, external fonts, decorative motion or raster assets. The development contract is [m2-panel.md](../../docs/m2-panel.md).
+This Operate surface extends the existing Jira admin page's Atlassian visual language. It adds no marketing shell, external fonts, decorative motion or raster assets.
 
 ## Tokens
 
@@ -29,10 +29,8 @@ The look-back header names the saved policy and shows its overall counts; they n
 
 The only authored motion is a 160 ms verdict-colour transition (dots and strip bars); reduced motion removes it. Loading reserves space, errors offer Retry, and an empty panel states that there is no failed Calibration. Pending file reads, edits and imports protect each other's drafts. Hold/Draft notice act on the saved policy evidence, independently of the exploratory onset switch. Held state, a separate person's second-person approval and a draft work-item link appear in the existing disposition cell. Pending actions disable mutation controls; server errors preserve the displayed state. Approval permits a workflow transition and never claims the lot was released. The Lab editor accepts an explicit optional calibration expiry. The admin page configures the release status and installs the validator, with manual setup guidance.
 
-## Verification and provenance
+## Contrast and assets
 
-The checkpoint report links full-page desktop/375 px/320 px/dark captures of the actual production Vite build with a local mocked Forge bridge and fictional engine records. They are layout evidence, not live Jira results. Measured enabled-text fallback contrast is at least 5.93:1 in light mode and 7.92:1 in dark mode; selected surfaces and focus/boundary contrast were checked separately. Live host tokens, permissions and Realtime delivery remain site checks.
+Measured enabled-text fallback contrast is at least 5.93:1 in light mode and 7.92:1 in dark mode; selected surfaces and focus and boundary contrast were checked separately. These are checks on local builds; live host tokens remain a site check.
 
-The module icon in `public/lookback.svg` is original geometric linework. No sourced or generated raster ships in the application. No existing section, animation, admin behavior or page copy was removed.
-
-Checkpoint 6 replaces only the itemized temporary containment-unavailable explanation, preserves all earlier motion/layout/tokens, and adds no CSS. Its local production-build captures are in `docs/checkpoint6/`. The detector reported the unchanged admin Reset button's dark fallback hover at 4.1:1; its CSS blob matches the checkpoint 5 base. That pre-existing state is outside the containment controls and remains recorded for a separate change. No new contrast or reflow finding was observed on the added controls.
+The module icon in `public/lookback.svg` is original geometric linework. No sourced or generated raster ships in the application.
