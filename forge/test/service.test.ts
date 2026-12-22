@@ -85,9 +85,7 @@ import type { ContainmentView, LotContainmentView } from "../src/containment.ts"
 import { correctedExport } from "../ui/src/corrected-export.ts";
 import { parseMeasurementCsv } from "../ui/src/csv.ts";
 import {
-  CHILD_WORK_ITEMS,
   LINKED_WORK_ITEMS,
-  PARENT_WORK_ITEMS,
   discoverIssueIds,
   type TeamworkGraph,
 } from "../ui/src/graph.ts";
@@ -1119,16 +1117,8 @@ function fakeTeamworkGraph(fake: FakeJira): TeamworkGraph {
     },
     async query(query, variables) {
       const id = /:issue\/(\d+)$/.exec(String(variables?.id))?.[1];
-      if (query === PARENT_WORK_ITEMS || query === CHILD_WORK_ITEMS)
-        return {
-          data: {
-            jiraWorkItemHierarchy: {
-              edges: [],
-              pageInfo: { hasNextPage: false, endCursor: null },
-            },
-          },
-        };
       assert.equal(query, LINKED_WORK_ITEMS);
+      assert.doesNotMatch(query, /kinds/);
       const issue = id ? fake.issues.get(id) : undefined;
       const linked = [
         ...new Set(
@@ -5964,7 +5954,7 @@ test("R12 mass-v3 sample has exactly one dated two-hop clue that only Teamwork G
     ),
   );
   const discovery = await discoverIssueIds(fakeTeamworkGraph(fake), standard.issueId!);
-  assert.equal(discovery.hierarchyUnavailable, false);
+  assert.equal(discovery.twoHopsPartial, false);
   const merged = await service.investigationContext(
     SITE,
     failure.issueId!,

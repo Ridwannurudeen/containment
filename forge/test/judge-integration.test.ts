@@ -115,8 +115,9 @@ const JULY_SCOPE: ReviewScope = {
 };
 
 const GATE_TEXT: Record<string, string> = {
+  // The first unheld lot shown is GP-26Q2, which has shipped.
   "no-hold":
-    "This flagged lot has no hold. Release requires a hold and a different person's approval.",
+    "Every flagged reading in this lot has already shipped. Decide whether customers need a notice. A hold is still available.",
   "awaiting-approval": "A different person must approve the hold before release.",
   approved: "Approval applies to this evidence only.",
   stale: "The hold or approval is for older evidence. Renew the hold before release.",
@@ -1414,7 +1415,7 @@ describe("seven-step judge journey integration", () => {
     assert.equal(draftedQ2.noticeIssueKey, noticeKey);
     assert.equal(railState(panel).states.join(","), "done,done,current,next,check,next,next,next");
     assert.equal(railState(panel).current, "approved");
-    assert.match(railState(panel).action!, /^Step 3 of 7: Approve the original hold\. Next action: Choose Approve release under the held source calibration\.$/);
+    assert.match(railState(panel).action!, /^Step 3 of 7: Approve the original hold\. Next action: In lot GP-26Q4's Containment panel, choose Approve release\.$/);
     await assertAgreement(w, ext, failureKey, panel, {
       reviewChanges: { kind: "baseline" },
       approvalState: "awaiting",
@@ -1590,7 +1591,7 @@ describe("seven-step judge journey integration", () => {
     await refusedTransition(w, lotQ4.issueId!, NATIVE_RELEASE_REFUSAL_MESSAGES["approval-stale"]);
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,done,current,next");
     assert.equal(railState(panel).current, "reapproved");
-    assert.match(railState(panel).action!, /^Step 6 of 7: Re-hold, approve and release\. Next action: Under its source calibration, choose Repair hold, then Approve release\.$/);
+    assert.match(railState(panel).action!, /^Step 6 of 7: Re-hold, approve and release\. Next action: In lot GP-26Q4's Containment panel, choose Repair hold, then Approve release\.$/);
     await assertAgreement(w, ext, failureKey, panel, {
       reviewChanges: { kind: "corrected" },
       approvalState: "expired",
@@ -1651,7 +1652,7 @@ describe("seven-step judge journey integration", () => {
     });
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,done,current,next");
     assert.equal(railState(panel).current, "reapproved");
-    assert.match(railState(panel).action!, /^Step 6 of 7: Re-hold, approve and release\. Next action: Choose Approve release under the held source calibration\.$/);
+    assert.match(railState(panel).action!, /^Step 6 of 7: Re-hold, approve and release\. Next action: In lot GP-26Q4's Containment panel, choose Approve release\.$/);
     await assertAgreement(w, ext, failureKey, panel, {
       reviewChanges: { kind: "none" },
       approvalState: "awaiting",
@@ -2155,7 +2156,7 @@ describe("seven-step judge journey integration", () => {
     });
     assert.equal(railState(panel).states.join(","), "done,earlier,earlier,done,check,next,current,next");
     assert.equal(railState(panel).current, "reapproved");
-    assert.match(railState(panel).action!, /^Step 6 of 7: Re-hold, approve and release\. Next action: Choose Approve release under the held source calibration\.$/);
+    assert.match(railState(panel).action!, /^Step 6 of 7: Re-hold, approve and release\. Next action: In lot GP-26Q4's Containment panel, choose Approve release\.$/);
     await assertAgreement(w, ext, failureKey, panel, {
       reviewChanges: { kind: "none" },
       approvalState: "awaiting",

@@ -417,21 +417,19 @@ async function panelData(f: Fixture): Promise<PanelData> {
   return { ...panel, containment: view };
 }
 
-/** The App lot view: ReleaseBlockers beside the Panel, with App's unknown-approval masking. */
+/** The App lot view: ReleaseBlockers inside the Panel, with App's unknown-approval masking. */
 function AppLot({ data }: { data: PanelData }) {
   const lot = data.lotContext!;
   const released = isReleaseStatus(data.settings, lot.status, lot.statusId);
   return (
-    <>
-      <ReleaseBlockers lot={lot} released={released} />
-      <Panel
-        data={released && lotApprovalUnknown(lot)
-          ? { ...data, lotContext: { ...lot, releaseBlocked: undefined } }
-          : data}
-        openIssue={() => {}}
-        onLotAction={() => {}}
-      />
-    </>
+    <Panel
+      data={released && lotApprovalUnknown(lot)
+        ? { ...data, lotContext: { ...lot, releaseBlocked: undefined } }
+        : data}
+      openIssue={() => {}}
+      onLotAction={() => {}}
+      readiness={<ReleaseBlockers lot={lot} released={released} />}
+    />
   );
 }
 
@@ -764,6 +762,15 @@ test("the panel repeats the latest saved correction headline under the consequen
     decision.compareDocumentPosition(agreement) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
     "the model agreement line stays under the decision headline",
   );
+  // The outdated approval is stated beside the next action, never behind a disclosure.
+  const next = heading.querySelector(".next-action")!;
+  assert.match(
+    next.textContent!,
+    /On hold: lot GP-26Q4\. The hold or approval is for older evidence\. Renew the hold before release\./,
+  );
+  const safety = [decision, next, ...view.container.querySelectorAll(".gate, .gate-reason")];
+  assert.ok(view.container.querySelectorAll(".gate").length > 0);
+  for (const line of safety) assert.ok(line.closest("details") === null, line.textContent!);
   const link = decision.querySelector("a")!;
   assert.equal(link.getAttribute("href"), "#correction-record");
   assert.equal(link.textContent, "See what the correction changed");
@@ -1765,6 +1772,7 @@ test("a Graph outage describes completed Jira-link context until a Jira refresh 
       graph: {
         async cloudId() { return "fictional-cloud"; },
         async query() { throw new Error("Fictional Graph outage"); },
+        async wait() {},
       },
     },
     issueId: f.failureIssueId,
@@ -1899,6 +1907,214 @@ test("a released lot with a withdrawable customer draft stops escalating once no
   assert.doesNotMatch(lotView.container.textContent ?? "", /Escalate to Quality|This lot is in a release status/);
   assert.match(lotView.container.textContent ?? "", /no longer flags this lot/);
   assert.ok(lotView.getByRole("button", { name: `Clear stale hold from ${source.calibrationId} on lot GP-26Q2` }));
+});
+
+/** What to do next, one text per line, and a lot's Disposition cell gate sentence. */
+function nextLines(container: HTMLElement) {
+  return [...container.querySelectorAll(".next-action p")].map((line) =>
+    line.textContent!.replace(/\s+/g, " ").trim(),
+  );
+}
+const gateLine = (container: HTMLElement, lotId: string) =>
+  container.querySelector(`tr[data-lot-id="${lotId}"] .gate`)!.textContent!.trim();
+
+/** A hold on one lot against the original evidence, optionally approved. */
+async function heldFixture(lotId: string, approve = false) {
+  const f = heroFixture();
+  const initial = await f.service.readSnapshot(SITE);
+  const report = snapshotReport(initial);
+  await f.db.putContainment(SITE, {
+    version: 1,
+    lotId,
+    lotIssueId: f.lotIssueId(lotId),
+    hold: {
+      calibrationIssueId: f.failureIssueId,
+      hash: report.hash,
+      revision: initial.revision,
+      calculationSemanticsVersion: report.calculationSemanticsVersion,
+      generation: `hold-${lotId}`,
+      by: "fictional-holder-account",
+      ready: true,
+      privateEvidence: true,
+    },
+  });
+  if (approve)
+    await f.containment.sign(SITE, f.failureIssueId, lotId, report.hash, JUDGE, undefined, initial.revision);
+  return { f, initial };
+}
+
+test("a shipped lot with no hold is asked about a customer notice, an unshipped one about a hold", async () => {
+  const data = await panelData(heroFixture());
+  const report = data.report!;
+  const { customers, held } = report;
+  const only = (shipped: string[], unshipped: string[]): PanelData => ({
+    ...data,
+    report: {
+      ...report,
+      customers: customers.filter(({ lots }) => lots.some((lot) => shipped.includes(lot))),
+      held: held.filter((lot) => unshipped.includes(lot)),
+    },
+  });
+  const show = (value: PanelData) => {
+    const view = render(<Panel data={value} openIssue={() => {}} />);
+    const shown = {
+      lines: nextLines(view.container),
+      gate: (lotId: string) => gateLine(view.container, lotId),
+      buttons: [...view.container.querySelectorAll('tr[data-lot-id="GP-26Q2"] .actions button')].map((button) => button.textContent),
+    };
+    const gates = Object.fromEntries(["GP-26Q2", "GP-26Q3", "GP-26Q4"].map((lot) => [lot, shown.gate(lot)]));
+    view.unmount();
+    return { ...shown, gates };
+  };
+  const shippedGate = "Every flagged reading in this lot has already shipped. Decide whether customers need a notice. A hold is still available.";
+  const unshippedGate = "This flagged lot has no hold. Release requires a hold and a different person's approval.";
+  const shippedLine = "Already shipped: lots GP-26Q2 and GP-26Q3. Decide whether customers need a notice.";
+  const unshippedLine = "No hold yet: lot GP-26Q4. Decide whether to hold it and whether customers need a notice.";
+
+  const both = show(data);
+  assert.deepEqual(both.lines, [unshippedLine, shippedLine]);
+  assert.deepEqual(both.gates, { "GP-26Q2": shippedGate, "GP-26Q3": shippedGate, "GP-26Q4": unshippedGate });
+  assert.deepEqual(both.buttons, ["Hold", "Draft notice"]);
+  assert.deepEqual(show(only(["GP-26Q2", "GP-26Q3"], [])).lines, [shippedLine]);
+  assert.deepEqual(show(only([], ["GP-26Q4"])).lines, [unshippedLine]);
+  assert.deepEqual(show(only(["GP-26Q3"], [])).lines, [
+    "Already shipped: lot GP-26Q3. Decide whether customers need a notice.",
+  ]);
+  // Part shipped, part not: the unshipped readings still need a hold decision.
+  assert.deepEqual(show(only(["GP-26Q3"], ["GP-26Q4"])).lines.length, 2);
+  const mixed = show({ ...data, report: { ...report, customers: customers.slice(0, 1), held: ["GP-26Q2"] } });
+  assert.deepEqual(mixed.lines, [unshippedLine.replace("GP-26Q4", "GP-26Q2")]);
+  assert.equal(mixed.gates["GP-26Q2"], unshippedGate);
+});
+
+test("the shaded correction line says an approval was renewed only when every lot it names has a current one", async () => {
+  const headline =
+    "16 readings still need review. But Fictional Customer B leaves review, Fictional Customer C remains in review and GP-26Q4's approval no longer covers the corrected evidence.";
+  const link = "See what the correction changed";
+  const hero = await runHero();
+  const line = (data: PanelData) => {
+    const view = render(<Panel data={data} openIssue={() => {}} />);
+    const text = view.container.querySelector(".decision-headline")!.textContent!;
+    view.unmount();
+    return text;
+  };
+  const stale = await panelData(hero.f);
+  assert.equal(
+    line(stale),
+    `${headline} On the evidence shown now, GP-26Q4's hold or approval is still for older evidence: renew the hold and approval before release. ${link}`,
+  );
+
+  const { hash } = hero.reportAfter;
+  const { revision } = hero.afterSave;
+  await hero.f.containment.hold(SITE, hero.f.failureIssueId, "GP-26Q4", hash, JUDGE, undefined, revision);
+  assert.equal(line(await panelData(hero.f)), `${headline} ${link}`, "a new hold alone is not an approval");
+  await hero.f.containment.sign(SITE, hero.f.failureIssueId, "GP-26Q4", hash, "fictional-second-account", undefined, revision);
+  const renewed = await panelData(hero.f);
+  assert.equal(renewed.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!.gate, "approved");
+  assert.equal(line(renewed), `${headline} That approval has since been renewed. ${link}`, "still To Do");
+  hero.f.setLotStatus("GP-26Q4", { name: "Done", id: "31" });
+  const done = await panelData(hero.f);
+  assert.equal(done.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!.released, true);
+  assert.equal(line(done), `${headline} That approval has since been renewed. ${link}`, "Done");
+
+  // The same approval counting again, because a save was undone exactly, is not a renewal.
+  const undone = structuredClone(done);
+  const { staleApprovals } = undone.containment!.corrections!.at(-1)!;
+  undone.containment!.holds.find(({ lotId }) => lotId === "GP-26Q4")!.generation = staleApprovals[0].generation;
+  assert.equal(line(undone), `${headline} ${link}`, "the original approval was never renewed");
+
+  // Not loaded: the records can be read without the holds.
+  assert.equal(
+    line({ ...done, containment: { ...done.containment!, holds: [] } }),
+    `${headline} ${link}`,
+  );
+
+  // Two stale approvals: nothing while one is outstanding, the plural once both are renewed.
+  const two = (q3: Partial<NonNullable<PanelData["containment"]>["holds"][number]>): PanelData => ({
+    ...done,
+    containment: {
+      ...done.containment!,
+      corrections: done.containment!.corrections!.map((entry) => ({
+        ...entry,
+        staleApprovals: [entry.staleApprovals[0], { ...entry.staleApprovals[0], lotId: "GP-26Q3" }],
+      })),
+      holds: done.containment!.holds.map((hold) => hold.lotId === "GP-26Q3" ? { ...hold, ...q3 } : hold),
+    },
+  });
+  assert.doesNotMatch(line(two({ held: true, approved: false, gate: "awaiting-approval" })), /renewed/);
+  assert.match(line(two({ held: true, approved: true, gate: "approved" })), /Those approvals have since been renewed\. See what/);
+});
+
+test("What to do next: an approved lot asks for a check of other causes, and once Done it is not called on hold", async () => {
+  const { f } = await heldFixture("GP-26Q4", true);
+  let view = render(<Panel data={await panelData(f)} openIssue={() => {}} />);
+  assert.ok(nextLines(view.container).includes(
+    "On hold: lot GP-26Q4. Approval from this calibration covers the current evidence. Open the lot to check for other causes before release.",
+  ));
+  view.unmount();
+  f.setLotStatus("GP-26Q4", { name: "Done", id: "31" });
+  view = render(<Panel data={await panelData(f)} openIssue={() => {}} />);
+  const lines = nextLines(view.container);
+  assert.ok(lines.includes(
+    "In a release status: lot GP-26Q4. Approval from this calibration covers the current evidence, so this calibration needs nothing more on this lot.",
+  ), lines.join(" | "));
+  assert.ok(!lines.some((line) => /On hold: lot GP-26Q4/.test(line)));
+});
+
+test("What to do next: a flagged lot in a release status with no hold shows the escalation its Disposition cell shows", async () => {
+  const f = heroFixture();
+  f.setLotStatus("GP-26Q2", { name: "Done", id: "31" });
+  const view = render(<Panel data={await panelData(f)} openIssue={() => {}} />);
+  assert.equal(gateLine(view.container, "GP-26Q2"), RELEASE_ESCALATION);
+  const lines = nextLines(view.container);
+  assert.equal(lines[0], `No hold recorded: lot GP-26Q2. ${RELEASE_ESCALATION}`);
+  assert.deepEqual(lines.slice(1), [
+    "No hold yet: lot GP-26Q4. Decide whether to hold it and whether customers need a notice.",
+    "Already shipped: lot GP-26Q3. Decide whether customers need a notice.",
+  ]);
+});
+
+test("What to do next: a held lot that is no longer flagged offers clearing its stale hold", async () => {
+  const { f, initial } = await heldFixture("GP-26Q2");
+  await f.service.saveMeasurements(
+    SITE,
+    initial.revision,
+    exchange(initial, "GP-BAL01-03", "GP-BAL01-20"),
+  );
+  const data = await panelData(f);
+  const opened: string[] = [];
+  const view = render(<Panel data={data} openIssue={(key) => opened.push(key)} />);
+  assert.ok(nextLines(view.container).includes(`On hold: lot GP-26Q2. ${gateLine(view.container, "GP-26Q2")}`));
+  assert.match(gateLine(view.container, "GP-26Q2"), /Clear its stale hold from lot GP-26Q2\.$/);
+  const next = view.container.querySelector<HTMLElement>(".next-action")!;
+  fireEvent.click(within(next).getByRole("button", { name: "Open lot GP-26Q2" }));
+  assert.deepEqual(opened, [data.lots.find(({ id }) => id === "GP-26Q2")!.issueKey]);
+});
+
+test("What to do next: it says when no lot needs a hold and when the hold status was not read", async () => {
+  const data = await panelData(heroFixture());
+  const missing = render(<Panel data={{ ...data, containment: undefined }} openIssue={() => {}} />);
+  assert.deepEqual(nextLines(missing.container), [
+    "Hold and approval status is not loaded. Choose Refresh to read it.",
+  ]);
+  missing.unmount();
+  const report = data.report!;
+  const clean = {
+    ...data,
+    report: {
+      ...report,
+      results: report.results.map((row) => ({ ...row, overall: "still conforms" as const })),
+      lots: report.lots.map((lot) => ({ ...lot, verdict: "still conforms" as const })),
+      customers: [],
+      held: [],
+    },
+    containment: {
+      ...data.containment!,
+      holds: data.containment!.holds.map((hold) => ({ ...hold, gate: "clear" as const })),
+    },
+  };
+  const view = render(<Panel data={clean} openIssue={() => {}} />);
+  assert.deepEqual(nextLines(view.container), ["No lot needs a hold under the saved policy."]);
 });
 
 test("an unreleased human hold whose source no longer flags the lot points to the lot panel to clear the stale hold", async () => {

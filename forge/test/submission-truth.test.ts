@@ -896,7 +896,7 @@ describe("submission-truth facts match the engine and sample", () => {
     );
     const pendingBullets = pendingSection.split(/\r?\n/).filter((line) => line.startsWith("- "));
     assert.ok(pendingBullets.length > 0, "the Pending live proof list is not empty");
-    for (const required of [/distribution link/i, /populated upgrade/i, /stale approval/i, /guard recovery/i, /reconciler/i, /two-account/i, /Teamwork Graph/i, /phone layout/i, /MCP enablement/i, /walkthrough/i]) {
+    for (const required of [/distribution link/i, /populated upgrade/i, /stale approval/i, /guard recovery/i, /reconciler/i, /two-account/i, /Teamwork Graph/i, /phone layout/i, /guided setup/i, /walkthrough/i]) {
       assert.ok(pendingBullets.some((bullet) => required.test(bullet)), "Pending live proof still lists " + required);
     }
     // Every item that was pending on main stays pending here.
@@ -909,19 +909,19 @@ describe("submission-truth facts match the engine and sample", () => {
       ["Teamwork Graph", /Teamwork Graph/i],
       ["phone layout", /phone layout/i],
       ["Rovo answers", /Rovo agent questions/i],
-      ["MCP enablement", /MCP enablement/i],
+      ["guided setup", /guided setup on the judged build/i],
       ["walkthrough", /walkthrough/i],
     ];
     for (const [name, pattern] of mainPending) {
       const staysPending = pendingBullets.some((bullet) => pattern.test(bullet));
       assert.ok(staysPending, "Pending live proof keeps " + name);
     }
-    const l1Row = readRepo("docs/release/live-receipts.md").split(/\r?\n/).find((line) => line.startsWith("| L1-guided-setup |"));
-    assert.ok(l1Row, "receipt L1-guided-setup exists");
-    const l1Observed = l1Row.split("|").map((cell) => cell.trim()).slice(1, -1)[8];
+    const s9Row = readRepo("docs/release/live-receipts.md").split(/\r?\n/).find((line) => line.startsWith("| S9-guided-setup |"));
+    assert.ok(s9Row, "receipt S9-guided-setup exists");
+    const s9Observed = s9Row.split("|").map((cell) => cell.trim()).slice(1, -1)[8];
     assert.ok(
-      l1Observed.includes("Verify Jira refusal on held GP-26Q4: Done"),
-      "receipt L1-guided-setup records the guided setup and validator attachment check",
+      s9Observed.includes("guided setup reached four of four steps Done in about two minutes. Jira refused Done on the held lot"),
+      "receipt S9-guided-setup records the guided setup and validator attachment check",
     );
     assert.equal(/seen live on the judged build/i.test(pendingSection), false, "pending items are not claimed as seen live");
     for (const bullet of pendingBullets) {
@@ -1957,7 +1957,7 @@ describe("submission-truth facts match the engine and sample", () => {
     assert.ok(amendment.includes(noConsequence));
     assert.ok(caseImport.includes("Load pressure example"));
     assert.ok(caseImport.includes("Preview case"));
-    assert.ok(readRepo("forge/ui/src/App.tsx").includes("Review containment"));
+    assert.ok(panel.includes("Review containment"));
     for (const file of [
       "docs/release/judge-guide-final.md",
       "docs/release/judge-guide.md",

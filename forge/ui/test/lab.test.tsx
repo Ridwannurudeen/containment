@@ -114,6 +114,9 @@ test("renders plain-English opener and resolution readability metadata note with
     view.container.querySelector(".opener")!.textContent!,
     /finds an instrument out of tolerance.*Lab recalculates each of those readings/s,
   );
+  const terms = view.container.querySelector(".glossary")!.closest("details")!;
+  assert.equal(terms.open, false, "the terms open on request, so the tabs sit higher");
+  assert.match(terms.querySelector("summary")!.textContent!, /^Show the detail: terms used on this page$/);
   assert(
     view.getByText(
       "Combined expanded uncertainty: the uncertainty around a corrected reading, not a guaranteed bound",

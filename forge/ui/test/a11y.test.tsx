@@ -255,8 +255,8 @@ test("issue panel and opened impact record have one h1, ordered headings and nam
   assertAccessibleNames(view.container, "issue panel");
   assertNoNestedLiveRegions(view.container, "issue panel");
   assert.ok(
-    view.getByRole("region", { name: "Hero walkthrough" }).querySelector("h2") === null,
-    "the walkthrough title is not a heading before the view h1",
+    view.getByRole("region", { name: "Guided walkthrough" }).querySelector("h2") === null,
+    "the walkthrough title is a label, not a heading",
   );
 
   const summary = view.getByText("Show the record");
@@ -331,7 +331,7 @@ test("App lot view has one h1, ordered headings and named controls", async () =>
   const readiness = view.getByRole("region", {
     name: "Release readiness for lot GP-26Q4",
   });
-  assert.ok(readiness.querySelector("h2") === null);
+  assert.equal(readiness.querySelector("h2")!.textContent, "Release readiness for lot GP-26Q4");
   assert.equal(view.container.querySelectorAll("h1").length, 1);
   const approve = view.getByRole("button", {
     name: `Approve release for ${SAMPLE.failureId} on lot GP-26Q4`,

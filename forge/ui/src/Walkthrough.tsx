@@ -55,9 +55,9 @@ export function Walkthrough({
   if (dismissed)
     return <button type="button" ref={toggle} onClick={toggleWalkthrough}>Show walkthrough</button>;
   return (
-    <section className="walkthrough" aria-label="Hero walkthrough" aria-busy={busy}>
+    <section className="walkthrough" aria-label="Guided walkthrough" aria-busy={busy}>
       <div className="toolbar">
-        <p>Hero walkthrough</p>
+        <p>Guided walkthrough</p>
         <button type="button" ref={toggle} onClick={toggleWalkthrough}>Dismiss walkthrough</button>
       </div>
       <div aria-live="polite">

@@ -1117,7 +1117,7 @@ export function createBrowserUi() {
       const lotPanel = await openNotebookPanel(state.page, "lot", config, log, selectors.jira.revealLotContext);
       await scrollFrameIntoView(lotPanel);
       const before = await readLotPanel(lotPanel);
-      const approveTarget = await findInFrame(state.page, lotPanel, selectors.panel.sourceApproveReleaseButton, config.timeouts.action, "Approve release under the held source calibration");
+      const approveTarget = await findInFrame(state.page, lotPanel, selectors.panel.sourceApproveReleaseButton, config.timeouts.action, "Approve release in the lot panel");
       await assertEnabled(state.page, lotPanel, approveTarget, "Approve release");
       const approveAlertBefore = await readVisibleAlerts(lotPanel);
       await clickTarget(state.page, approveTarget, config.timeouts.action, "Approve release");
@@ -1775,7 +1775,7 @@ export async function step7ApproveOriginal(state, ctx) {
     /Second-person approval is current|Current approval covers this source/i.test(approved.allText) &&
     lib.statusUnchanged(before.status, approved.status, config.releaseStatus);
   ctx.addCheck("original_approval", {
-    expected: "Second-person approval recorded under the held source calibration; lot left unreleased with Jira status unchanged",
+    expected: "Second-person approval recorded in the lot panel; lot left unreleased with Jira status unchanged",
     observed: { approvalLine, statusBefore: before.status, status: approved.status, fixtureHolderLine: compact(approved.headerText).slice(0, 400) },
     pass: approvalOk,
   });

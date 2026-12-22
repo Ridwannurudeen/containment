@@ -1190,7 +1190,7 @@ test("rehearsal selectors and app-text regexes match their source", async (t) =>
     ],
     panel: [
       ["lookBackHeading", "panel", "Look-back: REF-100G", "<Heading>Look-back: {report.failure.instrumentId}</Heading>"],
-      ["reviewContainmentLink", "app", "Review containment"],
+      ["reviewContainmentLink", "panel", "Review containment"],
       ["impactRecordLink", "app", "Impact record"],
       ["editLabButton", "app", "Edit lab"],
       ["refreshButton", "app", "Refresh", '{dirty ? "Discard edits and refresh" : "Refresh"}'],
@@ -1372,7 +1372,7 @@ test("rehearsal selectors and app-text regexes match their source", async (t) =>
   checkPattern(assetTag, "sample", "asset label", assetSummary);
   checkPattern(assetTag, "sample", "asset tag", 'kind: "asset tag",');
   checkSource("onset candidate rendering", "panel", ": {candidate.summary}", "{candidate.dateSource} · {onsetSourceLabel(candidate)}");
-  for (const context of ["same parent", "two links away", "linked"]) {
+  for (const context of ["two links away", "linked"]) {
     const label = `Teamwork Graph: ${context}`;
     checkPattern(/Teamwork Graph/i, "panel", label, `return "${label}";`);
   }

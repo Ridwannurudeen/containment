@@ -15,6 +15,7 @@ import { exchangedLab } from "../src/amend.ts";
 import { reportForCalibration } from "../src/core.ts";
 import { parseSettings } from "../src/records.ts";
 import { orderForCalculation, sampleRecords } from "../src/service.ts";
+import { LINKED_WORK_ITEMS } from "../ui/src/graph.ts";
 
 function enginePreview(
   exchange: [string, string] = [MASS_V3_CORRECTIONS[0][0], MASS_V3_CORRECTIONS[1][0]],
@@ -109,6 +110,11 @@ async function fixture(
   const delays: number[] = [];
   const setTimeout = dom.window.setTimeout.bind(dom.window);
   dom.window.setTimeout = (handler, timeout, ...args) => {
+    // Teamwork Graph retry waits end before the probe's own 10 second limit.
+    if ((timeout === 300 || timeout === 700) && typeof handler === "function") {
+      dom.window.queueMicrotask(() => handler(...args));
+      return 0;
+    }
     if (typeof timeout === "number" && timeout >= 1000) {
       delays.push(timeout);
       // Storage awaits these callbacks without cancelling them. The longest
@@ -2966,28 +2972,21 @@ test("Self-test runs browser Teamwork Graph probe and reports honest empty/error
   assert.match(f.status.textContent!, /Investigation ready/);
 });
 
-test("a refused Graph hierarchy query keeps the Self-test Graph row ready when linked items answer, without a second hop", async () => {
+test("the Self-test Graph row runs the panel's one linked query, without a kinds filter or a second hop", async () => {
   const f = await fixture(true, undefined, {}, undefined, graphRowReply);
   const run = graphSelfTest(f);
   const edges = (ids: string[]) => ({ data: { jiraWorkItemHierarchy: { edges: ids.map((issueId) => ({ node: { issueId } })), pageInfo: { hasNextPage: false } } } });
-  const refused = { errors: [{ message: "Fictional PARENT schema refusal" }] };
+  const refused = { errors: [{ message: "An operation is not implemented: In evaluation not implemented yet" }] };
 
-  f.graph.reply = async (_variables, query) => (/kinds: \[PARENT\]/.test(query!) ? refused : edges(["9", "10"]));
-  let row = await run();
+  f.graph.reply = async (_variables, query) => (/\bkinds\b/.test(query!) ? refused : edges(["9", "10"]));
+  const row = await run();
   assert.match(row, /^Teamwork Graph: ready/);
-  assert.match(row, /answered as you with 2 work items linked to DEMO-4.*Graph hierarchy not available/);
+  assert.match(row, /answered as you with 2 work items linked to DEMO-4\. /);
   assert.match(f.status.textContent!, /Investigation ready/);
-  assert.ok(f.graph.calls.some((call) => /kinds: \[PARENT\]/.test(call.query)));
   assert.deepEqual(
-    f.graph.calls.filter((call) => /kinds: \[LINKED/.test(call.query)).map((call) => call.variables!.id),
-    ["ari:cloud:jira:fictional-cloud:issue/4"],
+    f.graph.calls.map((call) => [call.query, call.variables!.id]),
+    [[LINKED_WORK_ITEMS, "ari:cloud:jira:fictional-cloud:issue/4"]],
   );
-
-  f.graph.calls.length = 0;
-  f.graph.reply = async (_variables, query) => (/kinds: \[PARENT\]/.test(query!) ? refused : edges([]));
-  row = await run();
-  assert.match(row, /^Teamwork Graph: not confirmed/);
-  assert.match(row, /no work items linked to DEMO-4.*Graph hierarchy not available/);
 });
 
 test("the Teamwork Graph probe waits for a ready sample in Jira records mode", async () => {

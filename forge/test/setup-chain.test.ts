@@ -2434,8 +2434,8 @@ test("WE-06: an older withdrawal cannot complete a replacement notice with a los
   async function releaseGuidance() {
     const { dom, document, ready } = await openFixtureNotebook(world, MEMBER_ACCOUNT, failure!.issueId!);
     try {
-      await ready(() => getByRole(document.body, "region", { name: "Hero walkthrough" }));
-      const rail = getByRole(document.body, "region", { name: "Hero walkthrough" });
+      await ready(() => getByRole(document.body, "region", { name: "Guided walkthrough" }));
+      const rail = getByRole(document.body, "region", { name: "Guided walkthrough" });
       rail.querySelector("details")!.open = true;
       return {
         headline: rail.querySelector(".walkthrough-action")!.textContent!,
@@ -2511,8 +2511,8 @@ test("WE-06: an older withdrawal cannot complete a replacement notice with a los
   const renderedWalkthrough = async (issueId: string, noticeResolved?: true) => {
     const { dom, document, calls, ready } = await openFixtureNotebook(world, MEMBER_ACCOUNT, issueId);
     try {
-      await ready(() => getByRole(document.body, "region", { name: "Hero walkthrough" }));
-      const rail = getByRole(document.body, "region", { name: "Hero walkthrough" });
+      await ready(() => getByRole(document.body, "region", { name: "Guided walkthrough" }));
+      const rail = getByRole(document.body, "region", { name: "Guided walkthrough" });
       rail.querySelector("details")!.open = true;
       if (issueId === lotIssueId) {
         const snapshot = calls.find(({ name }) => name === "panelSnapshot")?.reply;

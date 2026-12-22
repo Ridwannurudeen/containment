@@ -163,7 +163,8 @@ function resolveFiles(root, facts, explicitFiles) {
   return [...files].sort();
 }
 
-function buildRules(facts) {
+function buildRules(facts, root) {
+  const receipts = path.join(root, "docs/release/live-receipts.md");
   const scenarios = facts.scenarios;
   const baseline = scenarios.baseline;
   const corrected = scenarios.correctedExport;
@@ -219,6 +220,8 @@ function buildRules(facts) {
     expectedCorrections.set(id, value);
   }
   return {
+    // The badge may be named only on a line that cites its recorded receipt.
+    badgeReceipt: existsSync(receipts) && /^\| S19-atlassian-badge \|/m.test(readFileSync(receipts, "utf8")),
     allowedTriples,
     allowedSlashSets,
     allowedReviewCounts,
@@ -636,6 +639,7 @@ function scanAssertions(line, rules, add, sampleDocument) {
   ];
   for (const pattern of privacyPatterns) {
     for (const match of line.matchAll(pattern)) {
+      if (/^Runs on Atlassian$/i.test(match[0]) && rules.badgeReceipt && line.includes("S19-atlassian-badge")) continue;
       const clause = spanAt(line, match.index, CLAUSE_END).text;
       if (negatedInSentence(line, match.index) || RETIRED.test(clause) || /\bearlier version\b/i.test(clause)) continue;
       privacyReasons.push(match[0].replace(/\s+/g, " ").trim().slice(0, 100));
@@ -788,7 +792,7 @@ function run(argv) {
     console.error(`No file to check under ${options.root}: a ${options.mode} run over zero files proves nothing. Check --root, --files and the scan list in the facts file.`);
     return 2;
   }
-  const rules = buildRules(facts);
+  const rules = buildRules(facts, options.root);
   const findings = [];
   const suppressed = [];
   for (const file of files) {

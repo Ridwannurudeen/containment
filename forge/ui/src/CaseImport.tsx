@@ -138,6 +138,35 @@ export function UncertaintyNotes({
   );
 }
 
+/** The uncertainty notes' warnings in one visible line each, for views that keep the full notes in a disclosure. */
+export function UncertaintyLines({
+  report,
+  instruments,
+}: {
+  report: Pick<LookBackReport, "results" | "policy">;
+  instruments: Instrument[];
+}) {
+  const { advisory, lowReadability } = uncertaintyNotes(report, instruments);
+  return (
+    <>
+      {advisory && (
+        <p className="uncertainty-line">
+          <strong>Uncertainty advisory:</strong> for one or more readings the
+          measurement uncertainty is large compared with the limits or the
+          safety margin. This changes no verdict. See Show the detail.
+        </p>
+      )}
+      {lowReadability && (
+        <p className="uncertainty-line">
+          <strong>Resolution note:</strong> for one or more readings the
+          recorded uncertainty looks too small for the instrument’s resolution.
+          See Show the detail.
+        </p>
+      )}
+    </>
+  );
+}
+
 export function Glossary() {
   return (
     <dl className="glossary" aria-label="Terms used on this page">
@@ -164,7 +193,7 @@ export function Glossary() {
       </div>
       <div>
         <dt>Indeterminate</dt>
-        <dd>too close to a limit to call pass or fail</dd>
+        <dd>too close to a limit to call pass or fail, or dependent on when the fault began</dd>
       </div>
     </dl>
   );

@@ -129,6 +129,102 @@ test("lot panel leads with its hold, explains changed evidence and opens the sou
   assert.ok(result.queryByText("GP-BAL01-03") === null);
 });
 
+test("the lot banner states what the panel computed, and one approved source never speaks for a blocked lot", () => {
+  const banner = (change: (snapshot: PanelData) => void) => {
+    const snapshot = data();
+    change(snapshot);
+    const view = render(<Panel data={snapshot} openIssue={() => {}} />);
+    const found = [...view.container.querySelectorAll<HTMLElement>(".banner")].map(
+      (node) => [node.dataset.tone, node.querySelector(".plate strong")!.textContent, node.querySelector("svg")!.getAttribute("aria-hidden")],
+    );
+    view.unmount();
+    return found;
+  };
+  const set = (approval: NonNullable<PanelData["lotContext"]>["approval"], releaseBlocked: boolean, status = "Held") =>
+    ({ lotContext, settings }: PanelData) => {
+      Object.assign(lotContext!, { approval, releaseBlocked, status, revision: "a".repeat(64) });
+      Object.assign(lotContext!.sources[0], { approval, priorApproval: approval === "stale" || approval === "current" ? true : undefined });
+      Object.assign(settings, { releaseStatus: "Done" });
+    };
+  assert.deepEqual(banner(set("awaiting", true)), [["warning", "Waiting for approval", "true"]]);
+  assert.deepEqual(banner(set("stale", true)), [["danger", "Approval out of date", "true"]]);
+  assert.deepEqual(banner(set("current", false)), [["success", "Approved", "true"]]);
+  assert.deepEqual(banner(set("current", false, "Done")), [["success", "Approved and released", "true"]]);
+  assert.deepEqual(banner(set("awaiting", true, "Done")), [["danger", "No valid approval", "true"]]);
+  assert.deepEqual(
+    banner((snapshot) => {
+      set("current", true)(snapshot);
+      const lot = snapshot.lotContext!;
+      lot.sources.push({ ...lot.sources[0], issueId: "19999", calibrationId: "SECOND-FAILURE", approval: "awaiting" });
+    }),
+    [
+      ["warning", "Not ready for release", "true"],
+      ["success", "Approval current", "true"],
+      ["warning", "Waiting for approval", "true"],
+    ],
+  );
+  assert.deepEqual(
+    banner(({ lotContext }) => Object.assign(lotContext!, { held: false, approval: "none", releaseBlocked: false, revision: "a".repeat(64), sources: [], changes: [] })),
+    [["neutral", "No hold needed", "true"]],
+  );
+});
+
+function bannerStates(change: (lot: NonNullable<PanelData["lotContext"]>) => void) {
+  const snapshot = data();
+  Object.assign(snapshot.lotContext!, { revision: "a".repeat(64), releaseBlocked: true, changes: [] });
+  change(snapshot.lotContext!);
+  const view = render(<Panel data={snapshot} openIssue={() => {}} />);
+  const states = [...view.container.querySelectorAll<HTMLElement>(".banner")].map(
+    (node) => [node.dataset.tone, node.querySelector(".plate strong")!.textContent],
+  );
+  view.unmount();
+  return states;
+}
+
+test("a current hold on a lot its source does not flag asks for clearing and is never called out of date", () => {
+  for (const approval of ["awaiting", "current"] as const) {
+    const states = bannerStates((lot) => {
+      Object.assign(lot, { approval, releaseBlocked: approval !== "current" });
+      Object.assign(lot.sources[0], {
+        approval, readings: [], clearable: true, priorApproval: approval === "current" ? true : undefined,
+      });
+    });
+    assert.deepEqual(states.at(-1), ["warning", "Hold to clear"]);
+    assert.ok(states.every(([, label]) => !/out of date/.test(label!)), JSON.stringify(states));
+  }
+  const outdated = bannerStates((lot) =>
+    Object.assign(lot.sources[0], { approval: "stale", readings: [], clearable: true, priorApproval: true }));
+  assert.deepEqual(outdated, [["danger", "Approval out of date"]]);
+});
+
+test("the lot banner calls an approval out of date only when the outdated hold was approved", () => {
+  const states = (signed: boolean) => bannerStates((lot) => {
+    lot.approval = "current";
+    Object.assign(lot.sources[0], { approval: "current", priorApproval: true });
+    lot.sources.push({
+      ...lot.sources[0], issueId: "19999", calibrationId: "SECOND-FAILURE", approval: "stale",
+      priorApproval: signed ? true : undefined,
+    });
+  });
+  assert.deepEqual(states(false)[0], ["danger", "Hold out of date"]);
+  assert.deepEqual(states(true)[0], ["danger", "Approval out of date"]);
+});
+
+test("What to do next never puts the approved tick beside a lot another calibration may still block", () => {
+  for (const released of [false, true]) {
+    const snapshot = calibrationData();
+    snapshot.containment = {
+      holds: [{ lotId: "GP-26Q4", held: true, approved: true, gate: "approved", released, generation: "g1" }],
+    } as unknown as PanelData["containment"];
+    const view = render(<Panel data={snapshot} openIssue={() => {}} />);
+    const chip = [...view.container.querySelectorAll<HTMLElement>(".next-action .chip")].find(
+      (node) => node.textContent === (released ? "In a release status" : "On hold"),
+    )!;
+    assert.equal(chip.dataset.tone, "info");
+    view.unmount();
+  }
+});
+
 test("lot panel explains which source needs onset re-approval", () => {
   const snapshot = data();
   const source = snapshot.lotContext!.sources[0];
@@ -381,7 +477,7 @@ test("the lot panel opens in plain English and acts on each cause with that caus
   const view = render(
     <Panel data={snapshot} openIssue={() => {}} onLotAction={(action, id) => calls.push([action, id])} />,
   );
-  const opener = view.container.querySelector("header .opener")!;
+  const opener = view.container.querySelector(".opener")!;
   assert.match(opener.textContent!, /^A lot should be held when an instrument used to measure it later fails calibration/);
   assert.match(opener.textContent!, /A person places each hold/);
   assert.equal(opener.textContent!.split(". ").length, 2, "the opener is two sentences");
@@ -395,6 +491,63 @@ test("the lot panel opens in plain English and acts on each cause with that caus
     ["signRelease", snapshot.lotContext!.sources[0].issueId],
     ["holdLot", "19999"],
   ]);
+});
+
+test("a held lot opens on its state with the action beside it, then readiness and readings, and hides no safety line", () => {
+  const snapshot = actionable();
+  const lot = snapshot.lotContext!;
+  lot.sources.pop();
+  lot.changes = ["The saved-policy look-back changed."];
+  const view = render(
+    <Panel data={snapshot} openIssue={() => {}} onLotAction={() => {}} readiness={<h2>Readiness</h2>} />,
+  );
+  const now = view.container.querySelector<HTMLElement>(".source-now")!;
+  assert.equal(now.querySelector(".source-state")!.textContent, "A different person needs to approve this source.");
+  assert.match(now.textContent!, /Next: check the readings below, then choose Approve release\. You can approve this hold\./);
+  const approve = within(now).getByRole("button", { name: /^Approve release for / });
+  const order = [
+    view.getByRole("heading", { level: 1 }),
+    view.container.querySelector(".consequence")!,
+    now,
+    view.getByRole("heading", { name: "Readiness" }),
+    view.getByRole("heading", { name: "Readings that need review" }),
+    view.getByRole("table"),
+  ];
+  for (let index = 1; index < order.length; index++)
+    assert.ok(order[index - 1].compareDocumentPosition(order[index]) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  const closed = [...view.container.querySelectorAll("details")];
+  assert.equal(closed.length, 1);
+  assert.equal(closed[0].open, false);
+  for (const line of [approve, ...view.container.querySelectorAll(".consequence, .gate, .gate-reason, .lot-changes, table")])
+    assert.ok(!closed.some((entry) => entry.contains(line)));
+});
+
+test("an approved lot names the release status in use, and the sample guide never comes before release readiness", () => {
+  const snapshot = actionable();
+  const lot = snapshot.lotContext!;
+  lot.sources.pop();
+  Object.assign(lot, { approval: "current", releaseBlocked: false });
+  Object.assign(lot.sources[0], { approval: "current", approvedSource: true, maySign: undefined });
+  const show = (releaseStatus?: string) => {
+    const view = render(
+      <Panel
+        data={{ ...snapshot, settings: { ...snapshot.settings, releaseStatus } }}
+        openIssue={() => {}}
+        onLotAction={() => {}}
+        guide={<p>Sample guide</p>}
+        readiness={<h2>Readiness</h2>}
+      />,
+    );
+    const text = view.container.querySelector(".source-now")!.textContent!;
+    assert.ok(
+      view.getByRole("heading", { name: "Readiness" }).compareDocumentPosition(view.getByText("Sample guide")) &
+        dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    view.unmount();
+    return text;
+  };
+  assert.match(show("Done"), /Next: move the lot to Done in Jira/);
+  assert.match(show(undefined), /Next: move the lot to Released in Jira/);
 });
 
 test("the lot panel explains a refused approval, offers repair for older evidence and clears only a stale hold", () => {
@@ -480,7 +633,11 @@ test("the lot and calibration panels show the uncertainty advisory beside readin
   wide.models.step.U = [wide.upper - wide.lower, wide.upper - wide.lower];
   snapshot.lotContext!.sources[0].readings = [wide, ...rows.slice(1)];
   const advised = render(<Panel data={snapshot} openIssue={() => {}} />);
-  assert.ok(advised.getByRole("note", { name: "Uncertainty advisory" }));
+  assert.ok(advised.getByRole("note", { name: "Uncertainty advisory" }).closest("details"));
+  const line = advised.container.querySelector(".uncertainty-line")!;
+  assert.match(line.textContent!, /^Uncertainty advisory: .*This changes no verdict\./);
+  assert.ok(line.closest("details") === null, "the approver sees the advisory without opening anything");
+  assert.ok(line.closest('section[aria-label^="Source calibration "]'));
   assert.deepEqual(
     advised.getAllByRole("cell").filter((cell) => cell.getAttribute("data-label") === "Saved verdict").map((cell) => cell.textContent),
     verdicts,
@@ -490,7 +647,7 @@ test("the lot and calibration panels show the uncertainty advisory beside readin
   const calibration = calibrationData();
   const panel = render(<Panel data={calibration} openIssue={() => {}} />);
   const opener = panel.container.querySelector(".failure-heading .opener")!;
-  assert.match(opener.textContent!, /^This calibration found the instrument out of tolerance/);
+  assert.match(opener.textContent!, /^REF-100G failed calibration on 18 Nov 2026: it was off by /);
   assert.equal(opener.textContent!.split(". ").length, 2, "the opener is two sentences");
   assert.equal(
     Boolean(panel.queryByRole("note", { name: "Uncertainty advisory" })),

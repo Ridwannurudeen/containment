@@ -14,7 +14,7 @@ import { CaseImport, Glossary, UncertaintyNotes } from "./CaseImport.tsx";
 import type { Client } from "./client.ts";
 import { correctedExport } from "./corrected-export.ts";
 import { CSV_HEADER, parseMeasurementCsv } from "./csv.ts";
-import { LookBack, number } from "./Panel.tsx";
+import { Detail, LookBack, number } from "./Panel.tsx";
 
 type Kind = "instrument" | "calibration" | "measurement" | "lot";
 type Tab = "lookback" | "edit" | "csv";
@@ -126,7 +126,9 @@ export function Lab({
           which lots and customers need review, and lets you correct the
           records behind them.
         </p>
-        <Glossary />
+        <Detail about="terms used on this page">
+          <Glossary />
+        </Detail>
         {data && (
           <p className="muted">
             {data.lab.instruments.length} instruments ·{" "}
@@ -535,12 +537,6 @@ function SampleLab({
                 </select>
               </label>
             )}
-            {"report" in lookBack && (
-              <UncertaintyNotes
-                report={lookBack.report}
-                instruments={data.lab.instruments}
-              />
-            )}
             {"report" in lookBack ? (
               <LookBack
                 key={lookBack.failureId}
@@ -563,6 +559,12 @@ function SampleLab({
                           acceptCheck(failure.issueId, proposal, stability),
                       }
                     : undefined
+                }
+                detail={
+                  <UncertaintyNotes
+                    report={lookBack.report}
+                    instruments={data.lab.instruments}
+                  />
                 }
                 lotsNote={
                   <p className="muted">
