@@ -2,7 +2,7 @@
 
 These receipts record what was observed on Jira Cloud test sites, each with the app version it was seen on. The judged build is app version 4.6.0, commit `0046e49`, production candidate 23. Production candidates are numbered in the order they were deployed. Times are West Africa Time. No site name, site ID or account ID is recorded here.
 
-A claim that something was seen live on the judged build must name one of the `L` receipt ids and match a row below that carries candidate, commit, version, environment, date and tester. An observation on an earlier version is not proof on the judged build. Items without a judged-build row stay under Pending live proof in `README.md`.
+A claim that something was seen live on the judged build must name one of the `L` receipt ids and match a row below that carries candidate, commit, version, environment, date and tester. An observation on an earlier version is not proof on the judged build. Items without a judged-build row stay under Pending live proof in `docs/release/scope-and-limits.md`.
 
 ## Judged build, version 4.6.0
 

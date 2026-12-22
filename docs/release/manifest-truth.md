@@ -42,4 +42,4 @@ The privacy function has a 25-second Forge timeout. Its worker reserves time for
 
 - Teamwork Graph uses `read:graph:issue:jira`, so an organization administrator has to install and consent. Self-test runs a browser probe as the current user only with a ready sample in Jira records mode. An empty answer leaves Graph **not confirmed**; Preview availability, consent and graph access can differ by user. Direct linked Jira evidence remains the fallback.
 - Populated upgrades, restricted-user reads, release refusal for people outside the QA group, full parity of all five tools for an external MCP client and account lifecycle behavior are covered by offline tests and pending live proof.
-- The full list is under Pending live proof in the [README](../../README.md).
+- The full list is under Pending live proof in [Scope and limits](scope-and-limits.md).

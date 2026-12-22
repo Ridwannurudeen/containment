@@ -772,20 +772,25 @@ describe("submission-truth facts match the engine and sample", () => {
     const lines = text.split(/\r?\n/);
     assert.equal(lines[0], "# Containment");
     assert.ok(text.startsWith("# Containment\n"), "the README carries the Containment title");
+    const scopeFile = "docs/release/scope-and-limits.md";
+    const scope = readRepo(scopeFile);
+    const development = readRepo("docs/development.md");
+    for (const linked of [scopeFile, "docs/development.md", "docs/release/permissions.md", "docs/release/live-receipts.md"])
+      assert.ok(text.includes(`](${linked})`), "the README links " + linked);
     assertSections(file, text, [
-      ["the problem or differentiator", /problem|exchanged|why/i],
+      ["the problem or differentiator", /see it work/i],
       ["how it works", /how it works/i],
       ["judge quickstart", /quickstart|judge/i],
-      ["evidence", /evidence/i],
-      ["permissions and scopes", /permissions?|scopes?/i],
-      ["privacy, terms and support", /privacy|terms|support/i],
+      ["evidence", /proof/i],
       ["repository layout", /layout|repository/i],
-      ["verify a checkout", /checkout|verify/i],
-      ["live receipts", /live receipts/i],
-      ["pending live proof", /pending live proof|live proof/i],
-      ["known limits", /limits/i],
-      ["license", /license/i],
     ]);
+    assertSections(scopeFile, scope, [
+      ["pending live proof", /pending live proof/i],
+      ["known limits", /known limits/i],
+    ]);
+    assertSections("docs/development.md", development, [["verify a checkout", /checkout|verify/i]]);
+    for (const link of [/\[Privacy\]\(https:/, /\[Terms\]\(https:/, /\[Support\]\(https:/, /\[MIT licence\]\(LICENSE\)/])
+      assert.match(text, link, "the README links " + link);
     const baseline = facts.scenarios.baseline;
     const corrected = facts.scenarios.correctedExport;
     assertNoDashesOrBanned(file, text, [
@@ -801,6 +806,8 @@ describe("submission-truth facts match the engine and sample", () => {
     assertMarkdownLinksResolve(file, text);
     for (const linked of [
       "docs/README.md",
+      "docs/development.md",
+      "docs/release/scope-and-limits.md",
       "docs/data-flows.md",
       "docs/validation/README.md",
       "docs/release/evidence.md",
@@ -850,11 +857,11 @@ describe("submission-truth facts match the engine and sample", () => {
       "the README says where judges get the installation link",
     );
     assert.match(
-      text,
+      development,
       /npm install -g @forge\/cli@16\.1\.0/,
-      "the README pins the Forge CLI version in Verify a checkout",
+      "docs/development.md pins the Forge CLI version in Verify a checkout",
     );
-    assert.ok((text.match(/\bnpm ci\b/g) ?? []).length >= 2, "the README gives npm ci steps for forge and bench-bridge");
+    assert.ok((development.match(/\bnpm ci\b/g) ?? []).length >= 2, "docs/development.md gives npm ci steps for forge and bench-bridge");
     assert.match(text, /docs\/release\/evidence\.md/, "the README links the evidence page");
     assert.match(evidence, /19 Dec 2026/, "the evidence page surfaces the dated staging evidence");
     assert.match(evidence, /staging candidate 3/, "the evidence page names the staging candidate for the recorded evidence");
@@ -881,15 +888,17 @@ describe("submission-truth facts match the engine and sample", () => {
       assert.ok(cells[8].length > 0, "receipt observation: " + row);
     }
     const readmeLines = text.split(/\r?\n/);
-    const liveAt = readmeLines.findIndex((line) => /^### Live receipts on the judged build$/.test(line));
-    assert.notEqual(liveAt, -1, "the README carries a Live receipts section");
-    const pendingAt = readmeLines.findIndex((line) => line === "## Pending live proof");
-    assert.ok(liveAt < pendingAt, "the Live receipts section sits before Pending live proof");
-    const liveSection = readmeLines.slice(liveAt, pendingAt).join("\n");
-    assert.match(liveSection, /seen live on the judged build/i, "the Live receipts section states what was seen live");
-    assert.match(liveSection, /`L\d+-[a-z0-9-]+`/, "the Live receipts section names a judged-build receipt id");
-    const pendingEnd = readmeLines.findIndex((line, index) => index > pendingAt && /^## /.test(line));
-    const pendingSection = readmeLines.slice(pendingAt, pendingEnd === -1 ? readmeLines.length : pendingEnd).join("\n");
+    const liveAt = readmeLines.findIndex((line) => /^## Proof$/.test(line));
+    assert.notEqual(liveAt, -1, "the README carries a Proof section");
+    const liveEnd = readmeLines.findIndex((line, index) => index > liveAt && /^## /.test(line));
+    const liveSection = readmeLines.slice(liveAt, liveEnd).join("\n");
+    const scopeLines = scope.split(/\r?\n/);
+    const pendingAt = scopeLines.findIndex((line) => line === "## Pending live proof");
+    assert.notEqual(pendingAt, -1, "scope-and-limits.md carries Pending live proof");
+    assert.match(liveSection, /seen live on the judged build/i, "the Proof section states what was seen live");
+    assert.match(liveSection, /`L\d+-[a-z0-9-]+`/, "the Proof section names a judged-build receipt id");
+    const pendingEnd = scopeLines.findIndex((line, index) => index > pendingAt && /^## /.test(line));
+    const pendingSection = scopeLines.slice(pendingAt, pendingEnd === -1 ? scopeLines.length : pendingEnd).join("\n");
     assert.ok(
       pendingSection.includes("open until recorded on the judged build and are not claimed as live results here"),
       "the Pending live proof section keeps its qualifier",
@@ -1658,10 +1667,10 @@ describe("submission-truth facts match the engine and sample", () => {
         `the ledger scope-use rows cover ${scope}`,
       );
     }
-    const readme = readRepo("README.md");
+    const scope = readRepo("docs/release/scope-and-limits.md");
     assert.ok(
-      readme.includes("Creating a fresh software space from Configure on the judged build."),
-      "the README lists fresh space creation under pending live proof",
+      scope.includes("Creating a fresh software space from Configure on the judged build."),
+      "scope-and-limits.md lists fresh space creation under pending live proof",
     );
   });
 
@@ -1672,6 +1681,7 @@ describe("submission-truth facts match the engine and sample", () => {
       "docs/release/evidence.md",
       "docs/release/judge-guide-final.md",
       "docs/release/release-gate-limits.md",
+      "docs/release/scope-and-limits.md",
     ];
     const consequence = /\b(release[ds]?|releasing|done|refus(?:e|ed|es|al|ing))\b/i;
     for (const file of files) {
@@ -1704,16 +1714,18 @@ describe("submission-truth facts match the engine and sample", () => {
       }
     }
     const readme = readRepo("README.md");
-    assert.match(readme, /can still let the lot enter Done/);
-    assert.match(readme, /Approvals expire on any saved change to the lab's evidence/);
+    const scope = readRepo("docs/release/scope-and-limits.md");
+    assert.match(scope, /can still let the lot enter Done/);
+    assert.match(scope, /Approvals expire on any saved change to the lab's evidence/);
     assert.match(readRepo("docs/release/release-gate-limits.md"), /can still let the lot enter Done/);
     assert.ok(readRepo("docs/release/claims-ledger.md").includes("can still let the lot enter Done"));
     assert.match(
-      readme,
+      scope,
       /correction[^\n]{0,260}\bDone\b/i,
-      "the README keeps a qualified statement about a correction during a release transition",
+      "scope-and-limits.md keeps a qualified statement about a correction during a release transition",
     );
-    assertSections("README.md", readme, [["known limits", /limits/i]]);
+    assertSections("docs/release/scope-and-limits.md", scope, [["known limits", /limits/i]]);
+    assert.match(readme, /\]\(docs\/release\/scope-and-limits\.md\)/, "the README links its limits");
     assertNoDashesOrBanned("README.md", readme);
   });
   test("the README and evidence page census numbers are derived from the census data", () => {

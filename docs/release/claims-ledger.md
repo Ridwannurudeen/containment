@@ -7,7 +7,7 @@ Pins verified at commit `6a45973`.
 Source documents:
 
 - `docs/release/judge-guide-final.md`
-- `README.md`, with the pages it links: `docs/release/evidence.md`, `docs/release/permissions.md` and `docs/release/release-gate-limits.md`
+- `README.md`, with the pages it links: `docs/release/evidence.md`, `docs/release/permissions.md`, `docs/release/scope-and-limits.md` and `docs/release/release-gate-limits.md`
 
 ## Status vocabulary
 

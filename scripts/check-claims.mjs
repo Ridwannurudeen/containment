@@ -26,6 +26,7 @@ export const SOURCE_DOCS = [
   { label: "README.md", path: "README.md", claimNumbersOnly: true },
   { label: "docs/release/evidence.md", path: "docs/release/evidence.md", claimNumbersOnly: true },
   { label: "docs/release/permissions.md", path: "docs/release/permissions.md", claimNumbersOnly: true },
+  { label: "docs/release/scope-and-limits.md", path: "docs/release/scope-and-limits.md", claimNumbersOnly: true },
   { label: "docs/release/release-gate-limits.md", path: "docs/release/release-gate-limits.md", claimNumbersOnly: true },
   { label: "docs/validation/swap-experiment.md", path: "docs/validation/swap-experiment.md", claimNumbersOnly: true },
   { label: "docs/validation/impact-measure.md", path: "docs/validation/impact-measure.md", claimNumbersOnly: true },
@@ -49,10 +50,11 @@ export const LIVE_BUILD_RECEIPTS_PATH = "docs/release/live-receipts.md";
 // scripts/submission-facts.json judgedBuild; updating that key updates this.
 const JUDGED_BUILD_FACTS = JSON.parse(readFileSync(new URL("./submission-facts.json", import.meta.url), "utf8")).judgedBuild;
 export const RECEIPT_BUILD = `production candidate ${JUDGED_BUILD_FACTS.candidate}, ${JUDGED_BUILD_FACTS.date}`;
+export const PENDING_PATH = "docs/release/scope-and-limits.md";
 export const LEDGER_PATH = "docs/release/claims-evidence.md";
 
 const LIVE_RECEIPT_COLUMNS = ["Receipt", "Item", "Candidate", "Commit", "Version", "Environment", "Date", "Tester", "Observed result", "Measurement"];
-// Pending live proof items in README.md that a judged-build receipt covers.
+// Pending live proof items in docs/release/scope-and-limits.md that a judged-build receipt covers.
 // A judged-build receipt item must not still appear under Pending live proof.
 const PENDING_ITEM_PATTERNS = new Map([
   ["guided-setup", /\bguided setup\b/i],
@@ -3379,8 +3381,8 @@ function verifyLiveReceipts(documents, reader, runtime, result) {
       }
     }
   }
-  if (!reader.exists("README.md")) return;
-  const lines = reader.read("README.md").split(/\r?\n/);
+  if (!reader.exists(PENDING_PATH)) return;
+  const lines = reader.read(PENDING_PATH).split(/\r?\n/);
   const start = lines.findIndex((line) => line.trim() === "## Pending live proof");
   if (start < 0) return;
   let end = lines.length;
@@ -3405,7 +3407,7 @@ function verifyLiveReceipts(documents, reader, runtime, result) {
     const offset = section.slice(0, match.index).split(/\r?\n/).length - 1;
     result.violations.push({
       kind: "live-receipts-overlap",
-      source: "README.md",
+      source: PENDING_PATH,
       line: start + 2 + offset,
       claim: row.item,
       message: `"${row.item}" has judged-build receipt ${row.id} and must not stay under Pending live proof`,
