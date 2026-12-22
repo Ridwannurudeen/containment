@@ -52,7 +52,7 @@ Everything runs on Forge and Jira. There is no server of our own, and the manife
 - **Forge SQL** stores the readings, holds and approvals. The evidence has a SHA-256 hash, and an approval counts only while that hash and the lab's revision still match.
 - **The release gate** is a `jira:workflowValidator` that guided setup adds to the transitions into your release status. Each refusal gives the reason and the next step.
 - **Custom UI** panels sit on the calibration, instrument and lot work items, with a **Lab** project page and a **Configure** admin page.
-- **Rovo and MCP.** The Rovo agent **Containment look-back** and the Atlassian MCP module share five read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict` and `list_open_investigations`. They save and post nothing.
+- **Rovo and MCP.** The Rovo agent **Containment look-back** and the Atlassian MCP module share five read-only `GET` tools: `check_fit_for_use`, `run_lookback`, `list_suspect_results`, `explain_verdict` and `list_open_investigations`. They save and post nothing. To connect your own agent, see [SKILL.md](SKILL.md).
 - **Teamwork Graph** helps date when the standard went wrong. It looks for dated work up to two links away and re-reads each result with the person's own Jira access. Direct Jira links are the fallback.
 
 Only `forge/` and `shared/` are deployed. The [data flows](docs/data-flows.md) page lists everything the app reads, stores and sends.
