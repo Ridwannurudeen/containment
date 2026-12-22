@@ -1,10 +1,10 @@
 # Evidence
 
-What backs the claims in the [README](../../README.md): live observations, the exchange census, the lifecycle runs and the test counts. All results below are offline evidence from the named sources, except the dated staging and judged-build receipts. Judged-build receipts are recorded in [live-receipts.md](live-receipts.md), and [claims-ledger.md](claims-ledger.md) maps each claim to its source line.
+What backs the claims in the [README](../../README.md): live observations, the exchange census, the lifecycle runs and the test counts. All results below are offline evidence from the named sources, except the dated live receipts. Judged-build receipts are recorded in [live-receipts.md](live-receipts.md), and [claims-ledger.md](claims-ledger.md) maps each claim to its source line.
 
 ## Seen live on staging
 
-On 19 Dec 2026 (staging candidate 3) the live Jira validator refused the stale approval, released after renewed approval, and Teamwork Graph returned 1 onset candidate that direct links did not. These staging receipts are recorded in `docs/release/judge-guide.md` under "Staging evidence (19 and 20 Dec 2026)". On 21 Dec 2026 (candidates 16 and 17, `S1` to `S5` in `docs/release/live-receipts.md`), approval, swap import, stale-approval revert, repair, renewal and Done stuck after reload were observed. A staging receipt is not proof on the judged build. The judged build ran the same sequence live on 21 Dec 2026 (`S7-stale-story`), with one Jira account and the sample's fictional technician.
+On 19 Dec 2026 (staging candidate 3) the live Jira validator refused the stale approval, released after renewed approval, and Teamwork Graph returned 1 onset candidate that direct links did not. These staging receipts are recorded in `docs/release/judge-guide.md` under "Staging evidence (19 and 20 Dec 2026)". On 21 Dec 2026 (candidates 16 and 17, `S1` to `S5` in `docs/release/live-receipts.md`), approval, swap import, stale-approval revert, repair, renewal and Done stuck after reload were observed. A staging receipt is not proof on the judged build. Production app version 4.3.0 ran the same sequence live on 21 Dec 2026 (`S7-stale-story`), with one Jira account and the sample's fictional technician. It has not been repeated on the judged build, app version 4.6.0.
 
 ## Fictional mass-v3 sample
 
@@ -41,7 +41,7 @@ Of the 23 BAL-01 readings from the June adjustment, there are 151 eligible cross
 
 | Check | Result | Date and source |
 | --- | --- | --- |
-| `forge`: `npm test` | 2,986 tests in 29 suites; 2,986 pass, 0 fail, 0 skipped | Measured on 22 December 2026 with `cd forge && npm run build && npm test`; `docs/release/claims-ledger.md` |
+| `forge`: `npm test` | 3,005 tests in 29 suites; 3,005 pass, 0 fail, 0 skipped | Measured on 22 December 2026 with `cd forge && npm run build && npm test`; `docs/release/claims-ledger.md` |
 | `forge`: `npm run test:lifecycle` | 302 of 302 lifecycle runs; pass 1, fail 0 | Measured on 22 December 2026 with `cd forge && npm run test:lifecycle`; `docs/release/claims-ledger.md` |
 | `node --test scripts/judge-rehearsal/rehearsal.test.mjs` | 56 tests; 56 pass, 0 fail | Measured on 22 December 2026 with `node --test scripts/judge-rehearsal/rehearsal.test.mjs`; `docs/release/claims-ledger.md` |
 | `bench-bridge`: `npm test` | 20 tests in 4 suites; 20 pass, 0 fail | Measured on 22 December 2026 with `cd bench-bridge && npm test`; `docs/release/claims-ledger.md` |

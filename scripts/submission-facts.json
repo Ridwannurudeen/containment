@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "judgedBuild": {"candidate": 20, "commit": "c38db63", "version": "4.3.0", "date": "22 Dec 2026"},
+  "judgedBuild": {"candidate": 23, "commit": "0046e49", "version": "4.6.0", "date": "22 Dec 2026"},
   "sample": {
     "id": "mass-v3",
     "policy": "step",

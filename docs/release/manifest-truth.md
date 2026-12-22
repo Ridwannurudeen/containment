@@ -12,7 +12,7 @@ The native Rovo agent and MCP tools use `check_fit_for_use`, `run_lookback`, `li
 
 `node scripts/check-manifest-schema.mjs`, run from `forge/` with a CLI that accepts the field, validates the exact manifest against that CLI's bundled schema, reports the manifest SHA-256 and schema version, and exits nonzero on rejection. That check is pending. The local wrapper skips direct schema validation.
 
-The native tool definitions establish source capability. Self-test's optional **Rovo/MCP handlers** row invokes the app's own read-only `run_lookback` handler on the sample failure; it does not check Rovo chat or MCP Connected apps. A Rovo agent answer was seen on the judged build ([live receipts](live-receipts.md)); external MCP enablement and invocation are pending live proof.
+The native tool definitions establish source capability. Self-test's optional **Rovo/MCP handlers** row invokes the app's own read-only `run_lookback` handler on the sample failure; it does not check Rovo chat or MCP Connected apps. On the judged build a Rovo agent answer was seen, an outside MCP client read the evidence, and Jira refused that client's attempt to release the held lot ([live receipts](live-receipts.md), `L5-rovo-answer`, `L8-mcp-read`, `L9-mcp-refusal`).
 
 ## Release settings and approval limits
 
@@ -41,5 +41,5 @@ The privacy function has a 25-second Forge timeout. Its worker reserves time for
 ## Still pending live proof
 
 - Teamwork Graph uses `read:graph:issue:jira`, so an organization administrator has to install and consent. Self-test runs a browser probe as the current user only with a ready sample in Jira records mode. An empty answer leaves Graph **not confirmed**; Preview availability, consent and graph access can differ by user. Direct linked Jira evidence remains the fallback.
-- Populated upgrades, restricted-user reads, release refusal for people outside the QA group, external MCP parity and account lifecycle behavior are covered by offline tests and pending live proof.
+- Populated upgrades, restricted-user reads, release refusal for people outside the QA group, full parity of all five tools for an external MCP client and account lifecycle behavior are covered by offline tests and pending live proof.
 - The full list is under Pending live proof in the [README](../../README.md).

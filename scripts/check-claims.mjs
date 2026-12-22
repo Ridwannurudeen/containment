@@ -62,6 +62,8 @@ const PENDING_ITEM_PATTERNS = new Map([
   ["rovo-answer", /\brovo (?:agent )?(?:live )?answers?\b/i],
   ["first-open", /\bcold first-open timing\b/i],
   ["teamwork-graph", /\blive Teamwork Graph onset candidate\b/i],
+  ["mcp-read", /\bMCP\b/],
+  ["mcp-refusal", /\bMCP\b/],
 ]);
 const LIVE_CLAIM_ANY = /\b(?:seen|observed|verified|confirmed|measured)\s+live\s+on\s+(?:the\s+judged\s+build|production|candidate\s+\d+)\b/i;
 const CLAIM_ITEM_PATTERNS = new Map([
@@ -72,12 +74,14 @@ const CLAIM_ITEM_PATTERNS = new Map([
   ["rovo-answer", /rovo/i],
   ["first-open", /first open/i],
   ["teamwork-graph", /Teamwork Graph/i],
+  ["mcp-read", /\bMCP\b/],
+  ["mcp-refusal", /\bMCP\b/],
 ]);
-const UNRECEIPTED_ITEMS = /\b(?:MCP|two-account|second-person rule|reconciler|guard recovery|phone layout|upgrade|distribution link|Get started|fresh software space|stale[- ]approv\w*|renewed approval|walkthrough|Draft notice|Withdraw draft|restricted-user|consent is missing|missing consent|Graph consent|escalation|app\.rovo|metrologist|practitioner)\b/i;
+const UNRECEIPTED_ITEMS = /\b(?:guided setup|edit lab|first open|shared with another space|two-account|second-person rule|reconciler|guard recovery|phone layout|upgrade|distribution link|Get started|fresh software space|stale[- ]approv\w*|renewed approval|walkthrough|Draft notice|Withdraw draft|restricted-user|consent is missing|missing consent|Graph consent|escalation|app\.rovo|metrologist|practitioner)\b/i;
 
 // Parses docs/release/live-receipts.md. Judged-build rows (L<n>-item) need
 // candidate, commit, version, environment "production", date, tester and an
-// observation. Staging rows (S<n>-item) are recorded separately and never
+// observation. Staging and earlier production rows (S<n>-item) are recorded separately and never
 // back a judged-build claim.
 export function parseLiveReceipts(reader) {
   const result = {
@@ -142,12 +146,12 @@ export function parseLiveReceipts(reader) {
     result.rows.push(row);
     if (judged) {
       result.judgedBuild.set(id, row);
-      if (row.valid && item === "first-open") {
-        const value = /^(\d+(?:\.\d+)?)\s*s$/.exec(measurement);
-        if (value) result.latestFirstOpenSeconds = Number(value[1]);
-      }
     } else {
       result.staging.set(id, row);
+    }
+    if (row.valid && environment === "production" && item === "first-open") {
+      const value = /^(\d+(?:\.\d+)?)\s*s$/.exec(measurement);
+      if (value) result.latestFirstOpenSeconds = Number(value[1]);
     }
   }
   return result;
@@ -1716,19 +1720,25 @@ function buildNumberRules(facts, runtime, reader) {
     }
   });
 
-  // Judged-build first-open measurement: any first-open time stated in docs
+  // Measured first-open time: any first-open time stated in docs
   // must match the latest measured receipt. The fixed on-screen wait message
   // ("Still loading. The first open ... can take up to 30 seconds.") is a UI
   // literal verified against App.tsx by the quote rules, so it is not a measured first-open claim.
   add("first-open-measured", /\bfirst[- ]open\b[^.\n]{0,90}?\btook\s+about\s+(\d+)\s*(?:seconds?|s)\b/gi, (m, c) => c.expect(1, r.liveReceipts.latestFirstOpenSeconds, "docs/release/live-receipts.md latest first-open receipt"));
+
+  add("first-open-range", /\bbetween (\d+) and (\d+) seconds\b/g, (m, c) => {
+    const range = /^(\d+) to (\d+) s$/.exec(r.liveReceipts.staging.get("S10-new-site-first-open")?.measurement ?? "");
+    c.expect(1, range ? Number(range[1]) : undefined, "docs/release/live-receipts.md S10-new-site-first-open");
+    c.expect(2, range ? Number(range[2]) : undefined, "docs/release/live-receipts.md S10-new-site-first-open");
+  });
 
   // Live staging receipts.
   add("live-warm", /\babout (\d+) seconds after Jira rendered\b/g, (m, c) => c.expect(1, r.receipts["R7-warm-panel-load"]?.seconds, "receipt R7-warm-panel-load"));
   add("live-minutes", /\b(two) minutes\b/gi, (m, c) => {
     const around = c.text.slice(Math.max(0, m.index - 120), m.index + m[0].length + 80);
     if (/guided setup|four of four/i.test(around)) {
-      const minutes = /^(\d+) min$/.exec(r.liveReceipts.judgedBuild.get("L1-guided-setup")?.measurement ?? "");
-      c.expectWord(1, minutes ? Number(minutes[1]) : undefined, "docs/release/live-receipts.md L1-guided-setup");
+      const minutes = /^(\d+) min$/.exec(r.liveReceipts.staging.get("S9-guided-setup")?.measurement ?? "");
+      c.expectWord(1, minutes ? Number(minutes[1]) : undefined, "docs/release/live-receipts.md S9-guided-setup");
       return;
     }
     const id = /step 4/i.test(around) ? "R2-walkthrough-step4" : "R1-first-open-retry";
@@ -1736,7 +1746,7 @@ function buildNumberRules(facts, runtime, reader) {
   });
 
   // Retry, timer and timeout values.
-  add("slow-up-to", /\bup to (\d+) seconds\b/g, (m, c) => c.expect(1, r.retries.slowUpTo, "App.tsx slow-load sentence"));
+  add("slow-up-to", /\bup to (?:about )?(\d+) seconds\b/g, (m, c) => c.expect(1, r.retries.slowUpTo, "App.tsx slow-load sentence"));
   add("slow-after", /\b(?:after|at|before) (\d+) seconds\b/g, (m, c) => c.expect(1, r.retries.slowSeconds, "App.tsx slow timer"));
   add("slow-hyphen", /\b(\d+)-second slow-load\b/g, (m, c) => c.expect(1, r.retries.slowSeconds, "App.tsx slow timer"));
   add("error-delays", /\bat (\d+) and (\d+) seconds\b/g, (m, c) => {
@@ -2004,8 +2014,8 @@ function buildNumberRules(facts, runtime, reader) {
     const value = m[1];
     if (value === r.manifestCliVersion || value === r.manifestSchemaVersion) {
       c.expect(1, value, value === r.manifestCliVersion ? "recorded reference: manifest-truth.md CLI version" : "recorded reference: manifest-truth.md schema version", { reference: true });
-    } else if (/\bapp version\s*$/i.test(c.text.slice(Math.max(0, m.index - 14), m.index)) && [...r.liveReceipts.judgedBuild.values()].some((row) => row.valid && row.version === value)) {
-      c.expect(1, value, "docs/release/live-receipts.md judged-build receipt version");
+    } else if (/\bapp version\s*$/i.test(c.text.slice(Math.max(0, m.index - 14), m.index)) && r.liveReceipts.rows.some((row) => row.valid && row.version === value)) {
+      c.expect(1, value, "docs/release/live-receipts.md receipt version");
     } else {
       c.violation(`version ${value} is not the recorded CLI or schema version`);
     }
@@ -3305,7 +3315,8 @@ function verifyLiveReceipts(documents, reader, runtime, result) {
         const ids = [...new Set([...sentence.matchAll(/\bL\d+-[a-z0-9-]+\b/g)].map((match) => match[0]))];
         const found = ids.map((id) => receipts.judgedBuild.get(id));
         const record = { kind: "live-receipts", source: doc.label, line: row.line, claim: sentence.trim().slice(0, 160) };
-        const unreceipted = sentence.match(UNRECEIPTED_ITEMS);
+        const unreceipted = sentence.match(UNRECEIPTED_ITEMS) ??
+          (found.some((entry) => entry?.item.startsWith("mcp-")) ? null : sentence.match(/\bMCP\b/));
         const missingIds = ids.filter((id, index) => !found[index]);
         const invalid = found.filter((entry) => entry && !entry.valid);
         const mismatched = ids.filter((id, index) => {

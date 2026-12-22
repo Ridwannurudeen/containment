@@ -45,4 +45,4 @@ The manifest also sets the content style `unsafe-inline`, used for inline styles
 | Import the correction | Edit in the software space and on both mapped lot work items, **GP-26Q2** and **GP-26Q4** |
 | Draft a notice | Create in the software space plus Browse, Edit, Add comments and Link on the selected lot and the new draft |
 
-A fresh judge installation from the distribution link, with its consent and grants, is pending live proof.
+A fresh installation from the distribution link was observed on app version 4.5.0 with a different account (`S8-new-site-install` in [live-receipts.md](live-receipts.md)). It has not been repeated on the judged build.
