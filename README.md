@@ -97,7 +97,7 @@ The following are open until recorded on the judged build and are not claimed as
 - Guard recovery, the scheduled release sweep and the five-minute reconciler.
 - A workflow shared with another space, where guided setup is designed to stop.
 - The Teamwork Graph fallback on a site where consent is missing.
-- The phone layout, and restricted-user refusal.
+- The phone layout, other Rovo agent questions, and restricted-user refusal.
 - Not done yet: a review of the method by an independent metrologist, and practitioner sessions.
 
 ## Known limits
