@@ -4,6 +4,8 @@ When a lab's reference weight or instrument fails calibration, Containment finds
 
 Containment is a Forge app for labs and regulated manufacturers that manage product release in Jira. All sample data here is fictional.
 
+[Watch the demo film](https://www.youtube.com/watch?v=3Y_zpKr3iXI) (2:47).
+
 ## Why the totals are not enough
 
 A lab's 100 g reference weight fails calibration. Every balance adjusted against it is now in doubt, and so are the lots weighed on those balances. Some have already shipped.
@@ -81,10 +83,12 @@ The correction story then ran on the same lot with two Jira accounts, A and B, a
 
 Both accounts belong to me, the developer. This proves the two-account rule, not a review by an independent person.
 
+On a brand new site, one Jira account also completed the one-account route from the judge quickstart above, with the sample's own correction file: Jira refused **Done** before approval and again after the correction, and accepted it after a repaired hold and a new approval (seen live on the judged build, receipt `L21-one-account-release`). Guided setup had been run on that site earlier, on app version 4.5.0.
+
 ### Seen live on earlier versions
 
 - **App version 4.5.0, on a brand new Jira site with a different account.** The app installed in under a minute, guided setup finished all four steps in about two minutes, and Jira refused **Done** on the held lot (`S8-new-site-install`, `S9-guided-setup`).
-- **App version 4.3.0, the one-account route.** With the sample's own correction file and its fictional technician, one Jira account completed the same story (`S7-stale-story`).
+- **App version 4.3.0, the one-account route.** The same route was completed on 21 Dec 2026 (`S7-stale-story`).
 - **App version 4.3.0, platform badge.** The app's page in Atlassian Administration showed the "Runs on Atlassian" badge (`S19-atlassian-badge`).
 
 ### Tested offline

@@ -73,6 +73,7 @@ const PENDING_ITEM_PATTERNS = new Map([
   ["two-account-release", /\btwo-account\b/i],
   ["draft-notice", /\bDraft notice\b/i],
   ["impact-record", /\bopening the impact record\b/i],
+  ["one-account-release", /\bone-account\b/i],
 ]);
 const LIVE_CLAIM_ANY = /\b(?:seen|observed|verified|confirmed|measured)\s+live\s+on\s+(?:the\s+judged\s+build|production|candidate\s+\d+)\b/i;
 const CLAIM_ITEM_PATTERNS = new Map([
@@ -94,12 +95,14 @@ const CLAIM_ITEM_PATTERNS = new Map([
   ["two-account-release", /\btwo-account\b/i],
   ["draft-notice", /\bDraft notice\b/i],
   ["impact-record", /\bImpact (?:assessment )?record\b/i],
+  ["one-account-release", /\bone-account\b/i],
 ]);
 // Wording that a seen-live claim may use only when it names a receipt for that item.
 const RECEIPT_ONLY_WORDING = [
   [/\bMCP\b/, /^mcp-/],
   [/\bstale[- ]approv\w*/i, /stale-refusal$/],
   [/\b(?:two-account|second-person rule|renewed approval)\b/i, /^two-account-release$/],
+  [/\bone-account\b/i, /^one-account-release$/],
   [/\bDraft notice\b/i, /^draft-notice$/],
   [/\bedit lab\b/i, /^edit-lab$/],
 ];
