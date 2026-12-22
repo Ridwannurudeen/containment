@@ -73,7 +73,7 @@ const CLAIM_ITEM_PATTERNS = new Map([
   ["first-open", /first open/i],
   ["teamwork-graph", /Teamwork Graph/i],
 ]);
-const UNRECEIPTED_ITEMS = /\b(?:MCP|two-account|second-person rule|reconciler|guard recovery|phone layout|upgrade|distribution link|Get started|fresh software space|stale[- ]approv\w*|renewed approval|walkthrough|Draft notice|Withdraw draft|restricted-user|escalation|app\.rovo|metrologist|practitioner)\b/i;
+const UNRECEIPTED_ITEMS = /\b(?:MCP|two-account|second-person rule|reconciler|guard recovery|consent is missing|Graph consent|phone layout|upgrade|distribution link|Get started|fresh software space|stale[- ]approv\w*|renewed approval|walkthrough|Draft notice|Withdraw draft|restricted-user|escalation|app\.rovo|metrologist|practitioner)\b/i;
 
 // Parses docs/release/live-receipts.md. Judged-build rows (L<n>-item) need
 // candidate, commit, version, environment "production", date, tester and an
