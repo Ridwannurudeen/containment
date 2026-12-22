@@ -4,6 +4,7 @@ import {
   CHILD_WORK_ITEMS,
   GRAPH_ITEMS,
   GRAPH_PAGES,
+  GRAPH_QUERY_LIMIT,
   LINKED_WORK_ITEMS,
   PARENT_WORK_ITEMS,
   discoverIssueIds,
@@ -18,7 +19,11 @@ function graph(
   reply: (query: string, variables: Record<string, unknown>) => unknown,
 ) {
   const calls: { query: string; variables: Record<string, unknown> }[] = [];
+  const waits: number[] = [];
   const value: TeamworkGraph = {
+    async wait(ms) {
+      waits.push(ms);
+    },
     async cloudId() {
       return CLOUD;
     },
@@ -29,7 +34,7 @@ function graph(
       >;
     },
   };
-  return { value, calls };
+  return { value, calls, waits };
 }
 
 function page(ids: (string | null)[], next?: string) {
@@ -379,4 +384,123 @@ test("R12 graph linked errors, partial data and malformed replies throw so the J
     ),
     /No site id/,
   );
+});
+
+/** The reply Atlassian's endpoint gives at random for a valid curated query, seen live. */
+const unimplemented = () => ({
+  data: { jiraWorkItemHierarchy: null },
+  errors: [
+    {
+      message: "An operation is not implemented: In evaluation not implemented yet",
+      extensions: { classification: "OperationNotSupported" },
+    },
+    { message: "The field was declared non null", extensions: { classification: "NullValueInNonNullableField" } },
+  ],
+});
+
+/** Linked 2 and 3, the clue 30 behind 3, parent 40001 with child 30010. */
+function sample(fail: (query: string, id: string, attempt: number) => unknown) {
+  const attempts = new Map<string, number>();
+  return graph((query, variables) => {
+    const id = issueOf(variables.id);
+    const key = `${query}:${id}`;
+    const attempt = (attempts.get(key) ?? 0) + 1;
+    attempts.set(key, attempt);
+    const failure = fail(query, id, attempt);
+    if (failure) return failure;
+    if (query === LINKED_WORK_ITEMS) {
+      if (id === "10005") return page(["2", "3"]);
+      if (id === "3") return page(["30"]);
+    }
+    if (query === PARENT_WORK_ITEMS && id === "10005") return page(["40001"]);
+    if (query === CHILD_WORK_ITEMS && id === "40001") return page(["30010"]);
+    return empty();
+  });
+}
+
+test("R12 a graph query that fails at random is retried and loses nothing", async () => {
+  const clean = await discoverIssueIds(sample(() => undefined).value, "10005");
+  assert.ok(clean.candidates.some(({ issueId, relation }) => issueId === "30" && relation === "two-hops"));
+  for (const [name, target, id] of [
+    ["first linked query", LINKED_WORK_ITEMS, "10005"],
+    ["second-hop query", LINKED_WORK_ITEMS, "3"],
+    ["parent query", PARENT_WORK_ITEMS, "10005"],
+    ["child query", CHILD_WORK_ITEMS, "40001"],
+  ])
+    for (const failures of [1, 2])
+      for (const outage of [false, true]) {
+        const { value, calls, waits } = sample((query, issueId, attempt) => {
+          if (query !== target || issueId !== id || attempt > failures) return undefined;
+          if (outage) throw new Error("Fictional network failure");
+          return unimplemented();
+        });
+        const label = `${name}, ${failures} failures, ${outage ? "thrown" : "reply"}`;
+        assert.deepEqual(await discoverIssueIds(value, "10005"), clean, label);
+        assert.equal(
+          calls.filter((call) => call.query === target && issueOf(call.variables.id) === id).length,
+          failures + 1,
+          label,
+        );
+        assert.deepEqual(waits, [300, 700].slice(0, failures), label);
+      }
+});
+
+test("R12 a graph query that fails three times keeps the outcome one failure had", async () => {
+  const always = (target: string, id: string) =>
+    sample((query, issueId) => (query === target && issueId === id ? unimplemented() : undefined));
+  const linked = always(LINKED_WORK_ITEMS, "10005");
+  await assert.rejects(discoverIssueIds(linked.value, "10005"), /refused the linked-item query/);
+  assert.equal(linked.calls.length, 3);
+  assert.deepEqual(linked.waits, [300, 700]);
+
+  const parent = await discoverIssueIds(always(PARENT_WORK_ITEMS, "10005").value, "10005");
+  assert.deepEqual(parent, {
+    candidates: [
+      { issueId: "2", relation: "linked" },
+      { issueId: "3", relation: "linked" },
+      { issueId: "30", relation: "two-hops" },
+    ],
+    hierarchyUnavailable: true,
+    twoHopsPartial: false,
+  });
+
+  const second = await discoverIssueIds(always(LINKED_WORK_ITEMS, "3").value, "10005");
+  assert.equal(second.twoHopsPartial, true);
+  assert.equal(second.hierarchyUnavailable, false);
+  assert.ok(!second.candidates.some(({ issueId }) => issueId === "30"));
+});
+
+test("R12 an understood, malformed or clearly refused graph reply is not retried", async () => {
+  const once = async (reply: () => unknown) => {
+    const { value, calls, waits } = graph(reply);
+    await discoverIssueIds(value, "10005").catch(() => {});
+    assert.deepEqual(waits, []);
+    return calls.length;
+  };
+  assert.equal(await once(() => empty()), 2, "empty is an answer: linked, then parent");
+  assert.equal(await once(() => ({ data: null })), 1);
+  assert.equal(await once(() => undefined), 1);
+  for (const error of [
+    { message: "Forbidden" },
+    { message: "Missing scope read:graph:issue:jira" },
+    { message: "The user has not granted consent" },
+    { message: "Request failed", extensions: { statusCode: 403 } },
+    { message: "Request failed", extensions: { classification: "UNAUTHORIZED" } },
+  ])
+    assert.equal(await once(() => ({ errors: [error] })), 1, JSON.stringify(error));
+  assert.equal(await once(() => { throw new Error("Consent required"); }), 1);
+});
+
+test("R12 every graph attempt counts toward the request limit, with no wait after the last one", async () => {
+  const seeds = Array.from({ length: 25 }, (_, index) => String(80000 + index));
+  const { value, calls, waits } = graph((query, variables) => {
+    if (query === PARENT_WORK_ITEMS) return empty();
+    return issueOf(variables.id) === "10005" ? page(seeds) : unimplemented();
+  });
+  const result = await discoverIssueIds(value, "10005");
+  assert.equal(calls.length, GRAPH_QUERY_LIMIT);
+  // Two answered queries, then 20 failing seeds of three attempts and two attempts of the next.
+  assert.deepEqual([waits.length, waits.reduce((sum, ms) => sum + ms, 0)], [41, 20_300]);
+  assert.equal(result.twoHopsPartial, true);
+  assert.equal(result.candidates.length, seeds.length);
 });

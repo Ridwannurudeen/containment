@@ -1772,6 +1772,7 @@ test("a Graph outage describes completed Jira-link context until a Jira refresh 
       graph: {
         async cloudId() { return "fictional-cloud"; },
         async query() { throw new Error("Fictional Graph outage"); },
+        async wait() {},
       },
     },
     issueId: f.failureIssueId,

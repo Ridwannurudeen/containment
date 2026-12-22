@@ -109,6 +109,8 @@ async function fixture(
   const delays: number[] = [];
   const setTimeout = dom.window.setTimeout.bind(dom.window);
   dom.window.setTimeout = (handler, timeout, ...args) => {
+    // Teamwork Graph retry waits.
+    if (timeout === 300 || timeout === 700) return setTimeout(handler, 0, ...args);
     if (typeof timeout === "number" && timeout >= 1000) {
       delays.push(timeout);
       // Storage awaits these callbacks without cancelling them. The longest

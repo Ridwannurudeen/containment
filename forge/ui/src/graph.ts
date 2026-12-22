@@ -4,6 +4,8 @@ import type { requestTeamworkGraph } from "@forge/bridge";
 export interface TeamworkGraph {
   cloudId(): Promise<string>;
   query: typeof requestTeamworkGraph;
+  /** Waits between attempts; tests replace it. */
+  wait?(ms: number): Promise<void>;
 }
 
 /**
@@ -64,8 +66,10 @@ export const CHILD_WORK_ITEMS = `query asfound_childWorkItems($id: ID!, $after: 
 export const GRAPH_PAGES = 8;
 /** One combined discovery cap across linked, hierarchy and second-hop items. */
 export const GRAPH_ITEMS = 200;
-/** Bound on Graph requests across all discovery passes. */
+/** Bound on Graph requests across all discovery passes, retries included. */
 export const GRAPH_QUERY_LIMIT = 64;
+/** Waits before the second and third attempt: the endpoint fails valid queries at random. */
+const RETRY_DELAYS = [300, 700] as const;
 
 export type GraphRelation = "linked" | "same-parent" | "two-hops";
 
@@ -86,6 +90,23 @@ type GraphReply = Awaited<ReturnType<TeamworkGraph["query"]>>;
 interface HierarchyPage {
   ids: string[];
   next?: string;
+}
+
+/** A refusal that another attempt cannot change: missing consent, scope or permission. */
+function isPermanent(problem: unknown): boolean {
+  const { message, extensions, statusCode } = (problem ?? {}) as {
+    message?: unknown;
+    extensions?: Record<string, unknown>;
+    statusCode?: unknown;
+  };
+  const status = Number(extensions?.statusCode ?? statusCode);
+  return (
+    status === 401 ||
+    status === 403 ||
+    /consent|scope|permission|forbidden|unauthori[sz]ed|unauthenticated|not authori[sz]ed/i.test(
+      [message, extensions?.classification, extensions?.errorType, extensions?.code].join(" "),
+    )
+  );
 }
 
 function hierarchyPage(reply: GraphReply): HierarchyPage {
@@ -134,6 +155,9 @@ export async function discoverIssueIds(
   const cloudId = await graph.cloudId();
   const ari = (id: string) => `ari:cloud:jira:${cloudId}:issue/${id}`;
   const found = new Map<string, GraphRelation>();
+  const wait =
+    graph.wait ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   let pages = 0;
 
   async function read(
@@ -142,12 +166,28 @@ export async function discoverIssueIds(
     after?: string,
   ): Promise<HierarchyPage | undefined> {
     if (pages >= GRAPH_QUERY_LIMIT) return undefined;
-    pages++;
-    const reply = await graph.query(
-      query,
-      after === undefined ? { id: ari(id) } : { id: ari(id), after },
-    );
-    return hierarchyPage(reply);
+    for (let attempt = 0; ; attempt++) {
+      pages++;
+      const last =
+        attempt === RETRY_DELAYS.length || pages >= GRAPH_QUERY_LIMIT;
+      let reply: { value: GraphReply } | undefined;
+      try {
+        reply = {
+          value: await graph.query(
+            query,
+            after === undefined ? { id: ari(id) } : { id: ari(id), after },
+          ),
+        };
+      } catch (problem: unknown) {
+        if (last || isPermanent(problem)) throw problem;
+      }
+      if (reply) {
+        const errors = reply.value?.errors;
+        if (last || !errors?.length || errors.some(isPermanent))
+          return hierarchyPage(reply.value);
+      }
+      await wait(RETRY_DELAYS[attempt]);
+    }
   }
 
   function take(id: string, relation: GraphRelation): boolean {
